@@ -15,10 +15,18 @@ import {
 	type TcpAdmission,
 } from '../../../main/web-server/routes/pairedTcpRoute';
 import { ADMISSION_HEADER } from '../../../main/lite/pairing/protocol';
+import type { ResolveHost } from '../../../main/browser-tunnel/address-filter';
+import { logger } from '../../../main/utils/logger';
 import type { PeerTransportLease } from '../../../shared/maestro-lib/client/peer-connection';
 
+vi.mock('../../../main/utils/logger', () => ({
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
 const LOOPBACK = '127.0.0.1';
-let admission: TcpAdmission;
+let admission: TcpAdmission['verdict'];
+const listeners = new Set<() => void>();
+const resolve = vi.fn<ResolveHost>();
 let host: FastifyInstance;
 let devServer: Server;
 let accepted: Socket[];
@@ -29,9 +37,17 @@ async function startHost(port = 0): Promise<number> {
 	host = Fastify();
 	await host.register(websocket);
 	await host.register(async (scope) => {
-		registerPairedTcpRoute(scope, (request) =>
-			request.headers[ADMISSION_HEADER] === 'credential' ? admission : 'refused'
-		);
+		registerPairedTcpRoute(scope, {
+			admission: (request) => ({
+				verdict: request.headers[ADMISSION_HEADER] === 'credential' ? admission : 'refused',
+				device: 'Laptop',
+			}),
+			onAccessReduced: (_request, listener) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+			resolve,
+		});
 	});
 	await host.listen({ port, host: LOOPBACK });
 	return (host.server.address() as AddressInfo).port;
@@ -41,6 +57,10 @@ const devPort = () => (devServer.address() as AddressInfo).port;
 
 beforeEach(async () => {
 	admission = 'granted';
+	listeners.clear();
+	vi.mocked(logger.info).mockClear();
+	vi.mocked(logger.warn).mockClear();
+	resolve.mockReset().mockResolvedValue([{ address: LOOPBACK, family: 4 }]);
 	accepted = [];
 	// Speaks first, then echoes.
 	devServer = createServer((socket) => {
@@ -156,5 +176,98 @@ describe('pairedRemoteTunnel', () => {
 		});
 		await state('down');
 		expect(tunnel.status().error).toMatch(/Pair the two again/);
+	});
+
+	it('does not follow a name that is rebound to the metadata address after the page loaded', async () => {
+		await state('up');
+		const page = await socksConnect('rebound.example', devPort());
+		expect(page.code).toBe(0);
+
+		resolve.mockResolvedValue([{ address: '169.254.169.254', family: 4 }]);
+		expect((await socksConnect('rebound.example', 80)).code).toBe(2);
+		expect((await socksConnect('169.254.169.254', 80)).code).toBe(2);
+		expect(accepted).toHaveLength(1);
+		expect(tunnel.status()).toEqual({ state: 'up' });
+	});
+
+	it('connects to the address it checked, whatever the name answers a moment later', async () => {
+		await state('up');
+		resolve
+			.mockResolvedValueOnce([{ address: LOOPBACK, family: 4 }])
+			.mockResolvedValue([{ address: '169.254.169.254', family: 4 }]);
+		expect((await socksConnect('flip.example', devPort())).code).toBe(0);
+		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(accepted).toHaveLength(1);
+	});
+
+	it('cuts every connection as soon as the owner turns network access off, and says so', async () => {
+		await state('up');
+		const page = await socksConnect('localhost', devPort());
+		expect(page.code).toBe(0);
+
+		admission = 'network-off';
+		for (const listener of [...listeners]) listener();
+		// Well inside the 2 second recheck: the change itself ends them.
+		await vi.waitFor(() => expect(accepted[0].destroyed).toBe(true), {
+			interval: 5,
+			timeout: 1000,
+		});
+		await state('down');
+		expect(tunnel.status()).toMatchObject({
+			refused: true,
+			error: expect.stringMatching(/owner of Studio has not allowed/),
+		});
+
+		admission = 'granted';
+		await state('up');
+		expect(tunnel.status()).toEqual({ state: 'up' });
+	});
+
+	it('does not connect when the access ends while the name is looked up', async () => {
+		await state('up');
+		let answer!: (found: { address: string; family: number }[]) => void;
+		resolve.mockReturnValue(new Promise((done) => (answer = done)));
+		const page = connect(proxy.port, LOOPBACK);
+		page.on('error', () => {});
+		page.write(Buffer.from([5, 1, 0]));
+		await once(page, 'data');
+		const name = Buffer.from('slow.example');
+		page.write(
+			Buffer.concat([
+				Buffer.from([5, 1, 0, 3, name.length]),
+				name,
+				Buffer.from([devPort() >> 8, devPort() & 0xff]),
+			])
+		);
+		await vi.waitFor(() => expect(resolve).toHaveBeenCalled(), { interval: 5 });
+		admission = 'network-off';
+		for (const listener of [...listeners]) listener();
+		answer([{ address: LOOPBACK, family: 4 }]);
+		await state('down');
+		expect(accepted).toHaveLength(0);
+	});
+
+	it('logs each open and refusal on the host with the device and the target', async () => {
+		await state('up');
+		const port = devPort();
+		await socksConnect('localhost', port);
+		await socksConnect('169.254.169.254', 80);
+		admission = 'network-off';
+		await socksConnect('localhost', port);
+		const logged = (level: 'info' | 'warn') =>
+			vi.mocked(logger[level]).mock.calls.map(([, , data]) => data);
+		expect(logged('info')).toContainEqual({
+			device: 'Laptop',
+			target: `localhost:${port}`,
+			result: 'opened',
+		});
+		expect(logged('warn')).toEqual([
+			{ device: 'Laptop', target: '169.254.169.254:80', result: 'not opened, EBLOCKED' },
+			{
+				device: 'Laptop',
+				target: `localhost:${port}`,
+				result: 'refused, network access is off for this device',
+			},
+		]);
 	});
 });

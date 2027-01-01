@@ -251,8 +251,28 @@ A hosted agent's dev servers run on its host, so its browser tabs load through t
 The switch is this computer's own: another conductor of the agent keeps theirs.
 
 - **A station linked over SSH** uses that SSH remote.
-- **A station paired without SSH** uses the paired connection. The host must run a version of Maestro that has this feature; until it does, the tab says that the host needs an update. Only a computer paired for Federation can use it, and unpairing it closes its open connections.
+- **A station paired without SSH** uses the paired connection. The host must run a version of Maestro that has this feature; until it does, the tab says that the host needs an update. Only a computer paired for Federation can use it, only while the host's owner allows it (below), and unpairing it closes its open connections.
 - **An agent the host itself runs on a third machine** still loads through the host, not through that machine.
+
+#### Network access of a paired computer
+
+Loading pages through a host means that the paired computer opens connections from the host's network. The host's owner decides that for each paired computer, under **Remote Desktop Access > Manage access > Paired devices > Network access**.
+
+- **Computers paired before this switch existed have it off.** Turn it on once if you want their browser tabs to load through this computer.
+- **A new pairing has it on**, because the approval screen names it.
+- **Turning it off takes effect at once.** Open connections close, and the tab on the other computer says that the owner does not allow it.
+- **The paired computer cannot change it.** From a shell on the host, `off` applies at once, and `on` first asks the person at the host in a dialog.
+- **The host logs each connection** it opens or refuses, in the System Log: the device, the target host and port, and the result. It never logs the page address or its content.
+
+```bash
+maestro-cli federation devices                          # on the host: who is paired, and is it on
+maestro-cli federation network-access <device-id> off   # stop it now
+maestro-cli federation network-access <device-id> on    # asks the person at the host first
+```
+
+The switch covers browser tabs. A paired computer can still run agents on the host, and an agent can use the network itself. To end that as well, remove the device.
+
+**Link-local and cloud metadata addresses** (`169.254.0.0/16`, `fe80::/10`, and the metadata services of the large cloud providers) never open through a paired host, also when a name resolves to one. On a cloud machine they hand out its credentials.
 
 ### Shell commands on a hosted agent
 

@@ -65,6 +65,8 @@ export type BrowserTunnelStatus =
 			state: BrowserTunnelState;
 			/** Why it is down, in words for the user. */
 			error?: string;
+			/** It answered, and its owner does not allow this computer its network. */
+			refused?: boolean;
 	  };
 
 /** The failure in one sentence, the machine named. */
@@ -89,6 +91,11 @@ const TUNNEL_LOAD_ERRORS: ReadonlySet<number> = new Set([
 
 export function isTunnelLoadError(errorCode: number | undefined): boolean {
 	return errorCode !== undefined && TUNNEL_LOAD_ERRORS.has(errorCode);
+}
+
+/** Whether a URL names a link-local address, which no tunnel opens (main decides, this explains). */
+export function isLinkLocalUrl(url: string): boolean {
+	return /^https?:\/\/(169\.254\.|\[fe[89ab])/i.test(url.trim());
 }
 
 /** Whether a page of this URL is fetched over the network, and so through the tunnel. */

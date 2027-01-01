@@ -197,4 +197,22 @@ describe('RemoteDesktopAccessModal', () => {
 		await act(async () => new Promise((resolve) => setTimeout(resolve, 1100)));
 		expect(screen.getByRole('alert')).toHaveTextContent('The network changed.');
 	});
+
+	it('offers network access for a paired computer only, off until the owner turns it on', async () => {
+		const device = { id: 'laptop', name: 'Laptop', createdAt: Date.now() };
+		await show(
+			accessState({
+				devices: [
+					{ ...device, purpose: 'federation' },
+					{ ...device, id: 'phone', name: 'Phone' },
+				],
+			})
+		);
+		fireEvent.click(button('Manage access'));
+		const toggle = screen.getByRole('switch', { name: 'Network access for Laptop' });
+		expect(screen.getAllByRole('switch')).toHaveLength(1);
+		expect(toggle).toHaveAttribute('aria-checked', 'false');
+		await act(async () => fireEvent.click(toggle));
+		expect(actions()).toEqual([['set-network-access', { id: 'laptop', allowed: true }]]);
+	});
 });

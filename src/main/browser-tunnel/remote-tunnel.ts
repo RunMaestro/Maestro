@@ -10,11 +10,14 @@ import type {
 	SshSocksEndpoint,
 } from '../../shared/maestro-lib/client/ssh-forward';
 import type { BrowserTunnelState } from '../../shared/browserTunnel';
-import { forwardToPort } from './local-proxy';
+import { isBlockedTunnelHost } from './address-filter';
+import { forwardSocks5 } from './local-proxy';
 
 export interface RemoteTunnelStatus {
 	state: BrowserTunnelState;
 	error?: string;
+	/** The machine answered, and its owner does not allow this. */
+	refused?: boolean;
 }
 
 export interface RemoteTunnel {
@@ -27,7 +30,15 @@ export interface RemoteTunnel {
 	release(): Promise<void>;
 }
 
-/** An `ssh -D` tunnel to an SSH remote. The lease restarts it with a backoff when it drops. */
+/**
+ * An `ssh -D` tunnel to an SSH remote. The lease restarts it with a backoff when it drops.
+ *
+ * It refuses a link-local or metadata address in the request, and that is all it can do: `sshd`
+ * resolves the names and connects, so a page whose own name resolves to such an address still gets
+ * there. Closing that needs the remote's `sshd_config` (`PermitOpen`), its firewall, or the cloud's
+ * own setting (AWS: a metadata hop limit, or the metadata service off). `docs/ssh-remote-execution.md`
+ * says so to the user.
+ */
 export function sshRemoteTunnel(lease: SshForwardLease<SshSocksEndpoint>): RemoteTunnel {
 	return {
 		status: () => {
@@ -41,7 +52,7 @@ export function sshRemoteTunnel(lease: SshForwardLease<SshSocksEndpoint>): Remot
 		},
 		handle: (client) => {
 			const state = lease.state();
-			if (state.status === 'up') forwardToPort(client, state.endpoint.port);
+			if (state.status === 'up') forwardSocks5(client, state.endpoint.port, isBlockedTunnelHost);
 			else client.destroy();
 		},
 		retry: () => {

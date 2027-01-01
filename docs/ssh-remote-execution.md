@@ -286,6 +286,12 @@ maestro-cli browser-tunnel --agent <agent-id> --retry        # the tab's Retry b
 
 Maestro opens one SSH connection per remote for this (`ssh -D`, with the remote's own SSH options), when the first browser tab needs it. It closes when no agent uses it any more, when no tab has used it for ten minutes, and when Maestro quits. The proxy listens on `127.0.0.1` only. As with any `ssh -D`, other programs on your computer can use that port while it is open. The remote's sshd must allow TCP forwarding (`AllowTcpForwarding`, on by default).
 
+<Warning>
+
+**On a cloud machine, protect the metadata service.** Maestro refuses a page on a link-local or metadata address, such as `http://169.254.169.254`. It cannot refuse a name that the remote resolves to such an address, because sshd does the lookup and the connection. A hostile page in the tab could use that to read the machine's cloud credentials. Turn the metadata service off if you do not use it, block it for your login user in the remote's firewall, or switch the tunnel off for that agent. A station [paired without SSH](./federation#network-access-of-a-paired-computer) does not have this gap.
+
+</Warning>
+
 ## Status Visibility
 
 When a session is running via SSH remote, you can easily identify it:

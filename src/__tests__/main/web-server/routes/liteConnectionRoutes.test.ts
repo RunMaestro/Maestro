@@ -24,6 +24,7 @@ import { ApiRoutes } from '../../../../main/web-server/routes/apiRoutes';
 import { WsRoute } from '../../../../main/web-server/routes/wsRoute';
 import { WEB_LOGIN_COOKIE } from '../../../../shared/webLogin';
 import {
+	TCP_NETWORK_OFF_CLOSE_CODE,
 	TCP_OPEN_FRAME,
 	TCP_REFUSED_CLOSE_CODE,
 	TCP_TARGET_HEADER,
@@ -329,6 +330,13 @@ describe('code-only paired-device authorization on production application routes
 		const revoked = once(socket, 'close');
 		await peer.host.devices.revoke(peer.host.devices.list('aster-id')[0].id);
 		expect((await revoked)[0]).toBe(TCP_REFUSED_CLOSE_CODE);
+
+		const off = await fixture('federation');
+		const offId = off.host.devices.list('aster-id')[0].id;
+		const open = await off.server.injectWS(CONNECT_TCP_PATH, { headers: off.headers, ...upgrade });
+		const cut = once(open, 'close');
+		await off.host.devices.setNetworkAccess(offId, false);
+		expect((await cut)[0]).toBe(TCP_NETWORK_OFF_CLOSE_CODE);
 
 		const lite = await fixture();
 		const refused = await new Promise((resolve) => {

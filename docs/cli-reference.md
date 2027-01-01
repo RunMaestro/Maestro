@@ -2835,6 +2835,22 @@ Remove a paired zero-SSH Federation station, unlink it, and forget its saved cre
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation devices`
+
+List the computers paired with this one for Federation, and whether their browser tabs may use its network
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation network-access <device-id> <on|off>`
+
+Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows

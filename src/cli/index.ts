@@ -2677,6 +2677,15 @@ registerSubcommands(
 			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
 			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
 		],
+		devices: [
+			'List the computers paired with this one for Federation, and whether their browser tabs may use its network',
+			(options) => fedCmd.federationDevices(options),
+		],
+		'network-access <device-id> <on|off>': [
+			"Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first",
+			(deviceId: string, value: string, options) =>
+				fedCmd.federationNetworkAccess(deviceId, value, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{

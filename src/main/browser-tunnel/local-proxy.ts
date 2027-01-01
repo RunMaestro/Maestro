@@ -8,7 +8,7 @@
  */
 
 import { connect, createServer, type Socket } from 'node:net';
-import { pipeline, type Duplex } from 'node:stream';
+import { pipeline, Transform, type Duplex } from 'node:stream';
 
 export interface LocalProxy {
 	port: number;
@@ -64,11 +64,57 @@ export function splice(a: Duplex, b: Duplex): void {
 	});
 }
 
-/** Pass a connection on to another loopback port as it is (the `ssh -D` port speaks SOCKS5 itself). */
-export function forwardToPort(client: Socket, port: number): void {
+/**
+ * Pass a connection on to another loopback port that speaks SOCKS5 itself (the `ssh -D` one),
+ * unless it asks for a host that `isBlocked`. The far end resolves names, so only an address in
+ * the request can be judged here.
+ */
+export function forwardSocks5(
+	client: Socket,
+	port: number,
+	isBlocked: (host: string) => boolean
+): void {
 	const upstream = connect({ host: '127.0.0.1', port });
 	upstream.setNoDelay(true);
-	splice(client, upstream);
+	pipeline(client, socksRequestGate(isBlocked), upstream, client, () => {
+		client.destroy();
+		upstream.destroy();
+	});
+}
+
+/** Everything a SOCKS5 client sends, with its request held back until the target is known. */
+function socksRequestGate(isBlocked: (host: string) => boolean): Transform {
+	let pending = Buffer.alloc(0);
+	let phase: 'greeting' | 'request' | 'open' = 'greeting';
+	// An older SOCKS version lays its request out differently, and no browser tab sends one.
+	const wrongVersion = () => pending.length > 0 && pending[0] !== SOCKS_VERSION;
+	return new Transform({
+		transform(chunk: Buffer, _encoding, done) {
+			if (phase === 'open') {
+				done(null, chunk);
+				return;
+			}
+			pending = Buffer.concat([pending, chunk]);
+			if (phase === 'greeting' && !wrongVersion()) {
+				if (pending.length < 2 || pending.length < 2 + pending[1]) {
+					done();
+					return;
+				}
+				this.push(pending.subarray(0, 2 + pending[1]));
+				pending = pending.subarray(2 + pending[1]);
+				phase = 'request';
+			}
+			const target = wrongVersion() ? 'bad' : pending.length < 4 ? null : readTarget(pending);
+			if (target === null) {
+				done();
+			} else if (target === 'bad' || isBlocked(target.host)) {
+				done(new Error('This address is not opened through a tunnel.'));
+			} else {
+				phase = 'open';
+				done(null, pending);
+			}
+		},
+	});
 }
 
 /** A dial that failed, with the SOCKS5 reply that says why. */
@@ -85,6 +131,7 @@ export class SocksDialError extends Error {
 export const SOCKS_REPLY = {
 	ok: 0,
 	failed: 1,
+	notAllowed: 2,
 	hostUnreachable: 4,
 	refused: 5,
 	commandNotSupported: 7,

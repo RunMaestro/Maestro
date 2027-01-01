@@ -50,7 +50,7 @@ import {
 	BrowserTunnelPill,
 } from './BrowserTunnelNotice';
 import { useBrowserTunnel, type BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
-import { isTunnelLoadError, loadsOverNetwork } from '../../../shared/browserTunnel';
+import { isLinkLocalUrl, isTunnelLoadError, loadsOverNetwork } from '../../../shared/browserTunnel';
 import { useSessionStore } from '../../stores/sessionStore';
 import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
@@ -971,9 +971,11 @@ const NativeBrowserTabView = React.memo(
 				if (tunnelRef.current && loadsOverNetwork(nextUrl) && errorCode !== ERR_ABORTED) {
 					setTunnelLoadError({
 						url: nextUrl,
-						reason: isTunnelLoadError(errorCode)
-							? 'Nothing answered at that address. If it is a dev server, check that it is running there.'
-							: errorDescription || 'The page did not load.',
+						reason: isLinkLocalUrl(nextUrl)
+							? 'Maestro does not open link-local addresses through a remote machine.'
+							: isTunnelLoadError(errorCode)
+								? 'Nothing answered at that address. If it is a dev server, check that it is running there.'
+								: errorDescription || 'The page did not load.',
 					});
 				}
 				updateTabState({

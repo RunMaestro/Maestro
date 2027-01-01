@@ -96,7 +96,9 @@ export function BrowserTunnelNotice({
 		<Notice
 			theme={theme}
 			icon={<Unplug className="w-7 h-7" />}
-			title={`Cannot reach ${tunnel.machine}`}
+			title={
+				tunnel.refused ? `${tunnel.machine} does not allow this` : `Cannot reach ${tunnel.machine}`
+			}
 			description={
 				<>
 					<p>{tunnel.error}</p>

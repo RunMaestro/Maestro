@@ -17,6 +17,8 @@ export const TCP_OPEN_FRAME = 'open';
 
 /** Close code: this device's pairing does not include Federation, or was revoked. */
 export const TCP_REFUSED_CLOSE_CODE = 4403;
+/** Close code: paired for Federation, and the host's owner does not allow this device the network. */
+export const TCP_NETWORK_OFF_CLOSE_CODE = 4405;
 /** Close code: the host could not connect to the target. The reason is the error code. */
 export const TCP_DIAL_FAILED_CLOSE_CODE = 4502;
 

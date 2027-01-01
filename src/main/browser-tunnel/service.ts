@@ -25,7 +25,7 @@ import {
 	sanitizeBrowserPartitionKey,
 } from '../../shared/browserTabPartition';
 import { openLocalProxy, type LocalProxy } from './local-proxy';
-import type { RemoteTunnel } from './remote-tunnel';
+import type { RemoteTunnel, RemoteTunnelStatus } from './remote-tunnel';
 
 /** The part of an Electron session the service uses. */
 export interface PartitionSession {
@@ -165,7 +165,7 @@ export class BrowserTunnelService {
 		if (route.kind === 'local') return { route: 'local' };
 		const entry = this.ready.get(route.remoteId ?? '');
 		const machine = entry?.machine ?? this.machineOf(route);
-		const status = entry?.tunnel?.status() ?? { state: 'down' as const };
+		const status = entry?.tunnel?.status() ?? ({ state: 'down' } as RemoteTunnelStatus);
 		const error = machine.problem ?? status.error;
 		return {
 			route: 'remote',
@@ -173,6 +173,7 @@ export class BrowserTunnelService {
 			machine: machine.name,
 			state: machine.problem ? 'down' : status.state,
 			...(error ? { error } : {}),
+			...(!machine.problem && status.refused ? { refused: true } : {}),
 		};
 	}
 
@@ -293,7 +294,8 @@ export class BrowserTunnelService {
 							mode: 'fixed_servers',
 							proxyRules: `socks5://127.0.0.1:${entry.proxy.port}`,
 							// Chromium sends loopback names direct unless it is told not to, and
-							// loopback on the other machine is the whole point.
+							// loopback on the other machine is the whole point. This also sends link-local
+							// addresses there, and the far half refuses those (`address-filter.ts`).
 							proxyBypassRules: '<-loopback>',
 						}
 					: { mode: 'system' }

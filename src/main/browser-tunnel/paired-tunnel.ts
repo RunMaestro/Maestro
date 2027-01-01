@@ -14,10 +14,12 @@ import type { PeerTransportLease } from '../../shared/maestro-lib/client/peer-co
 import {
 	formatTcpTarget,
 	TCP_DIAL_FAILED_CLOSE_CODE,
+	TCP_NETWORK_OFF_CLOSE_CODE,
 	TCP_REFUSED_CLOSE_CODE,
 	TCP_TARGET_HEADER,
 } from '../../shared/pairedTcp';
 import { ADMISSION_HEADER, CONNECT_TCP_PATH } from '../lite/pairing/protocol';
+import { BLOCKED_ADDRESS_CODE } from './address-filter';
 import { serveSocks5, SOCKS_REPLY, SocksDialError } from './local-proxy';
 import type { RemoteTunnel, RemoteTunnelStatus } from './remote-tunnel';
 
@@ -32,7 +34,17 @@ const DIAL_REPLIES: Record<string, number> = {
 	ENETUNREACH: SOCKS_REPLY.hostUnreachable,
 	ENOTFOUND: SOCKS_REPLY.hostUnreachable,
 	ETIMEDOUT: SOCKS_REPLY.hostUnreachable,
+	[BLOCKED_ADDRESS_CODE]: SOCKS_REPLY.notAllowed,
 };
+
+/** The host answered and its owner does not allow this computer its network. */
+class NetworkOffError extends Error {
+	constructor(machine: string) {
+		super(
+			`The owner of ${machine} has not allowed this computer to open web pages through its network. On ${machine}, open Remote Desktop Access, choose Manage access, and turn on network access for this computer.`
+		);
+	}
+}
 
 export interface PairedTunnelOptions {
 	/** The host's name, for messages. */
@@ -102,6 +114,8 @@ export function pairedRemoteTunnel(
 				if (code === TCP_DIAL_FAILED_CLOSE_CODE) {
 					const why = reason.toString();
 					reject(new SocksDialError(why, DIAL_REPLIES[why] ?? SOCKS_REPLY.failed));
+				} else if (code === TCP_NETWORK_OFF_CLOSE_CODE) {
+					reject(new NetworkOffError(machine));
 				} else if (code === TCP_REFUSED_CLOSE_CODE) {
 					reject(new Error(refusalMessage(machine, 403)));
 				} else {
@@ -121,7 +135,11 @@ export function pairedRemoteTunnel(
 		clearTimeout(retryTimer);
 		retryTimer = setTimeout(() => void hold(), delay);
 		retryTimer.unref?.();
-		setStatus({ state: 'down', error: error.message });
+		setStatus({
+			state: 'down',
+			error: error.message,
+			...(error instanceof NetworkOffError ? { refused: true } : {}),
+		});
 	};
 
 	/** Hold the idle socket. The generation drops an attempt that a newer one replaced. */
@@ -151,13 +169,9 @@ export function pairedRemoteTunnel(
 			socket.once('close', (code) => {
 				clearInterval(ping);
 				if (stale()) return;
-				down(
-					new Error(
-						code === TCP_REFUSED_CLOSE_CODE
-							? refusalMessage(machine, 403)
-							: `The connection to ${machine} dropped.`
-					)
-				);
+				if (code === TCP_NETWORK_OFF_CLOSE_CODE) down(new NetworkOffError(machine));
+				else if (code === TCP_REFUSED_CLOSE_CODE) down(new Error(refusalMessage(machine, 403)));
+				else down(new Error(`The connection to ${machine} dropped.`));
 			});
 			setStatus({ state: 'up' });
 		} catch (error) {
