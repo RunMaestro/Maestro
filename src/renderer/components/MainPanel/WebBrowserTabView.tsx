@@ -1,6 +1,11 @@
-import { forwardRef } from 'react';
+import { forwardRef, useCallback, useState } from 'react';
 import type { LiveSiteFallback } from '../../hooks/browser/useLiveSite';
 import { useLiveSite } from '../../hooks/browser/useLiveSite';
+import type { BrowserViewportPreset } from '../../../shared/browserViewport';
+import {
+	getClientBrowserViewport,
+	keepClientBrowserViewport,
+} from '../../utils/clientBrowserViewport';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { BrowserViewNotice, BrowserViewSwitch } from './BrowserViewSwitch';
 import { LiveSiteView } from './LiveSiteView';
@@ -28,12 +33,27 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 /** Live cannot work for these, so there is nothing to choose. */
 const STREAM_ONLY: (LiveSiteFallback | null)[] = [null, 'away', 'incognito', 'other-machine'];
 
+type WebBrowserTabViewProps = Omit<
+	RemoteBrowserTabViewProps,
+	'viewportPreset' | 'onViewportPresetChange' | 'viewSwitch' | 'notice'
+>;
+
 /** A browser tab in the browser client: a dev site on the host live, everything else streamed. */
-export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
+export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, WebBrowserTabViewProps>(
 	function WebBrowserTabView(props, ref) {
 		const { tab, theme, onUpdateTab, onDesignPick } = props;
 		const { state, streamTab, updateStreamTab, showLive, showStream, leave, setPath } = useLiveSite(
 			{ tab, onUpdateTab }
+		);
+		// Read on each render: until this client picks, it follows the tab's saved preset.
+		const viewportPreset = getClientBrowserViewport(tab);
+		const [, setPicked] = useState(viewportPreset);
+		const setViewportPreset = useCallback(
+			(preset: BrowserViewportPreset) => {
+				keepClientBrowserViewport(tab.id, preset);
+				setPicked(preset);
+			},
+			[tab.id]
 		);
 		const viewSwitch = (
 			<BrowserViewSwitch
@@ -64,6 +84,8 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 					onLeave={leave}
 					onPathChange={setPath}
 					canDesign={!!onDesignPick}
+					viewportPreset={viewportPreset}
+					onViewportPresetChange={setViewportPreset}
 				/>
 			);
 		const notice = state.fallback && FALLBACK_NOTICE[state.fallback];
@@ -73,6 +95,8 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 				tab={streamTab}
 				onUpdateTab={updateStreamTab}
 				ref={ref}
+				viewportPreset={viewportPreset}
+				onViewportPresetChange={setViewportPreset}
 				viewSwitch={STREAM_ONLY.includes(state.fallback) ? undefined : viewSwitch}
 				notice={notice && <BrowserViewNotice theme={theme}>{notice}</BrowserViewNotice>}
 			/>

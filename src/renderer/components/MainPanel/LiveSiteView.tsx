@@ -14,12 +14,16 @@ import {
 	type LiveSiteExtractFormat,
 	type LiveSiteViewMessage,
 } from '../../../shared/liveSite';
-import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport';
+import type { BrowserViewportPreset } from '../../../shared/browserViewport';
 import { resolveBrowserTabNavigationTarget } from '../../utils/browserTabPersistence';
+import { useElementSize } from '../../hooks/ui/useElementWidth';
+import { computeBrowserViewportBox } from '../../utils/browserViewport';
+import { isCoarsePointer } from '../../utils/touch';
 import type { LiveSite } from '../../hooks/browser/useLiveSite';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
 import { BrowserViewNotice } from './BrowserViewSwitch';
+import { BrowserViewportControl } from './BrowserViewportControl';
 
 const EXTRACT_TIMEOUT_MS = 5_000;
 /** How long after a load the page's script has to say where it is. */
@@ -49,15 +53,33 @@ interface LiveSiteViewProps {
 	onLeave: (url: string) => void;
 	onPathChange: (siteOrigin: string, path: string) => void;
 	canDesign: boolean;
+	viewportPreset: BrowserViewportPreset;
+	onViewportPresetChange: (preset: BrowserViewportPreset) => void;
 }
 
 /** A dev site on the host as a real page: its own DOM, scrolling, selection and hot reload. */
 export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 	function LiveSiteView(
-		{ tab, theme, site, viewSwitch, onUpdateTab, onLeave, onPathChange, canDesign },
+		{
+			tab,
+			theme,
+			site,
+			viewSwitch,
+			onUpdateTab,
+			onLeave,
+			onPathChange,
+			canDesign,
+			viewportPreset,
+			onViewportPresetChange,
+		},
 		ref
 	) {
 		const frame = useRef<HTMLIFrameElement>(null);
+		const room = useRef<HTMLDivElement>(null);
+		const roomSize = useElementSize(room);
+		const viewportBox = computeBrowserViewportBox(viewportPreset, roomSize);
+		// Maestro gets no touch on another origin's page, so it cannot zoom one.
+		const [zoomHint, setZoomHint] = useState(true);
 		const [page, setPage] = useState({
 			path: site.path,
 			title: '',
@@ -183,10 +205,21 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 				toggleDesignMode: startDesignMode,
 				inspectElement: streamOnly,
 				inspectRegion: streamOnly,
-				getViewportPreset: () => tab.viewportPreset ?? DEFAULT_BROWSER_VIEWPORT_PRESET,
-				setViewportPreset: (preset) => onUpdateTab(tab.id, { viewportPreset: preset }),
+				getViewportPreset: () => viewportPreset,
+				setViewportPreset: onViewportPresetChange,
 			};
-		}, [tab, site, page, extract, navigate, send, reload, startDesignMode, onUpdateTab]);
+		}, [
+			tab,
+			site,
+			page,
+			extract,
+			navigate,
+			send,
+			reload,
+			startDesignMode,
+			viewportPreset,
+			onViewportPresetChange,
+		]);
 
 		return (
 			<div
@@ -195,7 +228,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 				style={{ color: theme.colors.textMain, backgroundColor: theme.colors.bgMain }}
 			>
 				<div
-					className="flex items-center gap-2 px-3 py-2 border-b"
+					className="flex flex-wrap items-center gap-2 px-3 py-2 border-b"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 				>
 					<button title="Back" disabled={!page.canGoBack} onClick={() => send({ type: 'back' })}>
@@ -212,7 +245,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 						↻
 					</button>
 					<form
-						className="flex-1 min-w-0"
+						className="flex-1 min-w-[10rem]"
 						onSubmit={(event) => {
 							event.preventDefault();
 							try {
@@ -237,6 +270,11 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 						/>
 					</form>
 					{viewSwitch}
+					<BrowserViewportControl
+						theme={theme}
+						value={viewportPreset}
+						onChange={onViewportPresetChange}
+					/>
 					{canDesign && (
 						<BrowserDesignModeToggle
 							theme={theme}
@@ -263,8 +301,13 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 						missing, switch to Stream.
 					</BrowserViewNotice>
 				)}
+				{zoomHint && viewportBox && viewportBox.scale < 1 && isCoarsePointer() && (
+					<BrowserViewNotice theme={theme} onDismiss={() => setZoomHint(false)}>
+						To zoom in with two fingers, switch to Stream.
+					</BrowserViewNotice>
+				)}
 				{/* A drag here scrolls the page; it does not open a side panel. */}
-				<div className="relative flex-1 min-h-0" data-no-swipe-dismiss>
+				<div ref={room} className="relative flex-1 min-h-0 overflow-hidden" data-no-swipe-dismiss>
 					<iframe
 						ref={frame}
 						title={page.title || 'Live dev site'}
@@ -272,7 +315,19 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 						sandbox={SANDBOX}
 						allow={PERMISSIONS}
 						referrerPolicy="no-referrer"
-						className="absolute inset-0 w-full h-full border-0 bg-white"
+						className="absolute border-0 bg-white"
+						style={
+							viewportBox
+								? {
+										left: viewportBox.frame.left,
+										top: 0,
+										width: viewportBox.width,
+										height: viewportBox.height,
+										transform: `scale(${viewportBox.scale})`,
+										transformOrigin: '0 0',
+									}
+								: { left: 0, top: 0, width: '100%', height: '100%' }
+						}
 						onLoad={() => {
 							// Only the page that is loaded now can answer.
 							const asked = performance.now();

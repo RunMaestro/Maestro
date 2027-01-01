@@ -147,6 +147,12 @@ proxy in `src/main/live-site/`, which listens on a port of its own. Keep these r
 - **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
   other local address the user chooses Live.
 - **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.
+- **A client's viewport preset is its own.** `getClientBrowserViewport()` is the pick this
+  browser made, or the preset saved on the tab. Never write a client's pick to the tab: a
+  phone that asks for the desktop site would change the desktop app. A tab that the desktop
+  app shows keeps its width there, whatever a client picks.
+- **Zoom a streamed page by its box, not with a CSS transform** (`useStreamedPageZoom`), so
+  everything that measures the picture stays right.
 - **Trust nothing the page posts.** Read it with `parseLiveSiteMessage()`, and do not give
   the iframe more sandbox flags or permissions: a microphone grant to Maestro would be the
   page's too.
@@ -915,6 +921,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Opening Quick Chat (window or browser), and showing a tab that may be hidden:** `openQuickChat()` in `src/renderer/services/openQuickChat.ts`, `showAgentTab(agentId, tabId)` in `src/renderer/services/showAgentTab.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
 - **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
+- **Two fingers on such a surface (spread and travel):** `createPinch()` in `src/renderer/utils/pinch.ts`
+- **Zooming and moving a picture in a container (the math):** `zoomViewAbout()` / `clampView()` in `src/renderer/utils/panZoom.ts`
+- **The viewport preset a browser client shows a tab at:** `getClientBrowserViewport()` in `src/renderer/utils/clientBrowserViewport.ts`
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
 - **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
 - **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
