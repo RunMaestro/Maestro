@@ -77,14 +77,19 @@ export function compactTurnText(raw: string, maxChars: number): string {
 	const lines = text.split('\n');
 	const kept: string[] = [];
 	let diffRun = 0;
+	let inDiff = false;
 	for (const line of lines) {
-		const isNoise =
-			/^\s*(?:at\s+\S+\s+\(|[+-]{3}\s|@@\s|diff --git\s)/.test(line) ||
-			(/^[+-][^+-]/.test(line) && line.length > 20);
-		if (isNoise) {
+		const isDiffHeader = /^(?:diff --git\s|---\s[a-z/]|\+\+\+\s[a-z/]|@@\s)/.test(line);
+		const isStackFrame = /^\s*at\s+\S+\s+\(/.test(line);
+		if (isDiffHeader) inDiff = true;
+		const isDiffBody = inDiff && /^[+-][^+-]/.test(line);
+		if (isDiffHeader || isStackFrame || isDiffBody) {
 			diffRun += 1;
 			if (diffRun === 1) kept.push('[diff/trace omitted]');
 			continue;
+		}
+		if (inDiff && line.trim() !== '' && !line.startsWith(' ')) {
+			inDiff = false;
 		}
 		diffRun = 0;
 		kept.push(line);
@@ -252,8 +257,9 @@ export function distillConversation(
 			if (!isUsableMemoryEvidence(evidence)) continue;
 
 			if (role === 'user' && authorship !== 'assistant' && !automated && durability !== 'session') {
-				if (compact.length >= 28) substantiveUserTurns += 1;
-				if (DURABLE_SIGNAL_HINT.test(compact)) signalHintHits += 1;
+				const hasHint = DURABLE_SIGNAL_HINT.test(compact);
+				if (hasHint) signalHintHits += 1;
+				if (compact.length >= 28 || hasHint) substantiveUserTurns += 1;
 			}
 
 			turns.push({ index: turns.length, evidence, compact });

@@ -270,10 +270,10 @@ export class MemoryStore {
 					const legacyUsage = this.db
 						.prepare(
 							`SELECT
-								COALESCE(SUM(input_tokens), 0) AS inp,
-								COALESCE(SUM(output_tokens), 0) AS outp,
-								COALESCE(SUM(dollars), 0) AS usd
-							FROM usage WHERE state IN ('settled', 'committed')`
+								COALESCE(SUM(CASE WHEN state IN ('settled', 'committed') THEN input_tokens ELSE reserved_tokens END), 0) AS inp,
+								COALESCE(SUM(CASE WHEN state IN ('settled', 'committed') THEN output_tokens ELSE 0 END), 0) AS outp,
+								COALESCE(SUM(CASE WHEN state IN ('settled', 'committed') THEN dollars ELSE reserved_dollars END), 0) AS usd
+							FROM usage WHERE state IN ('settled', 'committed', 'reserved', 'uncertain')`
 						)
 						.get() as { inp: number; outp: number; usd: number } | undefined;
 					if (legacyUsage && (legacyUsage.inp > 0 || legacyUsage.outp > 0 || legacyUsage.usd > 0)) {
@@ -552,14 +552,19 @@ export class MemoryStore {
 				);
 			return;
 		}
-		const changed = existing.revision !== source.revision;
+		const prevSource = JSON.parse(existing.data) as MemorySource;
+		const authorshipChanged = prevSource.authorship !== source.authorship;
+		const changed = existing.revision !== source.revision || authorshipChanged;
+		if (authorshipChanged) {
+			this.db.prepare('DELETE FROM processed_windows WHERE source_id = ?').run(source.id);
+		}
 		const nextState: MemorySource['state'] = changed
 			? 'pending'
 			: existing.state === 'excluded'
 				? 'pending'
 				: existing.state;
-		// Always restart from byte 0 when a transcript revision changes so rewritten files never
-		// land mid-record or skip new turns; `processed_windows` skips unchanged windows with 0 LLM calls.
+		// Always restart from byte 0 when a transcript revision or attribution changes so rewritten
+		// files never land mid-record or skip new turns; `processed_windows` skips unchanged windows with 0 LLM calls.
 		const nextCursor = changed ? 0 : existing.cursor;
 		const updated: MemorySource = {
 			...source,
@@ -774,7 +779,7 @@ export class MemoryStore {
 					.prepare(
 						`SELECT id, data FROM memories
 						WHERE user_id = ? AND project_id = ? AND kind = ? AND canonical = ?
-							AND state != 'superseded' AND (state = 'proposed') = ?
+							AND excluded = 0 AND state != 'superseded' AND (state = 'proposed') = ?
 						LIMIT 1`
 					)
 					.get(incoming.userId, projectKey, incoming.kind, fp, isProposed) as

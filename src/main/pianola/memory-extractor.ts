@@ -223,17 +223,25 @@ export class MemoryExtractor {
 
 		const userPayload = this.buildUserPayload(source, turns, existing);
 		const estInputTokens = this.estimateInputTokens(source, turns, existing);
-		let usageReported = false;
+		let reportedInput = 0;
+		let reportedOutput = 0;
+		let reportedDollars = 0;
+		const computeDollars = (inp: number, outp: number): number =>
+			config.mode === 'local' || config.mode === 'cli'
+				? 0
+				: (inp * config.inputPrice + outp * config.outputPrice) / 1_000_000;
 		const recordUsage = (inputTokens: number, outputTokens: number): number => {
-			const dollars =
-				config.mode === 'local' || config.mode === 'cli'
-					? 0
-					: (inputTokens * config.inputPrice + outputTokens * config.outputPrice) / 1_000_000;
-			if (!usageReported) {
-				usageReported = true;
-				options.onUsage?.(inputTokens, outputTokens, dollars);
+			const totalDollars = computeDollars(inputTokens, outputTokens);
+			const deltaInput = Math.max(0, inputTokens - reportedInput);
+			const deltaOutput = Math.max(0, outputTokens - reportedOutput);
+			const deltaDollars = Math.max(0, totalDollars - reportedDollars);
+			if (deltaInput > 0 || deltaOutput > 0 || deltaDollars > 0) {
+				reportedInput += deltaInput;
+				reportedOutput += deltaOutput;
+				reportedDollars += deltaDollars;
+				options.onUsage?.(deltaInput, deltaOutput, deltaDollars);
 			}
-			return dollars;
+			return totalDollars;
 		};
 		const raw = await this.invokeModel(
 			config,
@@ -302,6 +310,9 @@ export class MemoryExtractor {
 			assertMemoryCliLaunch(invocation);
 			const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-memory-v2-'));
 			try {
+				if (isAuthorized && !isAuthorized()) {
+					throw new Error('Memory extraction cancelled after configuration change');
+				}
 				const res = await runMemoryCli(invocation, workspace, EXTRACTION_TIMEOUT_MS);
 				if (res.exitCode !== 0) {
 					throw new Error(`Memory CLI exited with code ${res.exitCode}`);

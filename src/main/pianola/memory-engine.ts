@@ -63,6 +63,7 @@ export class MemoryEngine {
 	private tickWork: Promise<void> | null = null;
 	private timer: NodeJS.Timeout | null = null;
 	private running = false;
+	private draining = false;
 	private phase = 'idle';
 	private error: string | null = null;
 	private policy: HistoryExclusions | null = null;
@@ -122,14 +123,14 @@ export class MemoryEngine {
 	}
 
 	private validateConfig(config: MemoryConfig): void {
-		if (config.mode === 'batch') {
+		if (config.mode === 'batch' && config.enabled) {
 			throw new Error('Batch mode is not supported in Memory v2; use hosted mode instead');
 		}
 		if (
 			typeof config.enabled !== 'boolean' ||
 			typeof config.ongoing !== 'boolean' ||
 			typeof config.hostedConsent !== 'boolean' ||
-			!['local', 'cli', 'hosted'].includes(config.mode) ||
+			!['local', 'cli', 'hosted', 'batch'].includes(config.mode) ||
 			(config.cliProvider !== undefined && !MEMORY_CLI_PROVIDER_IDS.includes(config.cliProvider)) ||
 			(config.mode === 'cli' &&
 				(!config.cliProvider || !config.cliPath || !path.isAbsolute(config.cliPath))) ||
@@ -245,6 +246,7 @@ export class MemoryEngine {
 	}
 
 	start(): void {
+		this.draining = false;
 		this.store.set('paused', false);
 		if (!this.timer) {
 			this.timer = setInterval(() => {
@@ -265,6 +267,7 @@ export class MemoryEngine {
 	}
 
 	async drain(): Promise<{ state: 'ready'; activeOwners: number }> {
+		this.draining = true;
 		this.stop();
 		await this.tickWork;
 		await this.visibilityWork;
@@ -285,6 +288,7 @@ export class MemoryEngine {
 
 	private processingEnabled(): boolean {
 		return (
+			!this.draining &&
 			this.platformEnabled() &&
 			!(this.store.get<boolean>('paused') ?? false) &&
 			this.store.config().enabled
@@ -446,7 +450,7 @@ export class MemoryEngine {
 
 			this.phase = `extracting ${source.provider}`;
 			const batches = chunkDistilledTurns(distilled.turns);
-			const checkpointKey = `${source.id}:${cursor}`;
+			const checkpointKey = `${source.id}:${source.revision}:${windowHash}`;
 			const startBatch = this.batchCheckpoints.get(checkpointKey) ?? 0;
 
 			for (let batchIdx = startBatch; batchIdx < batches.length; batchIdx++) {
@@ -510,10 +514,16 @@ export class MemoryEngine {
 
 			this.batchCheckpoints.delete(checkpointKey);
 			this.store.markProcessedWindow(source.id, windowHash);
-			this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
+			const latestSource = this.store.source(source.id);
+			if (latestSource && latestSource.revision === source.revision) {
+				this.store.sourceState(source.id, window.cursor, window.complete ? 'complete' : 'pending');
+			}
 		} catch (err) {
 			const message = sanitizeMemoryProviderError(err);
-			this.store.sourceState(source.id, cursor, 'failed', message);
+			const latestSource = this.store.source(source.id);
+			if (latestSource && latestSource.revision === source.revision) {
+				this.store.sourceState(source.id, cursor, 'failed', message);
+			}
 			this.error = message;
 		}
 	}
@@ -541,9 +551,13 @@ export class MemoryEngine {
 		if (agentAuthored && previous && previous.status !== 'proposed') {
 			throw new Error('Agents cannot overwrite authoritative memories without human approval');
 		}
-		const projectId = projectPath
-			? await historicalProjectIdentity(projectPath)
-			: (previous?.projectId ?? null);
+		// When correcting an existing memory, preserve its original scope (e.g. global stays global
+		// even when edited from a project-filtered view).
+		const projectId = previous
+			? previous.projectId
+			: projectPath
+				? await historicalProjectIdentity(projectPath)
+				: null;
 
 		const now = Date.now();
 		const iso = new Date(now).toISOString();
@@ -552,7 +566,7 @@ export class MemoryEngine {
 			id,
 			userId: config.userId,
 			projectId,
-			projectPath: projectPath ?? previous?.projectPath,
+			projectPath: previous ? previous.projectPath : projectPath,
 			kind: previous?.kind ?? kind,
 			text: cleaned,
 			rationale: previous ? (agentAuthored ? 'Proposed update by agent' : 'Updated by user') : '',
@@ -581,7 +595,10 @@ export class MemoryEngine {
 			supersedes: agentAuthored ? null : (previous?.id ?? null),
 		};
 		const [saved] = this.store.storeMany([memory]);
-		return saved ?? memory;
+		if (!saved) {
+			throw new Error('Memory is suppressed by a previous forget');
+		}
+		return saved;
 	}
 
 	async recall(
@@ -604,10 +621,13 @@ export class MemoryEngine {
 		const hits = this.store.recall(config.userId, projectId, query.query, intent, limit);
 		const memories = hits.map((h) => h.memory);
 		const packet = buildMemoryPacket(memories, MEMORY_ENGINE_SPACE, query.maxCharacters);
-		packet.ranking = hits.map((h) => ({
-			id: h.memory.id,
-			cosineSimilarity: Number(Math.min(1, h.score).toFixed(4)),
-		}));
+		const includedIds = new Set(packet.memories.map((m) => m.id));
+		packet.ranking = hits
+			.filter((h) => includedIds.has(h.memory.id))
+			.map((h) => ({
+				id: h.memory.id,
+				cosineSimilarity: Number(Math.min(1, h.score).toFixed(4)),
+			}));
 		return packet;
 	}
 

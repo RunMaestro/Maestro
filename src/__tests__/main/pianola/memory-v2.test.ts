@@ -252,12 +252,14 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			const afterForget = (await engine.request({ action: 'list' })) as Array<{ id: string }>;
 			expect(afterForget).toHaveLength(0);
 
-			// Suppressed fact must not be re-added by future ingestion.
-			await engine.request({
-				action: 'remember',
-				text: 'Prefer Vitest with threads pool disabled for SQLite tests.',
-				kind: 'preference',
-			});
+			// Suppressed fact must not be re-added by future ingestion and explicit remember rejects cleanly.
+			await expect(
+				engine.request({
+					action: 'remember',
+					text: 'Prefer Vitest with threads pool disabled for SQLite tests.',
+					kind: 'preference',
+				})
+			).rejects.toThrow(/suppressed/i);
 			const stillEmpty = (await engine.request({ action: 'list' })) as Array<{ id: string }>;
 			expect(stillEmpty).toHaveLength(0);
 		} finally {
@@ -1426,6 +1428,47 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 				query: { query: 'quantumwidget', limit: 5 },
 			})) as MemoryPacket;
 			expect(packet.memories.map((m) => m.id)).toContain(current.id);
+
+			// 5. Markdown bullet preferences and short explicit preferences survive distillation
+			const bulletDistilled = distillConversation(source, [
+				{
+					uuid: 'b1',
+					type: 'user',
+					role: 'user',
+					content: '- Always run integration tests before merging changes.',
+					timestamp: '2026-12-01T10:00:00Z',
+				},
+			]);
+			expect(bulletDistilled.hasDurableSignal).toBe(true);
+			expect(bulletDistilled.turns[0]?.compact).toContain('Always run integration tests');
+
+			const shortDistilled = distillConversation(source, [
+				{
+					uuid: 's1',
+					type: 'user',
+					role: 'user',
+					content: 'Always use tabs.',
+					timestamp: '2026-12-01T10:00:00Z',
+				},
+			]);
+			expect(shortDistilled.hasDurableSignal).toBe(true);
+
+			// 6. Correcting a global memory from a project-filtered view preserves its global scope
+			const globalPref = (await engine.request({
+				action: 'remember',
+				text: 'Global formatting preference: keep lines concise.',
+				kind: 'preference',
+			})) as { id: string; projectId: string | null };
+			expect(globalPref.projectId).toBeNull();
+			const projPath = path.join(dir, 'some-project');
+			fs.mkdirSync(projPath, { recursive: true });
+			const editedGlobal = (await engine.request({
+				action: 'correct',
+				id: globalPref.id,
+				text: 'Global formatting preference: keep lines concise and readable.',
+				projectPath: projPath,
+			})) as { id: string; projectId: string | null };
+			expect(editedGlobal.projectId).toBeNull();
 		} finally {
 			await engine.drain();
 			engine.store.close();
