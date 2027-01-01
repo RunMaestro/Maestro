@@ -534,7 +534,7 @@ export function CrewModal({
 				portal
 			>
 				<div
-					className="relative flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 phone:[&_button]:min-h-[44px] phone:[&_button]:min-w-[44px]"
+					className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 phone:[&_button]:min-h-[44px] phone:[&_button]:min-w-[44px]"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<nav

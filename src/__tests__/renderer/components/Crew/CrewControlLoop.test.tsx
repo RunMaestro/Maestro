@@ -933,4 +933,77 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		swipeHorizontally(strip, 'left');
 		expect(screen.getByText('3 of 3')).toBeTruthy();
 	});
+
+	it('clamps compact posture popover horizontally inside an overflow-hidden card when wrapped to the left edge', () => {
+		const posture: CrewPostureConfig = {
+			workspaceId: 'ws-clamp',
+			rigor: 'full',
+			autonomy: 'strategic',
+			personaRigorOverrides: {},
+			persistenceTarget: 'maestro-cache',
+			source: 'default',
+			updatedAtMs: null,
+			updatedBy: null,
+		};
+		act(() => {
+			useCrewStore.setState({ workspaceHash: 'ws-clamp', postureLoading: false });
+		});
+
+		const { container, rerender } = render(
+			<div style={{ overflow: 'hidden' }} data-testid="mock-card">
+				<CrewPostureControls
+					theme={mockTheme}
+					colorBlindMode={false}
+					posture={posture}
+					variant="compact"
+					onUpdatePosture={vi.fn(async () => posture)}
+				/>
+			</div>
+		);
+
+		const card = container.querySelector('[data-testid="mock-card"]') as HTMLElement;
+		const compact = container.querySelector('[data-testid="crew-posture-compact"]') as HTMLElement;
+		const makeRect = (left: number, width: number): DOMRect =>
+			({
+				x: left,
+				y: 0,
+				left,
+				top: 0,
+				right: left + width,
+				bottom: 40,
+				width,
+				height: 40,
+				toJSON: () => ({}),
+			}) as DOMRect;
+
+		// Simulate wrapped desktop toolbar: card spans [100, 900], trigger sits at the left edge [116, 256].
+		vi.spyOn(card, 'getBoundingClientRect').mockReturnValue(makeRect(100, 800));
+		const compactRectSpy = vi
+			.spyOn(compact, 'getBoundingClientRect')
+			.mockReturnValue(makeRect(116, 140));
+
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		const popover = screen.getByTestId('crew-posture-compact-popover');
+		// Right-aligning 340px to x=256 would land at x=-84 (outside card.left=100); clamped left stays at card.left+16=116 -> offset 0px.
+		expect(popover.style.left).toBe('0px');
+		expect(popover.style.maxWidth).toBe('768px');
+
+		// Close and move trigger near the right edge [744, 884]; right-aligning keeps the 340px menu inside the card at x=544 -> offset -200px.
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		compactRectSpy.mockReturnValue(makeRect(744, 140));
+		rerender(
+			<div style={{ overflow: 'hidden' }} data-testid="mock-card">
+				<CrewPostureControls
+					theme={mockTheme}
+					colorBlindMode={false}
+					posture={posture}
+					variant="compact"
+					onUpdatePosture={vi.fn(async () => posture)}
+				/>
+			</div>
+		);
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		const reopened = screen.getByTestId('crew-posture-compact-popover');
+		expect(reopened.style.left).toBe('-200px');
+	});
 });

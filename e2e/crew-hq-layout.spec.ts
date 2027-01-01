@@ -110,6 +110,20 @@ for (const viewport of [
 					expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
 					await capture('posture');
 					await posture.click();
+					if (viewport.name === 'desktop') {
+						// Narrow the desktop viewport so the toolbar wraps the posture trigger onto the start of a new row.
+						await page.setViewportSize({ width: 920, height: viewport.height });
+						const narrowCardBox = (await card.boundingBox())!;
+						await posture.click();
+						await expect(popover).toBeVisible();
+						const narrowMenuBox = (await popover.boundingBox())!;
+						expect(narrowMenuBox.x).toBeGreaterThanOrEqual(narrowCardBox.x);
+						expect(narrowMenuBox.x + narrowMenuBox.width).toBeLessThanOrEqual(
+							narrowCardBox.x + narrowCardBox.width
+						);
+						await posture.click();
+						await page.setViewportSize({ width: viewport.width, height: viewport.height });
+					}
 					await popOut.click();
 					const dock = modal.getByRole('button', { name: 'Dock Crew HQ' });
 					await expect(dock).toBeVisible();
