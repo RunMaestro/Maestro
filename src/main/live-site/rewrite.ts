@@ -34,6 +34,13 @@ const DROPPED_RESPONSE_HEADERS = [
 	'alt-svc',
 ];
 
+/** What a tunnel adds. The dev server must see the request as its own computer's. */
+const FORWARDING_HEADER = /^(cf-|cdn-loop$|x-forwarded-|x-real-ip$|true-client-ip$|forwarded$)/;
+
+export function dropForwardingHeaders(headers: OutgoingHttpHeaders): void {
+	for (const name of Object.keys(headers)) if (FORWARDING_HEADER.test(name)) delete headers[name];
+}
+
 const REWRITTEN_TYPES =
 	/^(text\/(html|css|javascript)|application\/(javascript|x-javascript|json|xhtml\+xml))\b/i;
 
@@ -122,14 +129,22 @@ export function toSiteRequestHeaders(
 	return out;
 }
 
+const CROSS_SITE_ATTRIBUTES = ['samesite', 'secure', 'partitioned'];
+/** What a cookie needs in a frame on another site than the page around it. */
+export const CROSS_SITE_COOKIE = 'SameSite=None; Secure; Partitioned';
+
 /** One `Set-Cookie` for the proxy's origin, or null for a name that belongs to Maestro. */
-export function toFrameCookie(cookie: string, secure: boolean): string | null {
+export function toFrameCookie(
+	cookie: string,
+	{ secure, isCrossSite }: { secure: boolean; isCrossSite: boolean }
+): string | null {
 	const [pair, ...attributes] = cookie.split(';').map((part) => part.trim());
 	if (MAESTRO_COOKIE.test(pair)) return null;
 	const kept = attributes.filter((attribute) => {
 		const name = attribute.split('=', 1)[0].trim().toLowerCase();
 		// The page is on another host now, and a browser drops a Secure cookie over HTTP.
 		if (name === 'domain') return false;
+		if (isCrossSite) return !CROSS_SITE_ATTRIBUTES.includes(name);
 		return secure || (name !== 'secure' && name !== 'partitioned');
 	});
 	return [
@@ -137,6 +152,8 @@ export function toFrameCookie(cookie: string, secure: boolean): string | null {
 		...kept.map((attribute) =>
 			!secure && /^samesite\s*=\s*none$/i.test(attribute) ? 'SameSite=Lax' : attribute
 		),
+		// A browser drops any other cookie of a frame on another site.
+		...(isCrossSite ? [CROSS_SITE_COOKIE] : []),
 	].join('; ');
 }
 
@@ -161,7 +178,7 @@ export function framePolicy(pageOrigin: string): string[] {
 export function toFrameResponseHeaders(
 	headers: IncomingHttpHeaders,
 	rewriter: OriginRewriter,
-	options: { secure: boolean; pageOrigin: string }
+	options: { secure: boolean; pageOrigin: string; isCrossSite: boolean }
 ): OutgoingHttpHeaders {
 	const out: OutgoingHttpHeaders = { ...headers };
 	dropHopByHop(out, headers.connection);
@@ -173,7 +190,7 @@ export function toFrameResponseHeaders(
 	const allowed = headers['access-control-allow-origin'];
 	if (allowed) out['access-control-allow-origin'] = rewriter.replace(allowed);
 	const cookies = (headers['set-cookie'] ?? [])
-		.map((cookie) => toFrameCookie(cookie, options.secure))
+		.map((cookie) => toFrameCookie(cookie, options))
 		.filter((cookie) => cookie !== null);
 	if (cookies.length > 0) out['set-cookie'] = cookies;
 	else delete out['set-cookie'];
@@ -190,6 +207,13 @@ export function toFrameResponseHeaders(
 	out['cross-origin-resource-policy'] = 'same-origin';
 	// A copy in the browser's cache is used only after the proxy has checked access again.
 	if (!/no-store/i.test(headers['cache-control'] ?? '')) out['cache-control'] = 'no-cache';
+	if (options.isCrossSite) {
+		// Cloudflare keeps copies of scripts and images, and would hand them to anyone.
+		if (!/private/i.test(String(out['cache-control'])))
+			out['cache-control'] = `private, ${out['cache-control']}`;
+		delete out['cloudflare-cdn-cache-control'];
+		out['cdn-cache-control'] = 'no-store';
+	}
 	return out;
 }
 

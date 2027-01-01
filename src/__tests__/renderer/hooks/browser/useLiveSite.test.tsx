@@ -14,6 +14,7 @@ const opened = (id = 'view-1'): LiveSiteOpenResult => ({
 	frameOrigin: 'http://host:6001',
 	siteOrigin: DEV,
 	path: '/',
+	isPublic: false,
 });
 
 let tabNumber = 0;
@@ -62,7 +63,7 @@ describe('useLiveSite', () => {
 		const { result, unmount } = render(makeTab(`${DEV}/`));
 		await waitFor(() => expect(result.current.state.kind).toBe('live'), { interval: 5 });
 		unmount();
-		expect(liveClose).toHaveBeenCalledWith('view-1');
+		expect(liveClose).toHaveBeenCalledWith('view-1', false);
 	});
 
 	it('streams any other site, with nothing to choose', async () => {
@@ -93,7 +94,7 @@ describe('useLiveSite', () => {
 			() => expect(result.current.state).toEqual({ kind: 'stream', fallback: 'unreachable' }),
 			{ interval: 5 }
 		);
-		expect(liveClose).toHaveBeenCalledWith('view-1');
+		expect(liveClose).toHaveBeenCalledWith('view-1', true);
 	});
 
 	it('never opens another local port that the page moved its tab to, until the user does', async () => {
@@ -143,7 +144,7 @@ describe('useLiveSite', () => {
 			{ interval: 5 }
 		);
 		expect(probe).not.toHaveBeenCalled();
-		expect(liveClose).toHaveBeenCalledWith('view-1');
+		expect(liveClose).toHaveBeenCalledWith('view-1', false);
 	});
 
 	it('streams an incognito tab, whose storage would stay in this browser', () => {
@@ -197,5 +198,87 @@ describe('useLiveSite', () => {
 			{ interval: 5 }
 		);
 		expect(liveOpen.mock.calls[0][1]).toMatchObject({ path: '/settings' });
+	});
+});
+
+describe('over a tunnel', () => {
+	const refused = (reason: string) => ({ ok: false, reason });
+	const publicSite = { ...opened('public-1'), isPublic: true };
+	/** Let time pass in steps shorter than a poll, until the tab shows this. */
+	async function shows(result: { current: { state: object } }, state: object) {
+		for (let steps = 0; steps < 40; steps++) {
+			await act(async () => void (await vi.advanceTimersByTimeAsync(500)));
+			if (
+				Object.entries(state).every(
+					([key, value]) => Reflect.get(result.current.state, key) === value
+				)
+			)
+				return;
+		}
+		expect(result.current.state).toMatchObject(state);
+	}
+	const host = (answers: unknown[]) =>
+		liveOpen.mockImplementation(async (_target, request) =>
+			request.publicAddressFor === DEV ? answers.shift() : refused('separate-address')
+		);
+	beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout'] }));
+	afterEach(() => vi.useRealTimers());
+
+	it('asks for a public address only after the user chose Live', async () => {
+		host([refused('starting'), refused('starting'), publicSite]);
+		const { result } = render(makeTab(`${DEV}/`));
+		await shows(result, { kind: 'stream', fallback: 'separate-address' });
+		expect(liveOpen.mock.calls[0][1]).not.toHaveProperty('publicAddressFor');
+		act(() => result.current.showLive());
+		await shows(result, { kind: 'stream', fallback: 'starting' });
+		await shows(result, { kind: 'live' });
+	});
+
+	it('stops asking, and gives the address up, when the user chooses Stream', async () => {
+		host([refused('starting'), publicSite, refused('starting')]);
+		const { result } = render(makeTab(`${DEV}/`));
+		await shows(result, { fallback: 'separate-address' });
+		act(() => result.current.showLive());
+		await shows(result, { kind: 'live' });
+		act(() => result.current.showStream());
+		await shows(result, { kind: 'stream', fallback: 'chosen' });
+		expect(liveClose).toHaveBeenLastCalledWith('public-1', true);
+		const asked = liveOpen.mock.calls.length;
+		act(() => result.current.showLive());
+		await shows(result, { fallback: 'starting' });
+		act(() => result.current.showStream());
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(liveOpen).toHaveBeenCalledTimes(asked + 1);
+	});
+
+	it('keeps the address for a tab that is only out of view', async () => {
+		host([publicSite]);
+		const { result, unmount } = render(makeTab(`${DEV}/`));
+		await shows(result, { fallback: 'separate-address' });
+		act(() => result.current.showLive());
+		await shows(result, { kind: 'live' });
+		unmount();
+		expect(liveClose).toHaveBeenLastCalledWith('public-1', false);
+	});
+
+	it('tries a new address again, then streams and gives it up', async () => {
+		probe.mockRejectedValue(new TypeError('Failed to fetch'));
+		host([publicSite]);
+		const { result } = render(makeTab(`${DEV}/`));
+		await shows(result, { fallback: 'separate-address' });
+		act(() => result.current.showLive());
+		await shows(result, { kind: 'stream', fallback: 'public-unreachable' });
+		expect(probe).toHaveBeenCalledTimes(3);
+		expect(liveClose).toHaveBeenLastCalledWith('public-1', true);
+	});
+
+	it('streams in a browser that does not keep the cookie', async () => {
+		host([publicSite]);
+		const { result } = render(makeTab(`${DEV}/`));
+		await shows(result, { fallback: 'separate-address' });
+		act(() => result.current.showLive());
+		await shows(result, { kind: 'live' });
+		act(() => result.current.block());
+		await shows(result, { kind: 'stream', fallback: 'blocked' });
 	});
 });

@@ -451,12 +451,23 @@ Maestro picks the live page for you when it can. The **Live / Stream** switch in
 | ------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | The `http://` address, on your network or over a VPN                | Live                                                              |
 | Maestro's own `https://` address, with its certificate trusted      | Live                                                              |
-| Remote Control, a stable link, or another HTTPS proxy               | Stream                                                            |
+| Remote Control, a stable link, or another HTTPS proxy               | Stream, until you choose **Live** (see below)                     |
 | Any way, for a site that is not on the computer itself              | Stream, with no switch                                            |
 | Any way, for an agent on another machine whose tabs load from there | Stream                                                            |
 | Any way, in an incognito tab                                        | Stream, because a live page would keep its logins in your browser |
 
 Maestro tells you above the page why it streams a dev site. A page that is not on the computer itself, which includes a dev site opened by its network address, is streamed without a message.
+
+**Live over a tunnel.** Remote Control and a stable link carry Maestro's own port only, so a live page needs an address of its own. When you choose **Live** there, Maestro opens a second Cloudflare quick tunnel for that one dev site. It never does this by itself, and it says so above the page.
+
+- The address is public, but only the browser that opened the tab gets in. Everyone else gets an error page with nothing of your site. Like the rest of Remote Control, the traffic passes through Cloudflare.
+- It usually takes about ten seconds. Cloudflare can take several minutes, and the stream stays up meanwhile. After ten minutes Maestro gives up and says so.
+- It closes when you choose **Stream** in the last live tab of that site, or when Maestro's web interface stops. If you only look at another tab, or your phone sleeps, Maestro keeps the address for five minutes so the page comes back at once. Nobody can use it during that time.
+- Each new address is a new site to your browser, so the dev site starts without its earlier login and storage.
+- The browser must keep cookies for a page inside another page. Safari does from version 26.2. In an older browser the tab streams, and Maestro says why.
+- Cloudflare's quick tunnels do not carry server-sent events. Hot reload over a WebSocket, which Vite uses, works.
+- A link that opens a new window does not work there.
+- This needs `cloudflared` on the computer, which Remote Control uses too. Cloudflare limits how many new addresses it gives out. After many in a short time, wait a few minutes.
 
 **What to expect from a live page**
 
@@ -467,7 +478,7 @@ Maestro tells you above the page why it streams a dev site. A page that is not o
 - **Back** and **Forward** in the tab's toolbar need a browser with the Navigation API. In an older one they stay off; the browser's own Back button works.
 - The page cannot use the camera, microphone or location, and cannot read the clipboard by itself. Pasting works.
 
-**How it is kept apart.** Maestro serves the live page from a separate port that opens with the first live tab and closes with the last one. Only the browser that opened the tab gets in, and only while it is connected and [signed in](#requiring-a-login). The page cannot read Maestro's address token, login or data. A firewall on the computer may ask about the new port; if it is blocked, the tab streams.
+**How it is kept apart.** Maestro serves the live page from a separate port that opens with the first live tab and closes with the last one. Over a tunnel, that port accepts connections from the computer itself only, and the tunnel has an address of its own. Only the browser that opened the tab gets in, and only while it is connected and [signed in](#requiring-a-login). The page cannot read Maestro's address token, login or data. A firewall on the computer may ask about the new port; if it is blocked, the tab streams.
 
 ## Network Exposure
 

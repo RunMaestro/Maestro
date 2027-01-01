@@ -26,6 +26,9 @@ const EXTRACT_TIMEOUT_MS = 5_000;
 const REPORT_GRACE_MS = 1_500;
 const MAX_LISTED_ORIGINS = 3;
 
+/** Public addresses whose notice the user closed. */
+const seenAddresses = new Set<string>();
+
 /**
  * The page's own origin is not Maestro's, so `allow-same-origin` gives it its own
  * storage and nothing of ours. Left out on purpose: navigating the top window, and
@@ -48,13 +51,28 @@ interface LiveSiteViewProps {
 	/** Show another address, which the stream opens. */
 	onLeave: (url: string) => void;
 	onPathChange: (siteOrigin: string, path: string) => void;
+	/** The browser did not keep the cookie that lets it in. */
+	onBlocked: () => void;
+	/** Open the site again, at a new address if the old one is gone. */
+	onReopen: () => void;
 	canDesign: boolean;
 }
 
 /** A dev site on the host as a real page: its own DOM, scrolling, selection and hot reload. */
 export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 	function LiveSiteView(
-		{ tab, theme, site, viewSwitch, onUpdateTab, onLeave, onPathChange, canDesign },
+		{
+			tab,
+			theme,
+			site,
+			viewSwitch,
+			onUpdateTab,
+			onLeave,
+			onPathChange,
+			onBlocked,
+			onReopen,
+			canDesign,
+		},
 		ref
 	) {
 		const frame = useRef<HTMLIFrameElement>(null);
@@ -68,6 +86,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const addressFocused = useRef(false);
 		const [unreachable, setUnreachable] = useState<string[]>([]);
 		const [silent, setSilent] = useState(false);
+		const [isAddressSeen, setAddressSeen] = useState(() => seenAddresses.has(site.frameOrigin));
 		const [error, setError] = useState<string | null>(null);
 		const lastReport = useRef(0);
 		/** The address Maestro sent the page to, until the page says where it is. */
@@ -97,6 +116,8 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 					);
 				} else if (message.type === 'leave') {
 					onLeave(message.url);
+				} else if (message.type === 'blocked') {
+					onBlocked();
 				} else {
 					extracts.current.get(message.requestId)?.(message.value);
 					extracts.current.delete(message.requestId);
@@ -104,7 +125,7 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 			};
 			window.addEventListener('message', listener);
 			return () => window.removeEventListener('message', listener);
-		}, [site, onLeave, onPathChange]);
+		}, [site, onLeave, onPathChange, onBlocked]);
 		useEffect(() => () => window.clearTimeout(loadTimer.current), []);
 
 		const send = useCallback(
@@ -125,9 +146,10 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 		const reload = useCallback(() => {
 			setUnreachable([]);
 			// A page without the script (an error, another site) cannot be asked.
-			if (silent) load(requestedPath.current ?? page.path);
+			if (silent && site.isPublic) onReopen();
+			else if (silent) load(requestedPath.current ?? page.path);
 			else send({ type: 'reload' });
-		}, [silent, load, page.path, send]);
+		}, [silent, site.isPublic, onReopen, load, page.path, send]);
 		const navigate = useCallback(
 			(value: string) => {
 				const target = resolveBrowserTabNavigationTarget(value);
@@ -249,6 +271,18 @@ export const LiveSiteView = forwardRef<BrowserTabViewHandle, LiveSiteViewProps>(
 				{error && (
 					<BrowserViewNotice theme={theme} onDismiss={() => setError(null)}>
 						{error}
+					</BrowserViewNotice>
+				)}
+				{site.isPublic && !isAddressSeen && (
+					<BrowserViewNotice
+						theme={theme}
+						onDismiss={() => {
+							seenAddresses.add(site.frameOrigin);
+							setAddressSeen(true);
+						}}
+					>
+						This dev site has a temporary public address while it is live. Only this browser can
+						open it. Choose Stream to close it.
 					</BrowserViewNotice>
 				)}
 				{silent && (

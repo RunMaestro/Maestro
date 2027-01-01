@@ -45,7 +45,7 @@ export interface BrowserSessionApi {
 		target: BrowserRelayTarget,
 		request: LiveSiteOpenRequest
 	) => Promise<LiveSiteOpenResult>;
-	liveClose: (id: string) => Promise<void>;
+	liveClose: (id: string, endAddress?: boolean) => Promise<void>;
 	relayReady: (ready: boolean) => Promise<void>;
 	onRelayRequest: (callback: (request: BrowserRelayRequest) => void) => () => void;
 	relayRespond: (requestId: string, result: BrowserRelayHostResult) => void;

@@ -5,8 +5,9 @@
 
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LiveSites, type LiveSiteOpenOptions } from '../../../main/live-site';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LiveSites, PUBLIC_IDLE_MS, type LiveSiteOpenOptions } from '../../../main/live-site';
+import { PublicAddressError } from '../../../main/live-site/public-address';
 import type { LiveSiteOpenResult } from '../../../shared/liveSite';
 
 type Opened = Extract<LiveSiteOpenResult, { ok: true }>;
@@ -17,10 +18,12 @@ let devPort: number;
 let seen: IncomingMessage[];
 let sites: LiveSites;
 let ownPorts: number[];
+const openPublicAddress = vi.fn();
 
 beforeEach(async () => {
 	seen = [];
 	ownPorts = [];
+	openPublicAddress.mockReset();
 	devServer = createServer((request, response) => {
 		seen.push(request);
 		if (request.url === '/away')
@@ -42,6 +45,7 @@ beforeEach(async () => {
 		bindAddress: () => '127.0.0.1',
 		https: () => null,
 		ownPorts: () => ownPorts,
+		openPublicAddress,
 	});
 });
 
@@ -304,4 +308,144 @@ it('hands a redirect to another site to the stream', async () => {
 	const response = await get(`${site.frameOrigin}/away`, { cookie, accept: 'text/html' });
 	expect(response.status).toBe(200);
 	expect(await response.text()).toContain('"url":"https://login.example.com/"');
+});
+
+describe('a public address', () => {
+	const PUBLIC_PAGE = 'https://maestro.example.com';
+	const HOST = 'site.example.net';
+	/** What the tunnel does: pass the request on with the public name as its host. */
+	const through = (url: string, headers: Record<string, string> = {}) =>
+		new Promise<IncomingMessage & { text: string }>((resolve, reject) => {
+			const { pathname, search } = new URL(url);
+			const port = openPublicAddress.mock.calls.at(-1)![0];
+			httpRequest({
+				port,
+				host: '127.0.0.1',
+				path: pathname + search,
+				headers: { host: HOST, ...headers },
+			})
+				.once('response', async (response) => {
+					let text = '';
+					for await (const chunk of response) text += chunk;
+					resolve(Object.assign(response, { text }));
+				})
+				.once('error', reject)
+				.end();
+		});
+	const choose = (options: Partial<LiveSiteOpenOptions> = {}) =>
+		open({
+			pageOrigin: PUBLIC_PAGE,
+			publicAddressFor: `http://localhost:${devPort}`,
+			...options,
+		});
+	const stopAddress = vi.fn();
+	const publish = (ready: Promise<string> = Promise.resolve(`https://${HOST}`)) =>
+		openPublicAddress.mockReturnValue({ ready, stop: stopAddress });
+	/** The browser asks again until the address is ready. */
+	async function opened(options?: Partial<LiveSiteOpenOptions>) {
+		let result = await choose(options);
+		while (!result.ok && result.reason === 'starting') result = await choose(options);
+		return result as Opened;
+	}
+	beforeEach(() => {
+		stopAddress.mockReset();
+		publish();
+	});
+
+	it('opens for the site the user chose, and for no other', async () => {
+		for (const publicAddressFor of [undefined, 'http://localhost:1'])
+			expect(await choose({ publicAddressFor })).toEqual({ ok: false, reason: 'separate-address' });
+		await expect(choose({ isAuthorized: () => false })).rejects.toThrow('disconnected');
+		expect(openPublicAddress).not.toHaveBeenCalled();
+		expect(await opened()).toMatchObject({ isPublic: true, frameOrigin: `https://${HOST}` });
+		expect(openPublicAddress).toHaveBeenCalledTimes(1);
+	});
+
+	it('gives a stranger nothing of the dev site', async () => {
+		const site = await opened();
+		for (const path of [
+			'/',
+			'/src/main.js',
+			'/__maestro_live__/page.js',
+			'/__maestro_live__/start',
+		])
+			expect(await through(site.frameOrigin + path)).toMatchObject({ statusCode: 403 });
+		const blocked = await through(`${site.frameOrigin}/__maestro_live__/ready?view=${site.id}`);
+		expect(blocked.statusCode).toBe(403);
+		expect(blocked.text).toContain('"type":"blocked"');
+		expect(blocked.text).not.toContain(String(devPort));
+		expect(seen).toHaveLength(0);
+	});
+
+	it('lets the browser in with a partitioned cookie, once it has shown that it kept it', async () => {
+		const site = await opened();
+		const start = await through(site.frameUrl);
+		const [setCookie] = start.headers['set-cookie']!;
+		expect(setCookie).toMatch(/; HttpOnly; SameSite=None; Secure; Partitioned$/);
+		const cookie = setCookie.split(';')[0];
+		const ready = await through(start.headers.location!, { cookie });
+		expect(ready.headers.location).toBe(`https://${HOST}/start`);
+		const page = await through(ready.headers.location!, {
+			cookie,
+			'cf-connecting-ip': '192.0.2.1',
+			'x-forwarded-proto': 'https',
+		});
+		expect(page.statusCode).toBe(200);
+		expect(page.headers['cache-control']).toBe('private, no-cache');
+		expect(page.headers['cdn-cache-control']).toBe('no-store');
+		expect(seen[0].headers).not.toHaveProperty('cf-connecting-ip');
+		expect(seen[0].headers).not.toHaveProperty('x-forwarded-proto');
+		expect((await through(site.frameUrl)).statusCode).toBe(403);
+	});
+
+	it('outlives a view that may come back, and answers nobody meanwhile', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const site = await opened();
+			const cookie = (await through(site.frameUrl)).headers['set-cookie']![0].split(';')[0];
+			await sites.closeClient('client-1');
+			expect((await through(`${site.frameOrigin}/`, { cookie })).statusCode).toBe(403);
+			expect(await choose()).toMatchObject({ ok: true, frameOrigin: site.frameOrigin });
+			vi.advanceTimersByTime(PUBLIC_IDLE_MS);
+			expect(stopAddress).not.toHaveBeenCalled();
+			await sites.closeClient('client-1');
+			vi.advanceTimersByTime(PUBLIC_IDLE_MS);
+			expect(stopAddress).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('ends at once when the user is done, with the last view', async () => {
+		const first = await opened();
+		const second = (await choose()) as Opened;
+		await sites.close('client-1', first.id, { endAddress: true });
+		expect(stopAddress).not.toHaveBeenCalled();
+		await sites.close('client-1', second.id, { endAddress: true });
+		expect(stopAddress).toHaveBeenCalledTimes(1);
+	});
+
+	it('ends with the web server, also while it starts', async () => {
+		publish(new Promise(() => {}));
+		expect(await choose()).toEqual({ ok: false, reason: 'starting' });
+		await sites.stop();
+		expect(stopAddress).toHaveBeenCalledTimes(1);
+	});
+
+	it('says why there is none, and tries again the next time', async () => {
+		openPublicAddress.mockImplementationOnce(() => ({
+			ready: Promise.reject(new PublicAddressError('address-timeout', 'late')),
+			stop: stopAddress,
+		}));
+		expect(await opened()).toEqual({ ok: false, reason: 'address-timeout' });
+		publish();
+		expect(await opened()).toMatchObject({ ok: true });
+	});
+
+	it('opens a new one after the old one is lost', async () => {
+		await opened();
+		openPublicAddress.mock.calls[0][1]();
+		expect(await opened()).toMatchObject({ ok: true });
+		expect(openPublicAddress).toHaveBeenCalledTimes(2);
+	});
 });

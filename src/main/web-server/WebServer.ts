@@ -98,6 +98,7 @@ import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
 import { LiveSites } from '../live-site';
+import { openPublicAddress } from '../live-site/public-address';
 import { LIVE_SITE_HEADER } from '../live-site/rewrite';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
@@ -289,6 +290,7 @@ export class WebServer {
 		bindAddress: () => (this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST),
 		https: () => this.https && { port: this.https.port, tls: this.https.certificate },
 		ownPorts: () => [this.port, ...(this.https ? [this.https.port] : [])],
+		openPublicAddress,
 	});
 
 	// Local IP address for generating URLs (detected at startup, then kept

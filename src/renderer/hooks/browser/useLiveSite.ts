@@ -5,6 +5,10 @@ import type { LiveSiteOpenResult, LiveSiteRefusal } from '../../../shared/liveSi
 import { useSessionStore } from '../../stores/sessionStore';
 
 const PROBE_TIMEOUT_MS = 5_000;
+/** How often to ask whether a public address is ready. */
+const STARTING_POLL_MS = 2_000;
+/** A device can learn of a new public address a moment after the host does. */
+const PUBLIC_PROBES = 3;
 
 export type LiveSite = Extract<LiveSiteOpenResult, { ok: true }>;
 
@@ -13,6 +17,8 @@ export type LiveSiteFallback =
 	| Exclude<LiveSiteRefusal, 'not-local'>
 	/** This browser cannot load the live page's address. */
 	| 'unreachable'
+	/** It cannot load the public address, which the host could. */
+	| 'public-unreachable'
 	/** The page went to another site. */
 	| 'left'
 	/** The page that left is now on a site outside the host, where Live cannot work. */
@@ -23,6 +29,8 @@ export type LiveSiteFallback =
 	| 'incognito'
 	/** The user chose the stream. */
 	| 'chosen'
+	/** This browser does not keep the cookie that a page with a public address needs. */
+	| 'blocked'
 	| 'failed';
 
 export type LiveSiteState =
@@ -34,7 +42,7 @@ export type LiveSiteState =
 interface ForcedStream {
 	/** The site it applies to. The same tab on another site is live again. */
 	origin: string;
-	reason: 'chosen' | 'left';
+	reason: 'chosen' | 'left' | 'blocked';
 }
 
 /** Tabs the user, or a page that left its site, put on the stream. Kept while the app is open. */
@@ -46,6 +54,12 @@ const streamedTabs = new Map<string, ForcedStream>();
  * has to choose Live.
  */
 const openedSites = new Map<string, string>();
+
+/**
+ * The site of each tab for which the user chose Live. Only that one may get a public
+ * address: a tab that goes live by itself never does.
+ */
+const chosenSites = new Map<string, string>();
 
 /** Where each tab's live page is: for the stream, and for a view that opens again. */
 const livePaths = new Map<string, { origin: string; path: string }>();
@@ -77,6 +91,16 @@ const originOf = (url: string): string => {
 
 /** Whether this browser can load the site: a firewall, a tunnel or a refused certificate stops it. */
 async function canReach(site: LiveSite): Promise<boolean> {
+	for (let left = site.isPublic ? PUBLIC_PROBES : 1; left > 0; left--) {
+		if (await probe(site)) return true;
+		if (left > 1) await pause(STARTING_POLL_MS);
+	}
+	return false;
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function probe(site: LiveSite): Promise<boolean> {
 	try {
 		const response = await fetch(site.probeUrl, {
 			mode: 'cors',
@@ -120,7 +144,7 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 	if (!openedSites.has(tab.id) && /^https?:/.test(origin)) openedSites.set(tab.id, origin);
 	const isOpened = openedSites.get(tab.id) === origin;
 	const isIncognito = isEphemeralBrowserTab(tab);
-	const streamed: 'incognito' | 'chosen' | 'left' | 'moved' | undefined = isIncognito
+	const streamed: 'incognito' | ForcedStream['reason'] | 'moved' | undefined = isIncognito
 		? 'incognito'
 		: forced?.origin === origin
 			? forced.reason
@@ -174,14 +198,24 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 				.getState()
 				.sessions.find((candidate) => candidate.browserTabs?.some((t) => t.id === tab.id));
 			if (!session) throw new Error('Browser tab host session is unavailable');
-			const at = livePaths.get(tab.id);
-			const result = await api.liveOpen(
-				{ sessionId: session.id, tabId: tab.id },
-				{
-					pageOrigin: window.location.origin,
-					...(at?.origin === origin ? { path: at.path } : {}),
-				}
-			);
+			const open = () => {
+				const at = livePaths.get(tab.id);
+				return api.liveOpen(
+					{ sessionId: session.id, tabId: tab.id },
+					{
+						pageOrigin: window.location.origin,
+						...(at?.origin === origin ? { path: at.path } : {}),
+						...(chosenSites.get(tab.id) === origin ? { publicAddressFor: origin } : {}),
+					}
+				);
+			};
+			let result = await open();
+			if (!stopped && !result.ok && result.reason === 'starting')
+				setState({ kind: 'stream', fallback: 'starting' });
+			while (!stopped && !result.ok && result.reason === 'starting') {
+				await pause(STARTING_POLL_MS);
+				if (!stopped) result = await open();
+			}
 			if (!result.ok) {
 				if (!stopped)
 					setState({
@@ -201,21 +235,26 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 			const isShown = result.siteOrigin === origin;
 			const reachable = !stopped && isShown && (await canReach(result));
 			if (stopped || !reachable) {
-				void api.liveClose(result.id).catch(() => {});
+				// An address that does not answer here is replaced the next time.
+				void api.liveClose(result.id, !stopped && isShown).catch(() => {});
 				openId = null;
 			}
 			if (stopped) return;
 			setState(
 				reachable
 					? { kind: 'live', site: result }
-					: { kind: 'stream', fallback: isShown ? 'unreachable' : 'moved' }
+					: {
+							kind: 'stream',
+							fallback: !isShown ? 'moved' : result.isPublic ? 'public-unreachable' : 'unreachable',
+						}
 			);
 		})().catch(() => {
 			if (!stopped) setState({ kind: 'stream', fallback: 'failed' });
 		});
 		return () => {
 			stopped = true;
-			if (openId) void api.liveClose(openId).catch(() => {});
+			// On the stream by choice, the site needs no address. Otherwise this view may come back.
+			if (openId) void api.liveClose(openId, streamedTabs.has(tab.id)).catch(() => {});
 		};
 	}, [tab.id, origin, streamed, attempt, setPendingUrl]);
 
@@ -223,14 +262,20 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 		(reason: ForcedStream['reason']) => {
 			const next = { origin: originOf(latest.current.tab.url), reason };
 			streamedTabs.set(tab.id, next);
+			chosenSites.delete(tab.id);
 			setForced(next);
 		},
 		[tab.id]
 	);
 	const showStream = useCallback(() => force('chosen'), [force]);
+	const block = useCallback(() => force('blocked'), [force]);
+	/** Open the same site again: its address may be gone. */
+	const reopen = useCallback(() => setAttempt((value) => value + 1), []);
 	const showLive = useCallback(() => {
 		streamedTabs.delete(tab.id);
-		openedSites.set(tab.id, originOf(latest.current.tab.url));
+		const chosen = originOf(latest.current.tab.url);
+		openedSites.set(tab.id, chosen);
+		chosenSites.set(tab.id, chosen);
 		setForced(undefined);
 		setPendingUrl(undefined);
 		if (latest.current.tab.designMode) latest.current.onUpdateTab(tab.id, { designMode: false });
@@ -271,5 +316,5 @@ export function useLiveSite({ tab, onUpdateTab }: UseLiveSiteArgs) {
 		[setPendingUrl]
 	);
 
-	return { state, streamTab, updateStreamTab, showStream, showLive, leave, setPath };
+	return { state, streamTab, updateStreamTab, showStream, showLive, block, reopen, leave, setPath };
 }

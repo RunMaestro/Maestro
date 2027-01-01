@@ -10,7 +10,14 @@ function press(type: 'back' | 'forward', navigation: unknown) {
 	// What every browser has and jsdom does not.
 	Object.assign(window, { navigation, fetch: vi.fn(), EventSource: class {} });
 	const go = vi.spyOn(window.history, type).mockImplementation(() => {});
-	window.eval(buildPageScript({ pageOrigin: ORIGIN, siteHosts: ['localhost'], sitePort: '5173' }));
+	window.eval(
+		buildPageScript({
+			pageOrigin: ORIGIN,
+			siteHosts: ['localhost'],
+			sitePort: '5173',
+			isCrossSite: false,
+		})
+	);
 	window.dispatchEvent(
 		new window.MessageEvent('message', {
 			data: { source: LIVE_SITE_MESSAGE, type },
@@ -38,4 +45,23 @@ it.each([
 	const go = press('back', navigation);
 	await new Promise((resolve) => setImmediate(resolve));
 	expect(go).not.toHaveBeenCalled();
+});
+
+it('keeps the cookies that the page sets in a frame on another site', () => {
+	const { window } = new JSDOM('', {
+		url: 'https://site.example.net/',
+		runScripts: 'outside-only',
+	});
+	Object.assign(window, { fetch: vi.fn(), EventSource: class {} });
+	const write = vi.spyOn(window.Document.prototype, 'cookie', 'set');
+	window.eval(
+		buildPageScript({
+			pageOrigin: 'https://maestro.example.com',
+			siteHosts: ['localhost'],
+			sitePort: '5173',
+			isCrossSite: true,
+		})
+	);
+	window.document.cookie = 'theme=dark; path=/; SameSite=Lax; domain=localhost';
+	expect(write).toHaveBeenCalledWith('theme=dark; path=/; SameSite=None; Secure; Partitioned');
 });

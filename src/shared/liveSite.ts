@@ -15,13 +15,23 @@ export interface LiveSiteOpenRequest {
 	pageOrigin: string;
 	/** Path, query and hash to open. Default: the tab's own. */
 	path?: string;
+	/**
+	 * The origin of the site the user chose Live for. If it has no other way to this
+	 * browser, it may get a temporary public address. Never set for a tab that goes
+	 * live by itself. The tab can have moved on since, and no other site gets one.
+	 */
+	publicAddressFor?: string;
 }
 
 /**
  * Why a tab cannot be live:
  * - `not-local`: its URL is not on this computer. Streaming is the normal view.
  * - `not-running`: nothing listens on the port.
- * - `separate-address`: the client came through a tunnel or a proxy, which has no second port.
+ * - `separate-address`: the client came through a tunnel or a proxy, which has no second port,
+ *   and did not ask for a public address.
+ * - `starting`: the public address is not ready. Ask again.
+ * - `no-address`: the host could not open one.
+ * - `address-timeout`: Cloudflare did not publish it in time.
  * - `maestro`: the port is Maestro's own.
  */
 export type LiveSiteRefusal =
@@ -30,6 +40,9 @@ export type LiveSiteRefusal =
 	| 'other-machine'
 	| 'not-running'
 	| 'separate-address'
+	| 'starting'
+	| 'no-address'
+	| 'address-timeout'
 	| 'maestro';
 
 export type LiveSiteOpenResult =
@@ -47,6 +60,8 @@ export type LiveSiteOpenResult =
 			siteOrigin: string;
 			/** Where the page starts on the site. */
 			path: string;
+			/** It has a public address of its own, on another site than Maestro's. */
+			isPublic: boolean;
 	  };
 
 export type LiveSiteExtractFormat = 'text' | 'innerText' | 'html';
@@ -64,7 +79,9 @@ export type LiveSitePageMessage =
 	| { type: 'unreachable'; origin: string }
 	/** The page is on its way to another site. */
 	| { type: 'leave'; url: string }
-	| { type: 'content'; requestId: number; value: string };
+	| { type: 'content'; requestId: number; value: string }
+	/** The browser did not keep the access cookie. */
+	| { type: 'blocked' };
 
 export type LiveSiteViewMessage =
 	/** `report` asks the page that is loaded now to say where it is. */
@@ -108,6 +125,7 @@ export function parseLiveSiteMessage(data: unknown): LiveSitePageMessage | null 
 			return url.host ? { type: 'unreachable', origin: `${url.protocol}//${url.host}` } : null;
 		return /^https?:$/.test(url.protocol) ? { type: 'leave', url: url.href } : null;
 	}
+	if (message.type === 'blocked') return { type: 'blocked' };
 	if (message.type === 'content')
 		return typeof message.requestId === 'number' && typeof message.value === 'string'
 			? { type: 'content', requestId: message.requestId, value: message.value }

@@ -18,7 +18,17 @@ const FALLBACK_NOTICE: Record<LiveSiteFallback, string | null> = {
 	'not-running':
 		'Nothing answers at this address on the host. Start the dev server, then choose Live.',
 	'separate-address':
-		'Streaming: a live page needs a direct connection to the host (local network or VPN). A tunnel or an HTTPS proxy does not carry it.',
+		'Streaming: you opened Maestro through a tunnel or a proxy. Choose Live to give this dev site a temporary public address of its own, which only this browser can open.',
+	starting:
+		'Opening a temporary public address for this dev site, which only this browser can open. This can take a few minutes. Choose Stream to cancel.',
+	'no-address':
+		'Streaming: the host could not open a public address for this dev site. It needs cloudflared and an internet connection, and Cloudflare refuses new addresses for a while after many. Try Live again later.',
+	'address-timeout':
+		'Streaming: Cloudflare did not publish the address of this dev site in time. Choose Live to try again.',
+	'public-unreachable':
+		'Streaming: this device could not open the public address of the dev site. Choose Live to try again.',
+	blocked:
+		'Streaming: this browser did not keep the cookie that a live page needs over a tunnel. In Safari, that takes version 26.2 or later.',
 	maestro: "Streaming: this address is Maestro's own.",
 	unreachable:
 		'Streaming: this device cannot open the live page. A firewall may block it, or the browser does not trust the HTTPS certificate of Maestro.',
@@ -32,9 +42,17 @@ const STREAM_ONLY: (LiveSiteFallback | null)[] = [null, 'away', 'incognito', 'ot
 export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function WebBrowserTabView(props, ref) {
 		const { tab, theme, onUpdateTab, onDesignPick } = props;
-		const { state, streamTab, updateStreamTab, showLive, showStream, leave, setPath } = useLiveSite(
-			{ tab, onUpdateTab }
-		);
+		const {
+			state,
+			streamTab,
+			updateStreamTab,
+			showLive,
+			showStream,
+			block,
+			reopen,
+			leave,
+			setPath,
+		} = useLiveSite({ tab, onUpdateTab });
 		const viewSwitch = (
 			<BrowserViewSwitch
 				theme={theme}
@@ -63,6 +81,8 @@ export const WebBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserT
 					onUpdateTab={onUpdateTab}
 					onLeave={leave}
 					onPathChange={setPath}
+					onBlocked={block}
+					onReopen={reopen}
 					canDesign={!!onDesignPick}
 				/>
 			);

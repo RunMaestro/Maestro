@@ -3,6 +3,7 @@ import {
 	createBodyRewriter,
 	createOriginRewriter,
 	LIVE_SITE_HEADER,
+	toFrameCookie,
 	toFrameResponseHeaders,
 	toSiteRequestHeaders,
 } from '../../../main/live-site/rewrite';
@@ -63,7 +64,11 @@ describe('origin rewriting', () => {
 	it('drops the headers that Connection names', () => {
 		const given = { connection: 'keep-alive, X-Hop', 'x-hop': '1', 'x-kept': '1' };
 		expect(toSiteRequestHeaders(given, target, FRAME)).not.toHaveProperty('x-hop');
-		const answer = toFrameResponseHeaders(given, rewriter, { secure: false, pageOrigin: FRAME });
+		const answer = toFrameResponseHeaders(given, rewriter, {
+			secure: false,
+			pageOrigin: FRAME,
+			isCrossSite: false,
+		});
 		expect(answer).not.toHaveProperty('x-hop');
 		expect(answer).toMatchObject({ 'x-kept': '1' });
 	});
@@ -133,7 +138,11 @@ describe('request headers', () => {
 
 describe('response headers', () => {
 	const rewrite = (headers: Record<string, string | string[]>, secure = false) =>
-		toFrameResponseHeaders(headers, rewriter, { secure, pageOrigin: 'http://192.0.2.10:6000' });
+		toFrameResponseHeaders(headers, rewriter, {
+			secure,
+			pageOrigin: 'http://192.0.2.10:6000',
+			isCrossSite: false,
+		});
 
 	it('lets only the Maestro page frame the site', () => {
 		const headers = rewrite({
@@ -170,4 +179,12 @@ describe('response headers', () => {
 	it('keeps a redirect on the site', () => {
 		expect(rewrite({ location: 'http://localhost:5173/next' }).location).toBe(`${FRAME}/next`);
 	});
+});
+
+it('gives a cookie of a page on another site what a browser needs to keep it', () => {
+	const options = { secure: true, isCrossSite: true };
+	expect(toFrameCookie('sid=1; Path=/; Domain=localhost; SameSite=Lax; HttpOnly', options)).toBe(
+		'sid=1; Path=/; HttpOnly; SameSite=None; Secure; Partitioned'
+	);
+	expect(toFrameCookie('maestro_live_1=x', options)).toBeNull();
 });
