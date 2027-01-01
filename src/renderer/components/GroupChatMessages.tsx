@@ -249,11 +249,14 @@ export const GroupChatMessages = memo(
 		// swap without a remount), so reset the one-time initial-scroll flag when
 		// the chat identity changes. Done during render (before the scroll effect
 		// runs) so each newly opened chat still lands at its newest message even
-		// when auto-scroll is disabled.
+		// when auto-scroll is disabled. The selection menu holds the previous chat's
+		// passage, so it closes here too: a keyboard chat switch never dismisses it,
+		// and Quote would otherwise write that passage into the new chat's draft.
 		const prevChatIdRef = useRef(chatId);
 		if (prevChatIdRef.current !== chatId) {
 			prevChatIdRef.current = chatId;
 			hasAutoScrolledRef.current = false;
+			closeSelectionMenu();
 		}
 
 		// Auto-scroll to the newest message. The first scroll for a loaded chat
