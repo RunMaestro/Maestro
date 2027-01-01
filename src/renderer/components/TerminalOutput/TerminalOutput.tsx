@@ -450,6 +450,8 @@ import { isSharedConversation, steerJoinsRunningTurn } from '../../utils/logEntr
 import { DeferredLogRow, LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
+import { WorkingStatePanel } from './components/WorkingStatePanel';
+import { extractActiveTurnWorkingState, isFocusToolLog } from './utils/workingState';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { TranscriptLoadNotice } from './components/TranscriptLoadNotice';
 import { ensureTabTranscript, useTranscriptLoadFailure } from '../../services/parkedTranscripts';
@@ -779,7 +781,12 @@ export const TerminalOutput = memo(
 		// hit cache instantly without recomputing over the full transcript.
 		const activeDerivationCacheRef = useRef<TranscriptDerivationLruEntry | null>(null);
 		const derivationLruKey = `${session.id}:${activeTabIdForCache}`;
-		const { collapsedAll, responseDurationByLogId, filteredLogs, childrenByParentId } = useMemo(
+		const {
+			collapsedAll,
+			responseDurationByLogId,
+			filteredLogs: rawFilteredLogs,
+			childrenByParentId,
+		} = useMemo(
 			() =>
 				resolveTranscriptDerivation(
 					derivationLruKey,
@@ -789,6 +796,25 @@ export const TerminalOutput = memo(
 				),
 			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
+		const isTabBusy = activeTab?.state === 'busy';
+		const activeTurnWorkingState = useMemo(
+			() =>
+				extractActiveTurnWorkingState(
+					activeLogs,
+					isTabBusy,
+					activeTab?.thinkingStartTime || session.thinkingStartTime
+				),
+			[activeLogs, isTabBusy, activeTab?.thinkingStartTime, session.thinkingStartTime]
+		);
+		const filteredLogs = useMemo(() => {
+			const foldedIds = activeTurnWorkingState?.foldedLogIds;
+			if (!foldedIds?.size && !toolsVisible) return rawFilteredLogs;
+			return rawFilteredLogs.filter((l) => {
+				if (foldedIds?.has(l.id)) return false;
+				if (l.source === 'tool' && isFocusToolLog(l)) return false;
+				return true;
+			});
+		}, [rawFilteredLogs, activeTurnWorkingState, toolsVisible]);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 		// ============================================================================
@@ -1923,6 +1949,15 @@ export const TerminalOutput = memo(
 									onReview={onReviewChanges}
 								/>
 							)}
+
+						{/* Live inline working state (steps card + shimmering status + elapsed timer) */}
+						{activeTurnWorkingState && (
+							<WorkingStatePanel
+								key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
+								workingState={activeTurnWorkingState}
+								theme={theme}
+							/>
+						)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (
