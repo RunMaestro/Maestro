@@ -19,7 +19,7 @@ import type { Session, Group, LogEntry, AITab, FilePreviewTab } from '../types';
 import type { BrowserTab } from '../../shared/browserPage';
 import { generateId } from '../utils/ids';
 import { getActiveTab } from '../utils/tabHelpers';
-import { hasRunnableQueueItem, isRunnableQueueItem } from '../utils/executionQueue';
+import { hasRunnableQueueItem } from '../utils/executionQueue';
 import { isAgentWorking } from '../utils/sendMenu';
 import { logger } from '../utils/logger';
 import { persistActiveSessionId } from '../utils/activeSessionPersistence';
@@ -537,13 +537,6 @@ export const selectIsAnySessionBusy = (state: SessionStore): boolean =>
  */
 export const selectHasAnyRunnableQueuedWork = (state: SessionStore): boolean =>
 	state.sessions.some((s) => hasRunnableQueueItem(s.executionQueue ?? []));
-
-/** How many queued messages would run on their own on this computer, across every agent. */
-export const selectRunnableQueuedCount = (state: SessionStore): number =>
-	state.sessions.reduce(
-		(count, s) => count + (s.executionQueue ?? []).filter(isRunnableQueueItem).length,
-		0
-	);
 
 // ============================================================================
 // Non-React Access

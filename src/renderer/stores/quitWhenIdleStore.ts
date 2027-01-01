@@ -39,15 +39,19 @@ interface QuitWhenIdleState {
 	queueHeld: boolean;
 	/** Arm the deferred quit - the watcher will quit once nothing is running. */
 	arm: (options?: { resumeAutoRuns?: boolean; holdQueue?: boolean }) => void;
-	/** Cancel the deferred quit - the app keeps running normally. */
+	/**
+	 * Cancel the deferred quit - the app keeps running normally. When another window
+	 * armed it, this only asks: that window alone knows whether the quit already saves,
+	 * and the queues here stay held until its release arrives.
+	 */
 	cancel: () => void;
 	/** Mark whether an idle quit is currently executing `quitApp()`. */
 	setQuitting: (quitting: boolean) => void;
 	/** The idle check passed: stop waiting and start the quit, with any queue hold kept. */
 	beginQuit: () => void;
 	/**
-	 * Another window changed the hold. A release cancels the deferred quit this
-	 * window armed with it, unless that quit is already saving.
+	 * Main relayed the hold. In the window that armed the quit, a release is another
+	 * window's request to cancel: refused once the quit saves, else shared with all.
 	 */
 	applyQueueHold: (held: boolean) => void;
 }
@@ -95,9 +99,13 @@ export const useQuitWhenIdleStore = create<QuitWhenIdleState>((set, get) => ({
 		}
 	},
 	cancel: () => {
-		const wasHeld = get().queueHeld;
+		const { armed, quitting, queueHeld } = get();
+		if (queueHeld && !armed && !quitting) {
+			shareQueueHold(false);
+			return;
+		}
 		set({ armed: false, resumeAutoRuns: false, queueHeld: false });
-		if (wasHeld) shareQueueHold(false);
+		if (queueHeld) shareQueueHold(false);
 	},
 	setQuitting: (quitting) => set({ quitting }),
 	beginQuit: () => set({ quitting: true, armed: false, resumeAutoRuns: false }),
@@ -106,9 +114,10 @@ export const useQuitWhenIdleStore = create<QuitWhenIdleState>((set, get) => ({
 			set({ queueHeld: true });
 			return;
 		}
-		const { quitting, queueHeld } = get();
+		const { armed, quitting, queueHeld } = get();
 		if (quitting || !queueHeld) return;
-		set({ armed: false, resumeAutoRuns: false, queueHeld: false });
+		if (armed) get().cancel();
+		else set({ queueHeld: false });
 	},
 }));
 

@@ -418,6 +418,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 	/** A deferred quit holds the execution queues in every window (`app:setQuitQueueHold`). */
 	let queueHeldForQuit = false;
+	/** The window whose deferred quit set the hold. Only it can release the hold. */
+	let queueHoldOwnerId: number | null = null;
 
 	/**
 	 * Start the remote-copy writes, bounded: `done` resolves when they settle or
@@ -642,14 +644,28 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// "Quit after active agents finish" holds every execution queue until the
 			// app exits. Each window drains the queues of its own agents, so the hold
 			// one window sets reaches the others here, and a window opened later reads it.
+			// Cancel in another window goes to the owner, which refuses it once its quit
+			// saves: a queue released then would start turns that the quit cuts.
 			ipcMain.handle('app:getQuitQueueHold', (): boolean => queueHeldForQuit);
 			ipcMain.on('app:setQuitQueueHold', (event, held: unknown) => {
 				if (queueHeldForQuit === (held === true)) return;
+				const windows = (getWindowRegistry?.()?.getAppWindows() ?? []).filter(({ browserWindow }) =>
+					isWebContentsAvailable(browserWindow)
+				);
+				// With the owner gone, the window that asked for the release gets it back, too.
+				const fromOwner = !queueHeldForQuit || event.sender.id === queueHoldOwnerId;
+				if (!fromOwner) {
+					const owner = windows.find((w) => w.browserWindow.webContents.id === queueHoldOwnerId);
+					if (owner) {
+						owner.browserWindow.webContents.send('app:quitQueueHold', false);
+						return;
+					}
+				}
 				queueHeldForQuit = held === true;
+				queueHoldOwnerId = queueHeldForQuit ? event.sender.id : null;
 				logger.info(`Execution queues ${queueHeldForQuit ? 'held' : 'released'}`, 'Window');
-				for (const { browserWindow } of getWindowRegistry?.()?.getAppWindows() ?? []) {
-					if (!isWebContentsAvailable(browserWindow)) continue;
-					if (browserWindow.webContents.id === event.sender.id) continue;
+				for (const { browserWindow } of windows) {
+					if (fromOwner && browserWindow.webContents.id === event.sender.id) continue;
 					browserWindow.webContents.send('app:quitQueueHold', queueHeldForQuit);
 				}
 			});

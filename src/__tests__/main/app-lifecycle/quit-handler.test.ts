@@ -344,6 +344,42 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', true);
 			expect(setter.browserWindow.webContents.send).not.toHaveBeenCalled();
 			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Cancel in the other window goes to the owner alone, and releases nothing yet.
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			other.browserWindow.webContents.send.mockClear();
+			setHold({ sender: { id: 2 } }, false);
+			expect(setter.browserWindow.webContents.send).toHaveBeenCalledWith(
+				'app:quitQueueHold',
+				false
+			);
+			expect(other.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			setHold({ sender: { id: 1 } }, false);
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+		});
+
+		it('releases the hold for the window that asks when its owner is gone', async () => {
+			const send = vi.fn();
+			const left = {
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id: 2, isDestroyed: () => false, send },
+				},
+			};
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [left] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			setHold({ sender: { id: 1 } }, true);
+
+			setHold({ sender: { id: 2 } }, false);
+			expect(send).toHaveBeenLastCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
 		});
 	});
 

@@ -271,6 +271,11 @@ function expandPicksForSend(
 	};
 }
 
+/** Whether a pending quit queues this send. An explicit Force Send runs anyway. */
+function quitHoldsSend(forceSend: boolean | undefined): boolean {
+	return isQueueHeldForQuit() && !(forceSend && resolveForceParallel(forceSend));
+}
+
 function isAutoRunReadOnlyMode(batchState: BatchRunState, forceParallel: boolean): boolean {
 	return batchState.isRunning && !batchState.worktreeActive && !forceParallel;
 }
@@ -1177,9 +1182,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					const isAutoRunActive = getBatchState(activeSession.id).isRunning;
 					const forceParallel = resolveForceParallel(options?.forceParallel);
 					const tabIdForHolds = activeTab.id || activeSession.activeTabId;
+					const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 					const sessionIsIdle =
 						!options?.hold &&
-						!isQueueHeldForQuit() &&
+						!quitHoldsQueue &&
 						!hasPendingRetry(activeSession.id, tabIdForHolds) &&
 						!hostedTabHoldsLine(activeSession.id, tabIdForHolds) &&
 						!isAwaitingComeHome(activeSession) &&
@@ -1238,6 +1244,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					} else {
 						updateSessionWith(resolvedSessionId, (s) => ({
 							...s,
+							// As for a direct send: an archived conversation never drains.
+							...(quitHoldsQueue && isArchivedConversation(s) ? { archivedAt: undefined } : {}),
 							executionQueue: [...s.executionQueue, queuedItem],
 							aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 						}));
@@ -1391,7 +1399,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				);
 				if (
 					options?.hold ||
-					isQueueHeldForQuit() ||
+					quitHoldsSend(options?.forceParallel) ||
 					mentionProbe.probeFailed ||
 					mentionProbe.anyActive ||
 					hasWorkAheadOfNewMessage(liveMentionSession, {
@@ -1524,7 +1532,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const consultHoldsTab = hasConsultHoldForTab(liveSession.executionQueue, liveTabIdForHolds);
 				const hostedTurn = !!hostedTargetOf(liveSession);
 				// Maestro quits once the running turns end: a new turn would hold that up.
-				const quitHoldsQueue = isQueueHeldForQuit();
+				const quitHoldsQueue = quitHoldsSend(options?.forceParallel);
 
 				const shouldQueue =
 					hostedTurn ||
@@ -1596,6 +1604,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									thinkingStartTime: s.thinkingStartTime || activeProcessStartTime || Date.now(),
 									aiTabs: reconciledAiTabs,
 								}),
+							// As for a direct send: an archived conversation never drains.
+							...(quitHoldsQueue && isArchivedConversation(s) ? { archivedAt: undefined } : {}),
 							executionQueue: [...s.executionQueue, queuedItem],
 						};
 					});

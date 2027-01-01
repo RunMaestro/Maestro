@@ -13,7 +13,9 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
-import { selectRunnableQueuedCount, useSessionStore } from '../stores/sessionStore';
+import { useSessionStore, type SessionStore } from '../stores/sessionStore';
+import { isQueuedItemForHost } from '../services/hostedQueuedTurn';
+import { isRunnableQueueItem } from '../utils/executionQueue';
 import { Modal } from './ui/Modal';
 import { Checkbox } from './ui/Checkbox';
 
@@ -37,6 +39,20 @@ const DEFERRED_QUIT_LABEL: Record<DeferredQuit, string> = {
 	'active-agents': 'Quit After Agents Finish',
 	idle: 'Quit When Idle',
 };
+
+/**
+ * How many queued messages the quit holds, across every agent. A hosted agent's messages go to
+ * its host, which runs them while Maestro is closed here.
+ */
+const selectHeldCount = (state: SessionStore): number =>
+	state.sessions.reduce(
+		(count, s) =>
+			count +
+			(s.executionQueue ?? []).filter(
+				(item) => isRunnableQueueItem(item) && !isQueuedItemForHost(s, item)
+			).length,
+		0
+	);
 
 /** The hint under "Quit after active agents finish". */
 function describeQueueHold(queuedCount: number): string {
@@ -99,7 +115,7 @@ export function QuitConfirmModal({
 	const cancelButtonRef = useRef<HTMLButtonElement>(null);
 	// When set, the app stays open and quits itself once the chosen work is done.
 	const [deferredQuit, setDeferredQuit] = useState<DeferredQuit | null>(null);
-	const queuedCount = useSessionStore(selectRunnableQueuedCount);
+	const queuedCount = useSessionStore(selectHeldCount);
 	// Opted in by default. Unchecking it is the emergency stop: quit kills every
 	// Auto Run and none of them comes back on the next launch.
 	const [resumeAutoRuns, setResumeAutoRuns] = useState(true);

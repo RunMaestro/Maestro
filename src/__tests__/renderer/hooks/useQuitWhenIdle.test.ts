@@ -103,7 +103,21 @@ describe('useQuitWhenIdle', () => {
 
 		useQuitWhenIdleStore.getState().applyQueueHold(false);
 		expect(useQuitWhenIdleStore.getState()).toMatchObject({ armed: false, queueHeld: false });
-		// The other window already told main: answering would echo forever.
+		// The window that asked still holds its queues until this release reaches it.
+		expect(setQuitQueueHold).toHaveBeenLastCalledWith(false);
+	});
+
+	it('only asks the window that armed the quit when another window cancels', () => {
+		const { applyQueueHold, cancel } = useQuitWhenIdleStore.getState();
+		applyQueueHold(true);
+
+		cancel();
+		expect(setQuitQueueHold).toHaveBeenLastCalledWith(false);
+		// The quit may be saving already: a queue released here would start a turn it cuts.
+		expect(isQueueHeldForQuit()).toBe(true);
+
+		applyQueueHold(false);
+		expect(isQueueHeldForQuit()).toBe(false);
 		expect(setQuitQueueHold).toHaveBeenCalledTimes(1);
 	});
 
