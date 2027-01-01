@@ -542,6 +542,7 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 					<QueuedItemsList
 						executionQueue={executionQueue}
 						theme={theme}
+						scrollable
 						onRemoveQueuedItem={onRemoveQueuedItem}
 						onReorderItems={onReorderQueuedItems}
 						onOpenLightbox={onOpenLightbox}
