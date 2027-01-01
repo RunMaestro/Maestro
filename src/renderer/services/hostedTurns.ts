@@ -91,6 +91,7 @@ import {
 	watchHostedHistoryCommand,
 	watchHostedTurnSynopsis,
 } from './historyEntryToast';
+import type { ConsultChain } from '../../shared/consultBudget';
 import { sentFromFields } from './thisComputer';
 
 export interface HostedTarget {
@@ -1091,6 +1092,8 @@ export async function sendHostedTurn(
 		originHost?: string;
 		/** No person typed it (`QueuedItem.automated`): the host leaves the nudge off. */
 		automated?: boolean;
+		/** The consult chain it was dispatched in (`QueuedItem.consultChain`), which the host keeps. */
+		consultChain?: ConsultChain;
 	} = {}
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
@@ -1185,6 +1188,7 @@ export async function sendHostedTurn(
 			...(entryId ? { entryId } : {}),
 			...(opts.originHost ? { originHost: opts.originHost } : {}),
 			...(opts.automated ? { automated: true } : {}),
+			...(opts.consultChain ? { consultChain: opts.consultChain } : {}),
 		},
 		opts.onHostUnavailable,
 		(message, answer) => {

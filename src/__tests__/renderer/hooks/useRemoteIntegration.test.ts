@@ -3891,6 +3891,39 @@ describe('useRemoteIntegration', () => {
 				}
 			);
 
+			// Lost here, the turn would root a new chain, and two computers could hand work back and
+			// forth without end.
+			it.each(['idle', 'busy'] as const)(
+				'keeps the consult chain of a dispatch to an %s tab',
+				(state) => {
+					if (state === 'idle') vi.mocked(sendQueuedItemNow).mockReturnValueOnce(true);
+					mountQueuedSession({ state }, { state });
+					const consultChain = { chainId: 'chain-a', depth: 2 };
+					act(() => {
+						onRemoteEnqueueCommandHandler?.(
+							'session-1',
+							'continue',
+							`chan-chain-${state}`,
+							'ai',
+							'tab-1',
+							undefined,
+							true,
+							false,
+							consultChain,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							'laptop.local',
+							true
+						);
+					});
+					expect(queuedItem()).toMatchObject({ consultChain });
+				}
+			);
+
 			it('marks a dispatch from the other computer, and still names that computer', () => {
 				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
 				enqueue('chan-dispatched-busy', true);
@@ -7692,6 +7725,39 @@ describe('useRemoteIntegration', () => {
 				);
 			}
 		);
+
+		it('hosted: a dispatch keeps its consult chain on the way to the host', async () => {
+			const consultChain = { chainId: 'chain-a', depth: 2 };
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [seed('hosted')] })));
+
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'one',
+					'chan-tab',
+					true,
+					true,
+					consultChain
+				);
+				await onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'two',
+					'chan-queue',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					consultChain
+				);
+			});
+
+			await waitFor(() => expect(hostSends()).toHaveLength(2));
+			expect(hostSends().map(([, , action]) => [action.text, action.consultChain])).toEqual([
+				['one', consultChain],
+				['two', consultChain],
+			]);
+		});
 
 		it('hosted: a host that refuses the new tab fails the dispatch and makes no local tab', async () => {
 			const session = seed('hosted');

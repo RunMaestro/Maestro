@@ -316,6 +316,25 @@ describe('A1.7: a consult of a local, SSH, or hosted target', () => {
 		expect(bubbles[2]).toEqual(bubbles[0]);
 	});
 
+	it.each(['consultChain', 'sourceConsultChain'] as const)(
+		'carries the %s of a consult to the host',
+		async (field) => {
+			const chain = { chainId: 'chain-a', depth: 2 };
+			seed('hosted');
+			act$.mockResolvedValue({ ok: true, result: { kind: 'consult', answer: 'done' } });
+			await sendCrossAgentRequest({
+				sourceSessionId: 'src',
+				sourceAgentName: 'Source',
+				sourceTabId: 'tab',
+				targetSessionId: 'tgt',
+				userPrompt: 'which branch?',
+				sourceLogs: [],
+				[field]: chain,
+			});
+			expect(act$.mock.calls[0][2]).toMatchObject({ kind: 'consult', consultChain: chain });
+		}
+	);
+
 	it('sends a hand-off answer to the host for the target to act on', async () => {
 		seed('hosted');
 		act$.mockResolvedValue({ ok: true, result: { kind: 'consult', answer: 'done' } });

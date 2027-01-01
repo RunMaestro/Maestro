@@ -850,6 +850,15 @@ describe('hostedQueuedTurn: @mentions (M7)', () => {
 		expect(sendCrossAgentRequest).not.toHaveBeenCalled();
 	});
 
+	it('hosted: a waiting dispatch keeps its consult chain on the way to the host', async () => {
+		seedWithBackend('hosted');
+		const consultChain = { chainId: 'chain-a', depth: 2 };
+		const item = queuedMessage({ text: 'hello', consultChain });
+		await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+		await flush();
+		expect(sends()[0][2]).toMatchObject({ text: 'hello', consultChain });
+	});
+
 	it('hosted: only a message no person typed reaches the host as automated', async () => {
 		seedWithBackend('hosted');
 		for (const automated of [undefined, true]) {

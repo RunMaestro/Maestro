@@ -3790,6 +3790,23 @@ describe('useRemoteHandlers', () => {
 
 		// M19: a host has no `--force`, so a forced message for a busy host tab waits in its queue.
 		// The ack says queued, with the host's item, so the CLI prints what happened.
+		it('hosted: a dispatch keeps its consult chain on the way to the host', async () => {
+			const consultChain = { chainId: 'chain-a', depth: 2 };
+			const session = createBusyTabSession(agentModeFields('hosted'));
+			await renderAndDispatch(session, {
+				sessionId: session.id,
+				tabId: 'tab-1',
+				command: 'hello',
+				inputMode: 'ai',
+				force: true,
+				receiptChannel: 'receipt',
+				consultChain,
+			});
+			expect(act$.mock.calls.map(([, , action]) => action)).toContainEqual(
+				expect.objectContaining({ kind: 'send', text: 'hello', consultChain })
+			);
+		});
+
 		it('hosted: a --force message the host queues behind a busy tab is acked queued, never delivered (M19)', async () => {
 			act$.mockResolvedValue({
 				ok: true,

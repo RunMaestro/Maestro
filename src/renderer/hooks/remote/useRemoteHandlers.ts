@@ -542,6 +542,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				let refusal: string | undefined;
 				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
 					automated: true,
+					...(consultChain ? { consultChain } : {}),
 					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
 					onRefused: (message) => {
 						refusal = message;

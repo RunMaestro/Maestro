@@ -799,6 +799,8 @@ function sendHostedConsult(
 	// The host keeps one consult tab per asking (machine, agent, tab), as this machine keeps one per
 	// asking tab, so a follow-up from this tab continues its own thread there.
 	const asker = { agentId: opts.sourceSessionId, tabId: opts.sourceTabId };
+	// Without it the host would root a new chain, with a budget of its own.
+	const consultChain = opts.consultChain ?? opts.sourceConsultChain;
 	hostedConsults.set(requestId, {
 		sourceSessionId: opts.sourceSessionId,
 		sourceTabId: opts.sourceTabId,
@@ -816,6 +818,7 @@ function sendHostedConsult(
 		fromAgentName: opts.sourceAgentName,
 		asker,
 		...(opts.handoffAnswer !== undefined ? { handoffAnswer: opts.handoffAnswer } : {}),
+		...(consultChain ? { consultChain } : {}),
 	}).then((reply) => {
 		if ('error' in reply) finish({ error: reply.error });
 		else finish({ chunk: reply.answer, targetAgentName: reply.agentName ?? target.name });
