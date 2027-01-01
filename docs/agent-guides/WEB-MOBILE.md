@@ -895,6 +895,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
 - **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
 - **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
+- **Double and triple clicks from pointer events:** `createClickCounter()` in `src/renderer/utils/clickCounter.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
