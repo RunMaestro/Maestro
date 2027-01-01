@@ -125,17 +125,19 @@ function isPageLoad(request: IncomingMessage): boolean {
 /**
  * Whether the live page itself made the request. Another port on this host is the
  * same site to a browser, so a request from a page there carries the cookie too.
- * Over plain HTTP a page that hides its referrer can still send a GET, whose answer
- * it cannot read: two ports on localhost are no further apart.
+ * A page load without a referrer has to pass: Maestro's own first load and a
+ * reload look like that. A page elsewhere on this host can therefore cause a
+ * load, but not read it (see `Cross-Origin-Resource-Policy` in `rewrite.ts`).
  */
 function isFromOwnPage(request: IncomingMessage, frameOrigin: string): boolean {
 	const { origin, referer } = request.headers;
 	if (origin !== undefined && origin !== frameOrigin) return false;
+	if (referer && !referer.startsWith(`${frameOrigin}/`)) return false;
 	// Maestro's own page loads the frame.
 	if (isPageLoad(request)) return true;
 	const site = request.headers['sec-fetch-site'];
 	if (site === 'same-site' || site === 'cross-site') return false;
-	return !referer || referer.startsWith(`${frameOrigin}/`);
+	return true;
 }
 
 function refuse(response: ServerResponse, status: number, message: string): void {

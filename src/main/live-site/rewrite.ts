@@ -178,6 +178,8 @@ export function toFrameResponseHeaders(
 	const policy = [...policies, ...framePolicy(options.pageOrigin)].join(', ');
 	if (policy) out['content-security-policy'] = policy;
 	else delete out['content-security-policy'];
+	// A page on another port of this host must not read a script or an image from here.
+	out['cross-origin-resource-policy'] = 'same-origin';
 	return out;
 }
 

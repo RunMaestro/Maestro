@@ -190,6 +190,7 @@ describe('who gets in', () => {
 		for (const headers of [
 			{ 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'script' },
 			{ referer: `${PAGE_ORIGIN}/other` },
+			{ referer: `${PAGE_ORIGIN}/other`, accept: 'text/html' },
 		])
 			expect((await get(`${site.frameOrigin}/app.js`, { cookie, ...headers })).status).toBe(403);
 		expect((await upgrade(PAGE_ORIGIN, { cookie }, site.frameOrigin)).status).toBe(403);

@@ -118,6 +118,7 @@ describe('response headers', () => {
 				"default-src 'self'; connect-src ws://localhost:5173; frame-ancestors 'none'; upgrade-insecure-requests",
 		});
 		expect(headers['x-frame-options']).toBeUndefined();
+		expect(headers['cross-origin-resource-policy']).toBe('same-origin');
 		expect(headers['content-security-policy']).toBe(
 			"default-src 'self'; connect-src ws://192.0.2.10:6001, frame-ancestors http://192.0.2.10:6000"
 		);
