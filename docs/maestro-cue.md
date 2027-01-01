@@ -74,19 +74,19 @@ The Dashboard tab answers one question: is anything wrong right now?
 
 ![Cue Dashboard with the run chart, the items that need attention, and the active runs](./screenshots/cue-dashboard.png)
 
-| Section             | Description                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| **Stat strip**      | Pipelines, agents, runs in the last 24 hours, running now, queued, failed last run, and failing |
-| **When it runs**    | Runs per hour for the last 24 hours, then the next 8 hours. Click an hour to list its runs      |
-| **Needs attention** | Pipelines that are failing, late, never fired, or switched off. Click a row to see which ones   |
-| **Active Runs**     | Runs in progress, each with a stop control, and **Stop All** for everything                     |
+| Section             | Description                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Stat strip**      | Pipelines, agents, runs in the last 24 hours, running now, queued, and how many subscriptions failed their last run or keep failing |
+| **When it runs**    | Runs per hour for the last 24 hours, then the next 8 hours. Click an hour to list its runs                                          |
+| **Needs attention** | Pipelines that are failing, late, never fired, or switched off. Click a row to see which ones                                       |
+| **Active Runs**     | Runs in progress, each with a stop control, and **Stop All** for everything                                                         |
 
 The actions for one agent are on the **Pipeline List** tab. Group the list **By agent**, and each agent's header has four:
 
 - **Run Now** - Manually trigger a subscription on demand, bypassing its normal event conditions. Useful for testing new subscriptions or re-running a failed automation without waiting for the next event.
 - **Edit YAML** - Open the inline YAML editor for that agent.
 - **Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
-- **Remove** (trash icon) - Remove that agent's `cue.yaml`.
+- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. Subscriptions that belong to another Maestro install are kept.
 
 **Active Runs** lists every run in progress. Each row shows what the agent last said it was doing, and how long the run has gone against the median of its recent completed runs. The bar turns to the warning color past that usual time. It is a pace, not a percent done. Expand a row for one of three views:
 
@@ -244,7 +244,7 @@ Every row with subscriptions on disk carries a **Suspend** button. Suspending sw
 
 To suspend many at once, group the list with the **Flat / By agent / By group** control. **By agent** files each pipeline under the agent that owns it (the one whose `cue.yaml` declares most of its subscriptions); **By group** files it under that agent's Left Bar group, with ungrouped agents last. Each section header has **Suspend all** and **Resume all**. They act only on the rows the section shows, so with a search or a filter active, hidden pipelines are left alone.
 
-Resume turns every subscription back on, including one you had switched off by hand before the suspend. Use `maestro-cli cue disable` afterwards to put a single one back off.
+Resume turns every subscription back on, including one you had switched off by hand before the suspend. To put a single one back off, run `maestro-cli cue disable <subscription>` while Maestro is open.
 
 The same switch is on the CLI, so an agent can do it for you:
 
