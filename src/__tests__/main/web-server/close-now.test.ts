@@ -23,15 +23,28 @@ async function startServer() {
 	return { server, received, port: (server.server.address() as AddressInfo).port };
 }
 
+interface StubbornClient {
+	/**
+	 * Resolves once the server has let go of the connection. This client ignores a
+	 * hang-up, so it keeps sending: only a connection that is gone answers with a reset.
+	 */
+	cutOff(): Promise<void>;
+}
+
 /** A raw client that sends `request` and then never answers, and never hangs up. */
-async function stubbornClient(port: number, request: string): Promise<{ closed: Promise<void> }> {
+async function stubbornClient(port: number, request: string): Promise<StubbornClient> {
 	const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true });
 	sockets.push(socket);
 	socket.on('error', () => {});
 	const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
 	await new Promise<void>((resolve) => socket.once('connect', () => resolve()));
 	socket.write(request);
-	return { closed };
+	return {
+		cutOff: async () => {
+			const sending = setInterval(() => socket.write('x'), 5);
+			await closed.finally(() => clearInterval(sending));
+		},
+	};
 }
 
 describe('closeServerNow', () => {
@@ -52,7 +65,7 @@ describe('closeServerNow', () => {
 		await expect.poll(() => server.websocketServer.clients.size, { interval: 5 }).toBe(1);
 
 		await closeServerNow(server);
-		await Promise.all([ws.closed, slow.closed]);
+		await Promise.all([ws.cutOff(), slow.cutOff()]);
 		expect(server.server.listening).toBe(false);
 	}, 5000);
 });
