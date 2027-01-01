@@ -270,15 +270,18 @@ describe('createWsMaestroClient', () => {
 			expect(text).not.toContain(CLI_SECRET);
 		});
 
-		it('ends calls in flight with host-unavailable when closed, and refuses new ones', async () => {
+		it('ends calls in flight with host-lost when closed (the host may have acted), and refuses new ones', async () => {
 			await connect();
 			bridge.typed.set('rename_session', () => 'silent');
 			const pending = client.agents.rename(A1, 'New');
 			await vi.waitFor(() => expect(bridge.sent('rename_session')).toHaveLength(1));
 			await client.connection.close();
-			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-unavailable' } });
+			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
 			expect(client.connection.state()).toBe('idle');
-			expect(await client.agents.list()).toMatchObject({ ok: false });
+			expect(await client.agents.list()).toMatchObject({
+				ok: false,
+				error: { code: 'host-unavailable' },
+			});
 			await client.connection.close();
 		});
 
@@ -3413,19 +3416,6 @@ describe('createWsMaestroClient', () => {
 			await vi.waitFor(() => expect(bridge.sent('rename_session')).toHaveLength(1));
 			bridge.dropAll();
 			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
-		});
-
-		it('never says nothing was sent for a call in flight when the client is closed', async () => {
-			await connect();
-			bridge.typed.set('rename_session', () => 'silent');
-			const pending = client.agents.rename(A1, 'New');
-			await vi.waitFor(() => expect(bridge.sent('rename_session')).toHaveLength(1));
-			await client.connection.close();
-			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
-			expect(await client.agents.rename(A1, 'New')).toMatchObject({
-				ok: false,
-				error: { code: 'host-unavailable' },
-			});
 		});
 	});
 
