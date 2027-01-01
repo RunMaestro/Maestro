@@ -1909,12 +1909,14 @@ export const TerminalOutput = memo(
 
 						{/* Studio: the active tab's progress, inline at the end of the
 						    transcript (the busy tab above the composer then only shows
-						    work elsewhere). A request is docked there instead (StudioRequestDock). */}
+						    work elsewhere). A request is docked there instead (StudioRequestDock).
+						    Mutually exclusive with WorkingStatePanel so a turn never shows two timers. */}
 						{studio && session.inputMode === 'ai' && (
 							<>
 								{/* A step that runs is its own progress line, with its own time. */}
 								{activeTab?.state === 'busy' &&
 									!requestId &&
+									(waitingForAnswer || !activeTurnWorkingState) &&
 									!(stepIsRunning && !waitingForAnswer) && (
 										<StudioWorkingLine
 											theme={theme}
@@ -1951,11 +1953,19 @@ export const TerminalOutput = memo(
 							)}
 
 						{/* Live inline working state (steps card + shimmering status + elapsed timer) */}
-						{activeTurnWorkingState && (
+						{activeTurnWorkingState && !(studio && (requestId || waitingForAnswer)) && (
 							<WorkingStatePanel
 								key={`${session.id}:${activeTab?.id ?? ''}:${activeTurnWorkingState.startTime}`}
 								workingState={activeTurnWorkingState}
 								theme={theme}
+								showToolCalls={toolsVisible}
+								ansiConverter={ansiConverter}
+								onFileClick={onFileClick}
+								sshRemoteId={
+									session.sessionSshRemoteConfig?.enabled
+										? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
+										: undefined
+								}
 							/>
 						)}
 

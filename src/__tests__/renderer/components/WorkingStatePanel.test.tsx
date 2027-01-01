@@ -92,4 +92,30 @@ describe('WorkingStatePanel', () => {
 		expect(screen.queryByTestId('working-state-steps-card')).not.toBeInTheDocument();
 		expect(screen.getByTestId('working-state-focus-label')).toHaveTextContent('Thinking');
 	});
+
+	it('hides the expandable tool drawer when showToolCalls is false', () => {
+		const workingState: ActiveTurnWorkingState = {
+			taskList: null,
+			focusLabel: 'Reading App.tsx',
+			activityLogs: [
+				{
+					id: 'tool-hidden',
+					timestamp: Date.now(),
+					source: 'tool',
+					text: 'read_file',
+					metadata: { toolState: { status: 'completed', input: { Path: '/repo/App.tsx' } } },
+				},
+			],
+			foldedLogIds: new Set(['tool-hidden']),
+			startTime: Date.now() - 5000,
+		};
+
+		render(
+			<WorkingStatePanel workingState={workingState} theme={mockTheme} showToolCalls={false} />
+		);
+
+		expect(screen.getByTestId('working-state-status-line')).toBeInTheDocument();
+		expect(screen.queryByTestId('working-state-status-toggle')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('working-state-activity-drawer')).not.toBeInTheDocument();
+	});
 });

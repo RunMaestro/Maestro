@@ -140,7 +140,7 @@ describe('workingState utilities', () => {
 		expect(formatWorkingElapsed(0)).toBe('0s');
 		expect(formatWorkingElapsed(12_400)).toBe('12s');
 		expect(formatWorkingElapsed(105_000)).toBe('1m 45s');
-		expect(formatWorkingElapsed(3_720_000)).toBe('1h 02m');
+		expect(formatWorkingElapsed(3_720_000)).toBe('1h 2m');
 	});
 
 	it('keeps failed update_focus and checklist tool calls inspectable in activityLogs', () => {
@@ -208,5 +208,44 @@ describe('workingState utilities', () => {
 		const state = extractActiveTurnWorkingState(logs, true);
 		expect(state?.taskList?.tasks.map((t) => t.content)).toEqual(['Main plan step']);
 		expect(state?.activityLogs.map((l) => l.id)).toEqual(['child-steps']);
+	});
+
+	it('treats tool status "error" the same as "failed" and preserves steered turns', () => {
+		const logs: LogEntry[] = [
+			makeLog({ id: 'u1', source: 'user', text: 'Ship feature' }),
+			makeLog({
+				id: 'steps-ok',
+				source: 'tool',
+				text: 'update_steps',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { steps: [{ title: 'Keep active checklist', status: 'in_progress' }] },
+					},
+				},
+			}),
+			makeLog({
+				id: 'steered-user',
+				source: 'user',
+				text: 'Also check edge cases',
+				steered: true,
+			}),
+			makeLog({
+				id: 'steps-err',
+				source: 'tool',
+				text: 'TodoWrite',
+				metadata: {
+					toolState: {
+						status: 'error',
+						input: { todos: [{ content: 'Rejected OpenCode plan', status: 'in_progress' }] },
+					},
+				},
+			}),
+		];
+
+		const state = extractActiveTurnWorkingState(logs, true);
+		expect(state?.taskList?.tasks.map((t) => t.content)).toEqual(['Keep active checklist']);
+		expect(state?.activityLogs.map((l) => l.id)).toEqual(['steps-err']);
+		expect(state?.foldedLogIds.has('steps-ok')).toBe(true);
 	});
 });

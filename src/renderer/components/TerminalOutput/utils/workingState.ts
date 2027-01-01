@@ -1,5 +1,7 @@
 import type { LogEntry } from '../../../types';
+import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
 import { extractAgentTaskList, type AgentTaskList } from '../../../utils/agentTaskList';
+import { steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from './collapseAiResponseLogs';
 import { summarizeToolInput } from './toolSummaries';
 
@@ -67,10 +69,15 @@ export function isChecklistToolLog(log: LogEntry): boolean {
 	return extractAgentTaskList(log.metadata?.toolState?.input) !== null;
 }
 
+function isToolFailure(log: LogEntry): boolean {
+	const status = log.metadata?.toolState?.status;
+	return status === 'failed' || status === 'error';
+}
+
 /** True for pure non-failed focus-update meta tool calls that should not clutter completed transcripts. */
 export function isFocusToolLog(log: LogEntry): boolean {
 	if (log.source !== 'tool') return false;
-	if (log.metadata?.toolState?.status === 'failed') return false;
+	if (isToolFailure(log)) return false;
 	const normalized = normalizeToolName(log.text);
 	return normalized === 'update_focus' || normalized.endsWith('_focus');
 }
@@ -179,21 +186,15 @@ export function humanizeToolActivity(log: LogEntry): string | null {
 }
 
 /**
- * Format elapsed working duration concisely: `12s`, `1m 45s`, `1h 02m`.
+ * Format elapsed working duration using the shared duration engine:
+ * `0s`, `12s`, `1m 45s`, `1h 2m`.
  */
 export function formatWorkingElapsed(elapsedMs: number): string {
-	const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
-	const hours = Math.floor(totalSeconds / 3600);
-	const minutes = Math.floor((totalSeconds % 3600) / 60);
-	const seconds = totalSeconds % 60;
-
-	if (hours > 0) {
-		return `${hours}h ${String(minutes).padStart(2, '0')}m`;
-	}
-	if (minutes > 0) {
-		return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
-	}
-	return `${seconds}s`;
+	return humanizeDuration(elapsedMs, {
+		units: DURATION_LADDER_HOURS,
+		maxUnits: 2,
+		keepZeroUnits: true,
+	});
 }
 
 /**
@@ -207,10 +208,12 @@ export function extractActiveTurnWorkingState(
 ): ActiveTurnWorkingState | null {
 	if (!isBusy) return null;
 
-	// Locate the start of the active turn (after the most recent user prompt)
+	// Locate the start of the active turn (most recent user prompt that started a
+	// turn, skipping steered messages that joined the already-running turn).
 	let lastUserIdx = -1;
 	for (let i = activeLogs.length - 1; i >= 0; i--) {
-		if (activeLogs[i].source === 'user') {
+		const entry = activeLogs[i];
+		if (entry.source === 'user' && !(entry.steered && steerJoinsRunningTurn(entry))) {
 			lastUserIdx = i;
 			break;
 		}
@@ -228,7 +231,7 @@ export function extractActiveTurnWorkingState(
 	for (const log of turnLogs) {
 		if (log.source === 'tool') {
 			foldedLogIds.add(log.id);
-			const isFailed = log.metadata?.toolState?.status === 'failed';
+			const isFailed = isToolFailure(log);
 			const isSubagentTool = Boolean(log.metadata?.parentToolUseId);
 
 			const focusPhrase = !isFailed && !isSubagentTool ? extractFocusToolLabel(log) : null;
