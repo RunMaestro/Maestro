@@ -76,6 +76,9 @@ describe('OnnxEncoderPool', () => {
 			intraOpNumThreads: 2,
 			interOpNumThreads: 1,
 			executionMode: 'sequential',
+			// Either one left on can ask for 2 GiB at once, which aborts the app.
+			enableCpuMemArena: false,
+			enableMemPattern: false,
 		});
 		expect(seen).toEqual([session, session]);
 		expect(pool.loadedModelIds).toEqual(['m']);

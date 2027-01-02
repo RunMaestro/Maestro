@@ -635,7 +635,7 @@ dot product.
 
 | Rule                                       | Why                                                                                              |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| Local runs go 16 texts per batch           | Amortizes a run's fixed cost without padding every row to one very long text.                    |
+| Local runs go 16 texts per batch           | Amortizes a run's fixed cost; a cap of 8,192 positions bounds memory (it grows with length^2).   |
 | Padding is right-side and masked out       | `mean` pooling averages only masked-in positions, so a padded row equals the same text alone.    |
 | `mode` picks the query or document prefix  | A model trained with prefixes (EmbeddingGemma) retrieves badly without them, with no error.      |
 | Endpoints get no prefix, 64 texts per call | The endpoint model is the user's choice; this service cannot know what it was trained with.      |

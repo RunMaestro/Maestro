@@ -8,8 +8,8 @@
  *     only the masked-in positions (padding must not drag the vector), and
  *     `graph` reads the already-pooled output as is.
  *   - **Every vector is unit length**, from a local model and an endpoint alike.
- *   - **Batching**: local runs go 16 texts at a time, endpoint requests 64, and
- *     the output keeps input order.
+ *   - **Batching**: local runs go 16 texts at a time, fewer when the texts are
+ *     long, endpoint requests 64, and the output keeps input order.
  *   - **Prefixes**: a model trained with query/document prefixes gets the right
  *     one; an endpoint model gets none.
  *   - **No fallback**: a failure is classified and names the model.
@@ -25,6 +25,7 @@ vi.mock('../../../main/local-models/endpoint-service', () => endpoint);
 
 import {
 	EMBED_BATCH_SIZE,
+	EMBED_BATCH_TOKENS,
 	ENDPOINT_EMBED_BATCH_SIZE,
 	embedTexts,
 	l2Normalize,
@@ -133,9 +134,9 @@ async function installPool(
 	const tokenizer: LocalTokenizer = {
 		...real,
 		encode: real.encode,
-		encodeBatch: (texts, options) => {
+		encodeBatches: (texts, options) => {
 			encodedTexts.push([...texts]);
-			return real.encodeBatch(texts, options);
+			return real.encodeBatches(texts, options);
 		},
 	};
 	const installed: InstalledEncoder = {
@@ -230,6 +231,21 @@ describe('embedTexts on a local model', () => {
 		// The fake encodes row index + 1 into the first component, per batch.
 		expect(vectors[16][0]).toBeCloseTo(vectors[0][0], 6);
 		expect(vectors[17][0]).toBeGreaterThan(vectors[16][0]);
+	});
+
+	it('splits long texts into smaller runs, so memory stays bounded', async () => {
+		const { runs } = await installPool(baseSpec({ pooling: 'cls', maxTokens: 2048 }));
+		const long = 'tab '.repeat(3000);
+
+		const vectors = await embedTexts(LOCAL, Array(EMBED_BATCH_SIZE).fill(long), {
+			mode: 'document',
+		});
+
+		expect(vectors).toHaveLength(EMBED_BATCH_SIZE);
+		expect(runs.map((feeds) => feeds.input_ids.dims)).toEqual(Array(4).fill([4, 2048]));
+		for (const { input_ids } of runs) {
+			expect(input_ids.data.length).toBeLessThanOrEqual(EMBED_BATCH_TOKENS);
+		}
 	});
 
 	it('loads the session once across calls', async () => {

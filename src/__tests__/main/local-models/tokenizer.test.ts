@@ -194,7 +194,7 @@ describe('batching', () => {
 
 	it('pads every row to the longest on the right, masking the padding out', () => {
 		const tokenizer = createLocalTokenizer(FIXTURE_DIR, definition, config);
-		const batch = tokenizer.encodeBatch(['Hello, World!', 'How do I rename a tab?']);
+		const [batch] = tokenizer.encodeBatches(['Hello, World!', 'How do I rename a tab?']);
 
 		expect(batch.batchSize).toBe(2);
 		expect(batch.sequenceLength).toBe(10);
@@ -210,13 +210,28 @@ describe('batching', () => {
 
 	it('truncates each row before padding', () => {
 		const tokenizer = createLocalTokenizer(FIXTURE_DIR, definition, config);
-		const batch = tokenizer.encodeBatch(['How do I rename a tab?'], { maxLength: 5 });
+		const [batch] = tokenizer.encodeBatches(['How do I rename a tab?'], { maxLength: 5 });
 		expect(ids(batch.inputIds)).toEqual([101, 2129, 2079, 1045, 102]);
 	});
 
 	it('refuses an empty batch', () => {
 		const tokenizer = createLocalTokenizer(FIXTURE_DIR, definition, config);
-		expect(() => tokenizer.encodeBatch([])).toThrow(/empty batch/);
+		expect(() => tokenizer.encodeBatches([])).toThrow(/empty batch/);
+	});
+
+	it('starts a new batch when padding to the longest row would pass the budget', () => {
+		const tokenizer = createLocalTokenizer(FIXTURE_DIR, definition, config);
+		// 6, 6, then 10 tokens: a third row would pad all three to 10.
+		const texts = ['Hello, World!', 'Hello, World!', 'How do I rename a tab?'];
+
+		const split = tokenizer.encodeBatches(texts, { maxBatchTokens: 29 });
+		expect(split.map((b) => [b.batchSize, b.sequenceLength])).toEqual([
+			[2, 6],
+			[1, 10],
+		]);
+		expect(tokenizer.encodeBatches(texts, { maxBatchTokens: 30 })).toHaveLength(1);
+		// A row over the budget on its own is still encoded, alone.
+		expect(tokenizer.encodeBatches(texts, { maxBatchTokens: 1 })).toHaveLength(3);
 	});
 });
 
