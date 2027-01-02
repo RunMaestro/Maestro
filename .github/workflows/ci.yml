@@ -30,6 +30,8 @@ env:
 
 jobs:
   lint-and-format:
+    # Skip redundant post-merge `push` CI for PR merge commits that just passed `merge_group` CI.
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Merge pull request #')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -65,9 +67,10 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Merge pull request #')
     strategy:
-      # Run the suite on both platforms; don't cancel one when the other fails.
-      fail-fast: false
+      # On PRs, run both platforms to completion; in merge_group, free runners immediately on failure.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         include:
           - os: ubuntu-latest
@@ -123,6 +126,7 @@ jobs:
 
   integration:
     name: Integration tests
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Merge pull request #')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -146,7 +150,7 @@ jobs:
   # above never leaves the queue waiting for a check that no longer exists.
   ci-passed:
     name: CI passed
-    if: always()
+    if: always() && (github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Merge pull request #'))
     needs: [lint-and-format, test, integration]
     runs-on: ubuntu-latest
     steps:
