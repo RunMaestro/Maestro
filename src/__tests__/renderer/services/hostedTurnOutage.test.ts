@@ -17,6 +17,7 @@ import {
 	keptForHostText,
 	sendTakenItemToHost,
 } from '../../../renderer/services/hostedQueuedTurn';
+import { sendHostedTurnOrKeep } from '../../../renderer/services/hostedSend';
 import { editQueuedItem } from '../../../renderer/services/queuedPrompt';
 import { interruptTurn } from '../../../renderer/services/turnInterrupt';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
@@ -303,6 +304,28 @@ describe('a message sent while the link is down is kept for a retry', () => {
 		const [bubble] = useSessionStore.getState().sessions[0].aiTabs[0].logs;
 		expect(bubble.keptForHost).toBe(true);
 		expect(bubble.keptSentAt).toBeUndefined();
+	});
+
+	it('keeps new messages in the order they were sent, and refuses one it cannot keep with a toast', async () => {
+		const session = seed('hosted');
+		const [peer] = Object.values(usePeerMirrorStore.getState().peers);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'lost' }]);
+		const sendOrKeep = (item: QueuedItem | null, text: string) =>
+			sendHostedTurnOrKeep(session, 't1', text, [], () => item);
+
+		const outcomes = await Promise.all([
+			sendOrKeep(message('q1', 'first'), 'first'),
+			sendOrKeep(message('q2', 'second'), 'second'),
+			sendOrKeep(null, 'held'),
+		]);
+
+		expect(outcomes.map((outcome) => outcome.kept?.id)).toEqual(['q1', 'q2', undefined]);
+		expect(queue().map((item) => item.text)).toEqual(['first', 'second']);
+		expect(outcomes[2].unavailable).toContain('Nothing was sent.');
+		expect(useNotificationStore.getState().toasts.map((toast) => toast.title)).toEqual([
+			'Message not sent',
+		]);
+		expect(act$).not.toHaveBeenCalled();
 	});
 
 	it('draws no bubble for a message that is not kept (Agent Resilience off) (R14)', () => {

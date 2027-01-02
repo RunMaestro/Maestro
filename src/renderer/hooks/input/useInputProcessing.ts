@@ -97,9 +97,9 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
 import { isThreadMoving } from '../../stores/threadMoveStore';
 import { admitGrokNativeCommand, resolveWorkbenchCommand } from '../../slashCommands';
-import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
+import { hostedTargetOf, hostingEnabled } from '../../services/hostedTurns';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
-import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
+import { sendHostedTurnOrKeep, type HostedSendOutcome } from '../../services/hostedSend';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 import { originHostFields, sentFromFields } from '../../services/thisComputer';
 import { takeTurnPrompt } from '../../services/turnPrompt';
@@ -1022,60 +1022,41 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const releaseSubmit = isComposerSubmit
 					? holdComposerSubmit(hostedKey, hostedSubmit)
 					: undefined;
-				let receipt = null as Awaited<ReturnType<typeof sendHostedTurn>>;
-				let kept = false as boolean;
+				let outcome: HostedSendOutcome = {};
 				const hostedTab = activeSession.aiTabs.find((tab) => tab.id === targetTabId);
-				const keepForHost = (message: string) => {
-					if (!hostedTab || options?.hold === true) return false;
-					const item: QueuedItem = {
-						...buildQueuedMessageItem({
-							session: activeSession,
-							tab: hostedTab,
-							text: hostedText,
-							images: hostedImages,
-							planMentions: false,
-						}),
-						...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
-					};
-					return keepTurnForHost(activeSession.id, item, message);
-				};
 				try {
-					await inHostTabOrder(hostedKey, async () => {
-						if (hostedTab && hasPendingRetry(activeSession.id, hostedTab.id)) {
-							kept = keepForHost(
-								'An earlier message on this tab is waiting for the host to come back.'
-							);
-							if (!kept) {
-								notifyToast({
-									color: 'red',
-									title: 'Message not sent',
-									message:
-										'An earlier message on this tab is waiting for the host to come back. Nothing was sent.',
-								});
-							}
-							return;
-						}
-						let unavailable: string | undefined;
-						receipt = await sendHostedTurn(activeSession, targetTabId, hostedText, hostedImages, {
+					outcome = await sendHostedTurnOrKeep(
+						activeSession,
+						targetTabId,
+						hostedText,
+						hostedImages,
+						() =>
+							!hostedTab || options?.hold === true
+								? null
+								: {
+										...buildQueuedMessageItem({
+											session: activeSession,
+											tab: hostedTab,
+											text: hostedText,
+											images: hostedImages,
+											planMentions: false,
+										}),
+										...(capturedCrewDraftPreamble
+											? { agentContext: capturedCrewDraftPreamble }
+											: {}),
+									},
+						{
 							held: options?.hold === true,
 							...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
 							...(composerSendNamesTab(text, customAICommands, activeSession)
 								? { nameFrom: { text: text.trim() ? text : hostedText } }
 								: {}),
-							onHostUnavailable: (message) => {
-								unavailable = message;
-							},
-						});
-						if (!receipt && unavailable !== undefined) {
-							kept = keepForHost(unavailable);
-							if (!kept && (!hostedTab || options?.hold === true)) {
-								notifyToast({ color: 'red', title: 'Message not sent', message: unavailable });
-							}
 						}
-					});
+					);
 				} finally {
 					releaseSubmit?.();
 				}
+				const { receipt, kept } = outcome;
 				if (options?.steer && receipt?.status === 'queued' && targetTabId) {
 					void steerHostedSentMessage(activeSession, targetTabId, receipt.itemId);
 				}

@@ -117,6 +117,12 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../../../renderer/stores/sessionStore';
+import {
+	registerAgentErrorSurfacer,
+	registerDispatchDepsProvider,
+	scheduleRetryForError,
+	useRetryStore,
+} from '../../../renderer/stores/retryStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -125,6 +131,7 @@ import {
 	createMirroredPeer,
 	replacePeerAgents,
 } from '../../../shared/maestro-lib/client/peer-mirror';
+import { parseSessionId } from '../../../renderer/utils/sessionIdParser';
 import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers';
 import {
 	clearCapabilitiesCache,
@@ -3335,6 +3342,57 @@ describe('useRemoteHandlers', () => {
 				}
 			}
 		);
+
+		// An SSH agent's dispatch is kept by Agent Resilience while its link is down. A hosted agent's
+		// was dropped with a toast, and the desktop had already told the CLI it was accepted.
+		it('hosted: a message dispatched while the host is away is kept, and answered as queued', async () => {
+			const { noteDirectDispatch } = await vi.importActual<
+				typeof import('../../../renderer/stores/retryStore')
+			>('../../../renderer/stores/retryStore');
+			noteDirectDispatchMock.mockImplementation(noteDirectDispatch);
+			registerDispatchDepsProvider(() => ({}) as never);
+			registerAgentErrorSurfacer((processSessionId, error) => {
+				const { baseSessionId, tabId } = parseSessionId(processSessionId);
+				scheduleRetryForError(baseSessionId, tabId as string, error);
+			});
+			const [peer] = Object.values(usePeerMirrorStore.getState().peers);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'lost' }]);
+			try {
+				const session = await send('hosted', 'hello');
+
+				const line = useSessionStore.getState().sessions.find((s) => s.id === session.id);
+				expect(line?.executionQueue).toEqual([
+					expect.objectContaining({ text: 'hello', tabId: 'tab-1', automated: true }),
+				]);
+				expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenCalledWith(
+					'receipt',
+					true,
+					undefined,
+					{ itemId: line?.executionQueue[0].id, position: 1 }
+				);
+				expect(hostSends()).toEqual([]);
+			} finally {
+				noteDirectDispatchMock.mockReset();
+				registerAgentErrorSurfacer(null);
+				useRetryStore.setState({ retries: {}, outages: {} });
+			}
+		});
+
+		it('hosted: refuses a second dispatch at once while the first is on its way, and never runs it', async () => {
+			let land: (answer: unknown) => void = () => undefined;
+			act$.mockReturnValueOnce(new Promise((resolve) => (land = resolve)));
+			const first = send('hosted', 'first');
+			await vi.waitFor(() => expect(hostSends()).toHaveLength(1), { interval: 5 });
+			await send('hosted', 'second');
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenLastCalledWith(
+				'receipt',
+				false,
+				'tab-busy'
+			);
+			land({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } });
+			await first;
+			expect(hostSends().map(([, , action]) => action.text)).toEqual(['first']);
+		});
 
 		it.each(AGENT_MODES)('%s: /history runs for the tab and nothing spawns here', async (mode) => {
 			const history = vi.fn().mockResolvedValue(undefined);

@@ -380,6 +380,81 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 		expect(raised[0].error.message).toContain('stopped before this turn finished');
 	});
 
+	// A tab nobody is looking at is read by nothing else. Both left the message, and every one kept
+	// behind it, on the retry's countdown: up to 30 minutes after the host was back.
+	it('reads again at a reconnect after a read that failed while the host was away', async () => {
+		useSessionStore.setState({ activeSessionId: 'another' });
+		hostReports('busy', 'reconnecting');
+		confirmOutage();
+		syncHostedAgents();
+		transcript.mockRejectedValue(new Error('not connected'));
+		hostReports('idle', 'connected');
+		useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+		syncHostedAgents();
+		await flush();
+
+		hostReports('idle', 'lost');
+		syncHostedAgents();
+		transcript.mockResolvedValue([QUESTION]);
+		hostReports('idle', 'connected');
+		syncHostedAgents();
+		await flush();
+		expect(raised).toHaveLength(1);
+		expect(raised[0].error.message).toContain('stopped before this turn finished');
+	});
+
+	it('waits for a read still out from before the reconnect, then reads for the cut', async () => {
+		useSessionStore.setState({ activeSessionId: 'another' });
+		await flush();
+		hostReports('busy', 'reconnecting');
+		confirmOutage();
+		syncHostedAgents();
+		const mirror = usePeerMirrorStore.getState();
+		mirror.beginTranscriptRead('box', 'h1', 't1');
+		transcript.mockClear();
+		transcript.mockResolvedValue([QUESTION]);
+		useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+		hostReports('idle', 'connected');
+		syncHostedAgents();
+		await flush();
+		expect(transcript).not.toHaveBeenCalled();
+
+		mirror.failTranscriptRead('box', 'h1', 't1', 'the link closed');
+		syncHostedAgents();
+		await flush();
+		expect(raised).toHaveLength(1);
+	});
+
+	it.each([
+		['once', 1, 1],
+		['every time', Number.POSITIVE_INFINITY, 0],
+	])(
+		'reads again when the transcript changed %s while it was read, and never in a loop',
+		async (_when, changes, decided) => {
+			useSessionStore.setState({ activeSessionId: 'another' });
+			hostReports('busy', 'reconnecting');
+			confirmOutage();
+			syncHostedAgents();
+			let left = changes;
+			transcript.mockImplementation(async () => {
+				if (left-- > 0) {
+					usePeerMirrorStore
+						.getState()
+						.applyPush({ peerId: 'box', event: { type: 'tab.stale', agentId: 'h1', tabId: 't1' } });
+				}
+				return [QUESTION];
+			});
+			useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+			hostReports('idle', 'connected');
+			syncHostedAgents();
+			for (let i = 0; i < 20; i += 1) await flush();
+			const reads = transcript.mock.calls.length;
+			await flush();
+			expect(raised).toHaveLength(decided);
+			expect(transcript).toHaveBeenCalledTimes(reads);
+		}
+	);
+
 	it.each(['before', 'after'] as const)(
 		'never sends again a turn stopped here while the host could not be told (outage confirmed %s Stop)',
 		async (order) => {

@@ -137,11 +137,19 @@ interface CutTurn {
 	/** A read of the host's transcript after it came back is running. */
 	reading?: boolean;
 	/**
-	 * The read answered nothing conclusive (it failed, or was already behind). The cut waits for the
-	 * tab's next successful read (a reconnect marks it stale, or the user opens it) instead of
+	 * The read answered nothing conclusive (it failed, or stayed behind). The cut waits for the next
+	 * reconnect (`hostAway`), or the tab's next successful read (the user opens it), instead of
 	 * reading again in a loop against a host that errors.
 	 */
 	awaitingRead?: boolean;
+	/** Reads started again because the transcript changed while it was read, since the reconnect. */
+	rereads?: number;
+	/**
+	 * The host was not connected since the last read for this cut began: the next reconnect reads
+	 * again. Only the shown tab is read by anything else, so a background tab's cut, and every
+	 * message kept behind it, would wait out the retry's countdown (up to 30 minutes).
+	 */
+	hostAway?: boolean;
 	/**
 	 * The host is connected, and the decision waits for its first report since the link was down
 	 * (`hostReportIsCurrent()`): until then the mirror holds the report that drew this tab running,
@@ -599,11 +607,7 @@ export function cutTurnFate(
 	// The last read said nothing: this resend starts one read (one per try, never a loop), and
 	// its answer decides the cut.
 	if (cut.awaitingRead && !cut.reading) {
-		cut.awaitingRead = false;
-		cut.reading = true;
-		void readMirrorTranscript(host.peerId, host.agentId, cut.tabId, host.address).then(() =>
-			decideCutTurn(key, host)
-		);
+		readForCut(key, cut, host);
 	}
 	return fate;
 }
@@ -779,6 +783,23 @@ export function heldOnHostFor(fate: 'tab-gone' | 'entry-gone' | { error: string 
 	return fate === 'tab-gone' ? 'tab' : fate === 'entry-gone' ? 'message' : fate;
 }
 
+/** How often one cut is read again because its transcript changed while it was read. */
+const MAX_CUT_REREADS = 3;
+
+/** Read the host's transcript of a cut turn's tab; the answer decides the cut. */
+function readForCut(key: string, cut: CutTurn, host: HostAgentRef): void {
+	cut.awaitingRead = false;
+	cut.reading = true;
+	void readMirrorTranscript(host.peerId, host.agentId, cut.tabId, host.address).then(() =>
+		decideCutTurn(key, host)
+	);
+}
+
+/** The host of `sessionId` is not connected: its cuts are read again once it is back. */
+export function noteHostAway(sessionId: string): void {
+	for (const cut of cutTurns.values()) if (cut.sessionId === sessionId) cut.hostAway = true;
+}
+
 /**
  * Decide one cut turn from the host's transcript, read after the host came back. A read that says
  * nothing conclusive keeps the cut for the next one.
@@ -835,6 +856,13 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 	}
 	// A read that failed, or one already behind, cannot prove the turn died: never send twice.
 	if (!slot || !slotReady) {
+		// Changed while it was read (a reconnect's own reload marks every tab): read it again.
+		const rereads = cut.rereads ?? 0;
+		if (slot?.stale && !slot.loading && !slot.error && rereads < MAX_CUT_REREADS) {
+			cut.rereads = rereads + 1;
+			readForCut(key, cut, link);
+			return;
+		}
 		cut.awaitingRead = true;
 		answerWaiters(cut, 'unknown');
 		return;
@@ -936,17 +964,22 @@ export function settleCutHostedTurns(sessionId: string, link: HostLink): void {
 			askForHostReport(link.peerId);
 			continue;
 		}
-		if (cut.awaitingReport) {
+		if (cut.hostAway) {
+			// A read from before the reconnect is still out, and its failure would hide this one's
+			// answer. Its end brings this pass again.
+			const slots = usePeerMirrorStore.getState().transcripts[link.peerId];
+			if (slots?.[liveTurnKey(link.agentId, cut.tabId)]?.loading) continue;
+			cut.hostAway = false;
+			cut.awaitingReport = false;
+			cut.rereads = 0;
+		} else if (cut.awaitingReport) {
 			cut.awaitingReport = false;
 		} else if (cut.awaitingRead) {
 			// Decided by the tab's next read that lands: never by another read started here.
 			decideCutTurn(key, link);
 			continue;
 		}
-		cut.reading = true;
-		void readMirrorTranscript(link.peerId, link.agentId, cut.tabId, link.address).then(() =>
-			decideCutTurn(key, link)
-		);
+		readForCut(key, cut, link);
 	}
 }
 
