@@ -46,6 +46,12 @@ export interface AutoRunPolicy {
 	 * Best effort, and a port: a surface with no `environment.commitAll` never commits.
 	 */
 	checkpointCommits: boolean;
+	/**
+	 * A looping playbook whose documents ALL reset on completion. `repeat` goes round until the
+	 * loop limit or a stop (the desktop). `single-pass` ends after one, so a script that runs one
+	 * without a limit still returns (the CLI's contract).
+	 */
+	resetOnlyLoop: 'repeat' | 'single-pass';
 }
 
 /** `maestro-cli run-playbook`, `run-doc`, `goal-run`: no person, so nothing ever waits. */
@@ -56,6 +62,7 @@ export const CLI_AUTORUN_POLICY: AutoRunPolicy = {
 	synopsis: 'resume-turn',
 	inlineDocument: true,
 	checkpointCommits: false,
+	resetOnlyLoop: 'single-pass',
 };
 
 /**
@@ -70,4 +77,5 @@ export const DESKTOP_AUTORUN_POLICY: AutoRunPolicy = {
 	synopsis: 'from-response',
 	inlineDocument: false,
 	checkpointCommits: true,
+	resetOnlyLoop: 'repeat',
 };
