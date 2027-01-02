@@ -283,7 +283,6 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 	);
 	const detailSummary = task.detail ? summarizeDetail(task.detail) : null;
 	const resultSummary = result ? summarizeDetail(result) : null;
-	const isTechnicalDetail = !!task.detail && TECHNICAL_PATTERNS.test(task.detail);
 	return (
 		<article className="pnl-card" data-severity={failed ? 'bad' : 'warn'} aria-labelledby={titleId}>
 			<div className="pnl-card-head">
@@ -309,14 +308,10 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 			</div>
 			{detailSummary && (
 				<div className="pnl-well mt-2">
-					<p className="m-0 text-sm">
-						{isTechnicalDetail
-							? 'An automated check did not pass. You can inspect the full output below or retry with updated instructions.'
-							: detailSummary.summary}
-					</p>
-					{(isTechnicalDetail || detailSummary.hasExtra) && task.detail && (
+					<p className="m-0 text-sm">{detailSummary.summary}</p>
+					{detailSummary.hasExtra && task.detail && (
 						<details className="pnl-more mt-2">
-							<summary>Show technical output</summary>
+							<summary>Show full details</summary>
 							<div className="pnl-quote text-xs mt-1.5">{task.detail}</div>
 						</details>
 					)}

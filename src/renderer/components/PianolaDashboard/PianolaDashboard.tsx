@@ -727,8 +727,8 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 									!readError && (
 										<div className="pnl-offer">
 											<p>
-												Pianola is only watching right now. Turn on Autopilot to handle routine
-												questions automatically.
+												Pianola answers only what your rules cover right now. Turn on Autopilot to
+												handle other routine questions automatically.
 											</p>
 											<PnlButton kind="primary" onClick={() => setOffering(true)}>
 												Turn on Autopilot
