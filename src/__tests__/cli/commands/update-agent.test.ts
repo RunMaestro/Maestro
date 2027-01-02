@@ -696,7 +696,7 @@ describe('update-agent command', () => {
 			expect(lastJson()).toMatchObject({
 				success: true,
 				config: { harnessControlMode: 'native' },
-				notices: [expect.stringContaining('Native control is local-only')],
+				notices: [expect.stringContaining('This connection is local-only')],
 			});
 		});
 
@@ -719,7 +719,7 @@ describe('update-agent command', () => {
 			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'box' });
 
 			expect(consoleSpy).toHaveBeenCalledWith(
-				expect.stringContaining('Native control is local-only')
+				expect.stringContaining('This connection is local-only')
 			);
 		});
 
@@ -732,7 +732,7 @@ describe('update-agent command', () => {
 
 			expect(lastJson()).toMatchObject({
 				success: true,
-				notices: [expect.stringContaining('Native control is local-only')],
+				notices: [expect.stringContaining('This connection is local-only')],
 			});
 		});
 

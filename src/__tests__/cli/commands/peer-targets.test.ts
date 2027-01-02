@@ -835,7 +835,7 @@ describe('peer:agent targets', () => {
 		});
 
 		it.each([
-			['runs over SSH', { enabled: true, remoteId: 'box' }, ['Native control is local-only']],
+			['runs over SSH', { enabled: true, remoteId: 'box' }, ['This connection is local-only']],
 			['runs locally', { enabled: false, remoteId: 'box' }, []],
 		])(
 			'says native control is local-only when the host agent %s',

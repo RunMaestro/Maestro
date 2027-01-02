@@ -185,10 +185,9 @@ export function resolveAntigravityModelEffortArgs(args: string[]): string[] {
 }
 
 /**
- * The model and thinking level to hand the Antigravity Python SDK (native
- * mode). The SDK names Gemini API models, which carry no effort suffix, and
- * takes the effort as `thinking_level`; a suffixed id is split so its effort
- * is not lost, and an explicit effort still wins.
+ * The model and thinking level to set on an Antigravity ACP session. Its model
+ * options carry no effort suffix, and the effort is an option of its own; a
+ * suffixed id is split so its effort is not lost, and an explicit effort still wins.
  */
 export function antigravitySdkSelection(
 	model: string | undefined,

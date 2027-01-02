@@ -898,7 +898,7 @@ describe('create-agent --control-mode', () => {
 		});
 
 		expect(sentPayload.harnessControlMode).toBe('native');
-		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
+		expect(lastJson().notices).toEqual([expect.stringContaining('This connection is local-only')]);
 	});
 
 	it.each([
