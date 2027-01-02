@@ -45,7 +45,12 @@ export function isWebLoginEnabled(): boolean {
 	}
 }
 
-/** Minimal cookie header parse - the request carries at most a handful of cookies. */
+/**
+ * Minimal cookie header parse - the request carries at most a handful of cookies.
+ * The first of two with one name wins: browsers send the more specific path first,
+ * and a page on another port of this host can plant a cookie for `/` but does not
+ * know the token in the path of ours.
+ */
 export function parseCookies(header: string | undefined): Record<string, string> {
 	const out: Record<string, string> = {};
 	if (!header) return out;
@@ -54,7 +59,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
 		if (eq <= 0) continue;
 		const name = part.slice(0, eq).trim();
 		const value = part.slice(eq + 1).trim();
-		if (!name) continue;
+		if (!name || name in out) continue;
 		try {
 			out[name] = decodeURIComponent(value);
 		} catch {
@@ -73,8 +78,11 @@ export function readSessionCookies(request: Pick<FastifyRequest, 'headers'>): st
 	);
 }
 
+/** The session to use: the first one that is valid, so a planted cookie cannot sign the user out. */
 export function readSessionCookie(request: Pick<FastifyRequest, 'headers'>): string | undefined {
-	return readSessionCookies(request)[0];
+	const sessions = readSessionCookies(request);
+	if (sessions.length < 2) return sessions[0];
+	return sessions.find((session) => getWebUserStore().resolveSession(session)) ?? sessions[0];
 }
 
 /**

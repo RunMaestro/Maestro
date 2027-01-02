@@ -23,6 +23,13 @@ import type {
 	BrowserPageAction,
 } from '../../shared/browserPage';
 import { isAllowedBrowserTabPartition } from '../../shared/browserTabPartition';
+import { loadsOverNetwork, browserTunnelDownMessage } from '../../shared/browserTunnel';
+import {
+	browserPartitionAttachProblem,
+	fetchBrowserPartitionIcon,
+	isBrowserPartitionTunneled,
+	openBrowserPartition,
+} from '../browser-tunnel';
 import {
 	attachBrowserPageSecurity,
 	hardenBrowserTabSession,
@@ -44,6 +51,15 @@ const MAX_ENCODED_IMAGES = 4;
 
 const browserPageWindows = new WeakSet<BrowserWindow>();
 
+/** Close the offscreen pages of one browser session. A tab that is still in use opens a new one. */
+export function closeBrowserPages(tabSession: Electron.Session): void {
+	for (const window of BrowserWindow.getAllWindows()) {
+		if (browserPageWindows.has(window) && window.webContents.session === tabSession) {
+			window.destroy();
+		}
+	}
+}
+
 /** Browser workload windows are not additional owning Maestro application windows. */
 export function isHostBrowserPageWindow(window: BrowserWindow): boolean {
 	return browserPageWindows.has(window);
@@ -61,6 +77,8 @@ interface Page {
 	ready: boolean;
 	loads: number;
 	favicon: string | null;
+	/** The icon the page names, while `favicon` may still be on its way. */
+	iconUrl: string | null;
 	nativeViews: Map<string, boolean>;
 	remoteActive: boolean;
 	remoteRetained: boolean;
@@ -253,6 +271,13 @@ export class HostBrowserPages {
 				!isAllowedBrowserTabUrl(resolved.url)
 			)
 				throw new Error('Host browser tab has an invalid partition or URL');
+			// The page opens through the machine its agent runs on, or not at all.
+			const route = await openBrowserPartition(resolved.partition);
+			if (route.route === 'remote' && route.state !== 'up')
+				throw new Error(browserTunnelDownMessage(route));
+			// The agent can change after that answer. The same gate a visible tab attaches through.
+			const problem = browserPartitionAttachProblem(resolved.partition);
+			if (problem) throw new Error(`The page did not open: ${problem}. Try again.`);
 			if (resolved.owner.isDestroyed() || resolved.owner.webContents.isDestroyed())
 				throw new Error('Host browser owner closed while opening the tab');
 			const nativeGuest =
@@ -302,6 +327,7 @@ export class HostBrowserPages {
 				ready: !!nativeGuest && !nativeGuest.isLoading(),
 				loads: 0,
 				favicon: null,
+				iconUrl: null,
 				nativeViews: new Map(),
 				remoteActive: false,
 				remoteRetained: false,
@@ -359,8 +385,18 @@ export class HostBrowserPages {
 				this.publish(page, 'page-title-updated', { title })
 			);
 			guest.on('page-favicon-updated', (_event, favicons) => {
-				page.favicon = favicons[0] ?? null;
-				this.publish(page, 'page-favicon-updated', { favicons });
+				const icon = favicons[0] ?? null;
+				page.iconUrl = icon;
+				const show = (favicon: string | null) => {
+					page.favicon = favicon;
+					this.publish(page, 'page-favicon-updated', { favicons: favicon ? [favicon] : [] });
+				};
+				if (!icon || !loadsOverNetwork(icon) || !isBrowserPartitionTunneled(page.partition))
+					return show(icon);
+				// The app window draws the icon, and it is not on the page's machine.
+				void fetchBrowserPartitionIcon(page.partition, icon).then((data) => {
+					if (page.iconUrl === icon && !guest.isDestroyed()) show(data);
+				});
 			});
 			guest.on('found-in-page', (_event, result) =>
 				this.publish(page, 'found-in-page', { result })

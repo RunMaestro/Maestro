@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { clampFontScale, clampScale, FONT_SCALE_RANGE, stepScale } from '../../shared/scaleRange';
+import {
+	clampFontScale,
+	clampScale,
+	fontZoomForKey,
+	FONT_SCALE_RANGE,
+	stepScale,
+} from '../../shared/scaleRange';
 
 describe('scaleRange', () => {
 	it('clamps into the range and rounds away float drift', () => {
@@ -14,6 +20,13 @@ describe('scaleRange', () => {
 		expect(stepScale(1.1, 1, FONT_SCALE_RANGE)).toBe(1.2);
 		expect(stepScale(2, 1, FONT_SCALE_RANGE)).toBe(2);
 		expect(stepScale(0.7, -1, FONT_SCALE_RANGE)).toBe(0.7);
+	});
+
+	it('reads the zoom keys with and without Shift, and no other key', () => {
+		expect(['=', '+', '-', '_', '0'].map(fontZoomForKey)).toEqual([1, 1, -1, -1, 0]);
+		expect(['1', 'a', 'Enter', 'constructor'].map(fontZoomForKey)).toEqual(
+			Array(4).fill(undefined)
+		);
 	});
 
 	it('clampFontScale uses the text zoom range', () => {

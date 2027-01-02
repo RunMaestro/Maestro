@@ -70,14 +70,9 @@ serveWorkerRpc({
 		if (cli?.memoryCliProviders) cliProviders = cli.memoryCliProviders;
 		if (cli?.memoryCliEnvironments) cliEnvironments = cli.memoryCliEnvironments;
 		const result = await engine.request(request);
-		if (request.action === 'configure' && engine.database.config().enabled)
+		if (request.action === 'configure' && engine.store.config().enabled)
 			await engine.migrateProfiles();
 		return result;
 	},
 });
-if (
-	engine?.database.config().enabled &&
-	!engine.database.get<boolean>('paused') &&
-	engine.database.transport.ready(engine.transportOwner)
-)
-	engine.start();
+if (engine?.store.config().enabled && !engine.store.get<boolean>('paused')) engine.start();

@@ -13,15 +13,26 @@ import type {
 import { HostBrowserPages } from './browser-pages';
 import type { BrowserTabCreationOptions, BrowserTabCreateRequest } from '../../shared/browserPage';
 import { isAllowedBrowserTabUrl } from '../app-lifecycle/guest-webview-security';
+import type { LiveSites } from '../live-site';
+import type { LiveSiteOpenRequest } from '../../shared/liveSite';
 
 const FRAME_INTERVAL_MS = 125;
 const LEASE_IDLE_MS = 15_000;
 
-type RelayEvent = { type?: string; clientId?: string; sender?: WebContents };
+type RelayEvent = {
+	type?: string;
+	clientId?: string;
+	sender?: WebContents;
+	liveSites?: LiveSites;
+	overHttps?: boolean;
+	isCallerActive?: () => boolean;
+};
 interface Lease extends BrowserRelayTarget {
 	clientId: string;
 	lastUsed: number;
 	busy: boolean;
+	/** The page is still being opened, which can take a slow machine longer than the idle limit. */
+	opening: boolean;
 	lastFrame: number;
 	viewport: BrowserRelayView;
 }
@@ -90,6 +101,7 @@ export class BrowserRelay {
 			clientId,
 			lastUsed: this.now(),
 			busy: true,
+			opening: true,
 			lastFrame: -Infinity,
 		};
 		this.leases.set(id, lease);
@@ -97,12 +109,14 @@ export class BrowserRelay {
 			const result = await this.request({ ...target, kind: 'resolve', viewport });
 			if (!result.ok) throw new Error(result.error || 'Browser tab is unavailable');
 			if (!this.leases.has(id)) throw new Error('Browser client disconnected while opening view');
+			lease.lastUsed = this.now();
 			return id;
 		} catch (error) {
 			if (this.leases.has(id)) this.close(clientId, id);
 			else await this.releaseUnusedPage(target);
 			throw error;
 		} finally {
+			lease.opening = false;
 			lease.busy = false;
 		}
 	}
@@ -170,7 +184,8 @@ export class BrowserRelay {
 	}
 	expire(): void {
 		for (const [id, lease] of this.leases)
-			if (this.now() - lease.lastUsed > LEASE_IDLE_MS) this.close(lease.clientId, id);
+			if (!lease.opening && this.now() - lease.lastUsed > LEASE_IDLE_MS)
+				this.close(lease.clientId, id);
 	}
 }
 
@@ -285,11 +300,15 @@ export function registerBrowserRelayHandlers(deps: {
 	};
 	relay = new BrowserRelay(request);
 	setInterval(() => relay?.expire(), 5000).unref();
-	const client = (event: RelayEvent): string => {
+	const bridgeClient = (event: RelayEvent): string => {
 		if (event.type !== 'bridge' || typeof event.clientId !== 'string' || !event.clientId)
 			throw new Error('Browser relay requires an authenticated remote bridge client');
-		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
 		return event.clientId;
+	};
+	const client = (event: RelayEvent): string => {
+		const clientId = bridgeClient(event);
+		if (!isBrowserRelayReady()) throw new Error('Host browser renderer is not ready');
+		return clientId;
 	};
 	ipcMain.handle('browser:relayReady', (event, ready: boolean) => {
 		const win = deps.getMainWindow();
@@ -352,6 +371,46 @@ export function registerBrowserRelayHandlers(deps: {
 	);
 	ipcMain.handle('browser:relayClose', (event: RelayEvent, id: string) =>
 		relay!.close(client(event), id)
+	);
+	ipcMain.handle(
+		'browser:liveOpen',
+		async (event: RelayEvent, target: BrowserRelayTarget, options: LiveSiteOpenRequest) => {
+			const clientId = client(event);
+			const { liveSites, isCallerActive } = event;
+			if (!liveSites || !isCallerActive)
+				throw new Error('Live sites need a browser client of the web interface');
+			if (
+				typeof target?.sessionId !== 'string' ||
+				typeof target.tabId !== 'string' ||
+				typeof options?.pageOrigin !== 'string' ||
+				(options.path !== undefined && typeof options.path !== 'string') ||
+				(options.publicAddressFor !== undefined && typeof options.publicAddressFor !== 'string')
+			)
+				throw new Error('Invalid live site request');
+			// The host says what the tab shows. The client never names the address.
+			const tab = await hostRequest('browser:relayRequest', {
+				sessionId: target.sessionId,
+				tabId: target.tabId,
+				kind: 'url',
+			});
+			if (!tab.ok || typeof tab.initialUrl !== 'string')
+				throw new Error(tab.error || 'Host browser tab is not registered');
+			if (tab.isOnOtherMachine !== false) return { ok: false, reason: 'other-machine' };
+			return liveSites.open({
+				clientId,
+				tabId: target.tabId,
+				isAuthorized: isCallerActive,
+				url: tab.initialUrl,
+				pageOrigin: options.pageOrigin,
+				path: options.path,
+				publicAddressFor: options.publicAddressFor,
+				overHttps: event.overHttps === true,
+			});
+		}
+	);
+	// Needs no host window: a view must not stay open because that is gone.
+	ipcMain.handle('browser:liveClose', (event: RelayEvent, id: string, endAddress?: boolean) =>
+		event.liveSites?.close(bridgeClient(event), id, { endAddress: endAddress === true })
 	);
 	ipcMain.handle(
 		'browser:relayInput',
@@ -461,6 +520,16 @@ const KEY_CODES: Record<string, number> = {
 };
 const MODIFIER_BITS: Record<string, number> = { alt: 1, control: 2, meta: 4, shift: 8 };
 
+/**
+ * The button a move reports: the one held down, or none. Chromium adds it to the page's `buttons`,
+ * so a hover that names a button reads as a drag. A client can still name one, so only `buttons` counts.
+ */
+function heldButton(buttons = 0): 'left' | 'right' | 'middle' | 'none' {
+	if (buttons & 1) return 'left';
+	if (buttons & 2) return 'right';
+	return buttons & 4 ? 'middle' : 'none';
+}
+
 /** Chromium input does not require focusing/unminimizing the owning desktop window. */
 export async function dispatchBrowserRelayInput(
 	guest: WebContents,
@@ -514,7 +583,7 @@ export async function dispatchBrowserRelayInput(
 				x: input.x,
 				y: input.y,
 				modifiers,
-				button: input.button,
+				button: input.type === 'mouseMove' ? heldButton(input.buttons) : input.button,
 				buttons: input.buttons,
 				clickCount: input.clickCount,
 			});

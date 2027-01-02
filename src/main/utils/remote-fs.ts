@@ -17,6 +17,7 @@ import { posix } from 'node:path';
 import * as path from 'path';
 import { SshRemoteConfig } from '../../shared/types';
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
+import { STATION_FILE_TRANSFER_TIMEOUT_MS } from '../../shared/stationChatAttachments';
 import { isWindows } from '../../shared/platformDetection';
 import { execFileNoThrow, ExecResult } from './execFile';
 import { shellEscape, shellEscapeRemotePath } from './shell-escape';
@@ -91,7 +92,12 @@ export interface RemoteFsDeps {
 	 * remote command's stdin (forwarded by ssh), letting large payloads bypass
 	 * the OS argv length limit (ARG_MAX) that inline command strings hit.
 	 */
-	execSsh: (command: string, args: string[], input?: string) => Promise<ExecResult>;
+	execSsh: (
+		command: string,
+		args: string[],
+		input?: string,
+		timeoutMs?: number
+	) => Promise<ExecResult>;
 	/** Function to build SSH args from config */
 	buildSshArgs: (config: SshRemoteConfig) => string[];
 }
@@ -100,8 +106,13 @@ export interface RemoteFsDeps {
  * Default dependencies using real implementations.
  */
 const defaultDeps: RemoteFsDeps = {
-	execSsh: (command: string, args: string[], input?: string): Promise<ExecResult> => {
-		return execFileNoThrow(command, args, undefined, { timeout: SSH_COMMAND_TIMEOUT_MS, input });
+	execSsh: (
+		command: string,
+		args: string[],
+		input?: string,
+		timeoutMs = SSH_COMMAND_TIMEOUT_MS
+	): Promise<ExecResult> => {
+		return execFileNoThrow(command, args, undefined, { timeout: timeoutMs, input });
 	},
 	buildSshArgs: (config: SshRemoteConfig): string[] => {
 		return sshRemoteManager.buildSshArgs(config);
@@ -274,7 +285,13 @@ async function execRemoteCommand(
 		retry = true,
 		retryOnStale = false,
 		keepPartialOutput = false,
-	}: { retry?: boolean; retryOnStale?: boolean; keepPartialOutput?: boolean } = {}
+		timeoutMs,
+	}: {
+		retry?: boolean;
+		retryOnStale?: boolean;
+		keepPartialOutput?: boolean;
+		timeoutMs?: number;
+	} = {}
 ): Promise<ExecResult> {
 	const { baseDelayMs, maxDelayMs } = DEFAULT_RETRY_CONFIG;
 	const maxRetries = retry ? DEFAULT_RETRY_CONFIG.maxRetries : 0;
@@ -286,7 +303,9 @@ async function execRemoteCommand(
 	const runOnce = (controlPath: string | undefined): Promise<ExecResult> => {
 		const sshArgs = withControlMasterArgs(deps.buildSshArgs(config), controlPath);
 		sshArgs.push(remoteCommand);
-		return deps.execSsh(sshPath, sshArgs, input);
+		return timeoutMs === undefined
+			? deps.execSsh(sshPath, sshArgs, input)
+			: deps.execSsh(sshPath, sshArgs, input, timeoutMs);
 	};
 
 	for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -1898,6 +1917,46 @@ export async function writeFileRemote(
 
 	invalidateGitignoreCache(sshRemote.id, filePath);
 	return { success: true };
+}
+
+/**
+ * Write a chat attachment with private permissions. Project copies become
+ * visible only after the whole file has arrived and never replace an entry.
+ */
+export async function uploadChatAttachmentRemote(
+	name: string,
+	bytes: Buffer,
+	projectRoot: string | undefined,
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<string>> {
+	const script = [
+		'umask 077',
+		`name=${shellEscape(name)}`,
+		projectRoot
+			? `cd ${shellEscapeRemotePath(projectRoot)} || exit 1`
+			: 'cd "${TMPDIR:-/tmp}" || exit 1',
+		'root=$(pwd -P) || exit 1',
+		'stage=$(mktemp -d ./.maestro-chat.XXXXXXXXXX) || exit 1',
+		`trap 'rm -f "$stage/$name"; rmdir "$stage"' 0`,
+		"trap 'exit 1' 1 2 15",
+		'base64 -d > "$stage/$name" || exit 1',
+		...(projectRoot
+			? ['ln "$stage/$name" . || exit 1', 'printf "%s/%s" "${root%/}" "$name"']
+			: ['trap - 0', 'printf "%s/%s/%s" "${root%/}" "${stage#./}" "$name"']),
+	].join('\n');
+	const result = await execRemoteCommand(
+		sshRemote,
+		`sh -c ${shellEscape(script)}`,
+		deps,
+		bytes.toString('base64'),
+		{ retry: false, timeoutMs: STATION_FILE_TRANSFER_TIMEOUT_MS }
+	);
+	if (result.exitCode !== 0 || !result.stdout.startsWith('/')) {
+		return remoteFsFailure(result.stderr, name, `Could not upload ${name}`, 'file-write');
+	}
+	if (projectRoot) invalidateGitignoreCache(sshRemote.id, result.stdout);
+	return { success: true, data: result.stdout };
 }
 
 /** Exit status of {@link replaceFileRemoteIfUnchanged}'s script when the remote file is not the expected one. */

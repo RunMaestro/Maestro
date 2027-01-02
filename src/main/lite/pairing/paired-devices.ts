@@ -12,6 +12,11 @@ export interface PairedDevice {
 	origin: string;
 	createdAt: number;
 	purpose?: PairedDevicePurpose;
+	/**
+	 * Whether this device's browser tabs may open connections from this computer. Absent is no: a
+	 * pairing made before the question existed never answered it.
+	 */
+	networkAccess?: boolean;
 }
 interface DeviceRecord extends PairedDevice {
 	verifier: string;
@@ -23,6 +28,7 @@ export class PairedDevices {
 	private loaded?: Promise<void>;
 	private writes = createKeyedWriteQueue();
 	private store?: PrivateJsonStore;
+	private listeners = new Set<() => void>();
 	constructor(directory?: string) {
 		if (directory) {
 			this.store = createPrivateJsonStore(path.join(directory, 'lite-paired-devices.json'), {
@@ -31,6 +37,14 @@ export class PairedDevices {
 				bom: true,
 			});
 		}
+	}
+	/** Called when a device lost something it had. Answers the unsubscribe. */
+	onReduced(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+	private reduced(): void {
+		for (const listener of [...this.listeners]) listener();
 	}
 	load(): Promise<void> {
 		if (!this.loaded) {
@@ -58,6 +72,7 @@ export class PairedDevices {
 				!row.instanceId ||
 				!Number.isSafeInteger(row.createdAt) ||
 				!(row.purpose === undefined || row.purpose === 'lite' || row.purpose === 'federation') ||
+				!(row.networkAccess === undefined || typeof row.networkAccess === 'boolean') ||
 				records.has(row.id)
 			)
 				throw new Error('Paired device registry is invalid.');
@@ -68,6 +83,7 @@ export class PairedDevices {
 				origin: connectionOrigin(row.origin),
 				createdAt: row.createdAt,
 				...(row.purpose !== undefined ? { purpose: row.purpose } : {}),
+				...(row.networkAccess !== undefined ? { networkAccess: row.networkAccess } : {}),
 				verifier: row.verifier,
 			});
 		}
@@ -101,6 +117,8 @@ export class PairedDevices {
 				origin: connectionOrigin(origin),
 				createdAt: Date.now(),
 				...(purpose !== undefined ? { purpose } : {}),
+				// The owner just read on the approval screen that this includes the network.
+				...(purpose === 'federation' ? { networkAccess: true } : {}),
 				verifier: digest(credential),
 			});
 			try {
@@ -127,10 +145,41 @@ export class PairedDevices {
 	async revoke(id: string): Promise<void> {
 		// Close live authorization immediately, including while another disk write is pending.
 		this.records.delete(id);
+		this.reduced();
 		await this.writes.enqueue(this.store?.file ?? 'devices', async () => {
 			await this.load();
 			this.records.delete(id);
 			await this.persist();
+		});
+	}
+	/**
+	 * Allow or refuse a Federation device's browser tabs this computer's network. A refusal counts
+	 * at once, and a permission that could not be saved is taken back.
+	 */
+	async setNetworkAccess(id: string, allowed: boolean): Promise<PairedDevice> {
+		const set = (value: boolean | undefined): DeviceRecord => {
+			const row = this.records.get(id);
+			if (row?.purpose !== 'federation') throw new Error('No such paired Federation device.');
+			const next = { ...row, networkAccess: value };
+			this.records.set(id, next);
+			return next;
+		};
+		if (!allowed && this.records.has(id)) {
+			set(false);
+			this.reduced();
+		}
+		return this.writes.enqueue(this.store?.file ?? 'devices', async () => {
+			await this.load();
+			const before = this.records.get(id)?.networkAccess;
+			const { verifier: _verifier, ...device } = set(allowed);
+			if (!allowed) this.reduced();
+			try {
+				await this.persist();
+			} catch (error) {
+				if (allowed && this.records.has(id)) set(before);
+				throw error;
+			}
+			return device;
 		});
 	}
 	private async persist(): Promise<void> {

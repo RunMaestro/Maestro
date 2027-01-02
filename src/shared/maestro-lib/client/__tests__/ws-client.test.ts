@@ -270,15 +270,18 @@ describe('createWsMaestroClient', () => {
 			expect(text).not.toContain(CLI_SECRET);
 		});
 
-		it('ends calls in flight with host-unavailable when closed, and refuses new ones', async () => {
+		it('ends calls in flight with host-lost when closed (the host may have acted), and refuses new ones', async () => {
 			await connect();
 			bridge.typed.set('rename_session', () => 'silent');
 			const pending = client.agents.rename(A1, 'New');
 			await vi.waitFor(() => expect(bridge.sent('rename_session')).toHaveLength(1));
 			await client.connection.close();
-			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-unavailable' } });
+			expect(await pending).toMatchObject({ ok: false, error: { code: 'host-lost' } });
 			expect(client.connection.state()).toBe('idle');
-			expect(await client.agents.list()).toMatchObject({ ok: false });
+			expect(await client.agents.list()).toMatchObject({
+				ok: false,
+				error: { code: 'host-unavailable' },
+			});
 			await client.connection.close();
 		});
 
@@ -1222,6 +1225,28 @@ describe('createWsMaestroClient', () => {
 			const sent = bridge.sent('enqueue_command');
 			expect(sent[0]).toMatchObject({ command: 'later', held: true });
 			expect(sent[1]).not.toHaveProperty('held');
+		});
+
+		it('waits for a receipt a stalled link delivers after the request timeout', async () => {
+			// The suite's own client would reconnect into the later tests once nothing closes it.
+			await client.connection.close();
+			client = makeClient({ requestTimeoutMs: 20 });
+			await connect();
+			let held: unknown;
+			bridge.typed.set('enqueue_command', (message) => {
+				held = message.requestId;
+				return 'silent';
+			});
+			const pending = client.turns.send(A1, A1_TAB, { text: 'with an image' });
+			await vi.waitFor(() => expect(held).toBeDefined(), { interval: 5 });
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			bridge.push({
+				type: 'enqueue_command_result',
+				success: true,
+				queued: false,
+				requestId: held,
+			});
+			expect(await pending).toMatchObject({ ok: true, value: { status: 'started' } });
 		});
 
 		it('preserves managed unknown queue receipts and never emits a native start', async () => {
@@ -3298,6 +3323,17 @@ describe('createWsMaestroClient', () => {
 			await vi.waitFor(() => expect(types()).toContain('host.lost'), { timeout: 2000 });
 			expect(events.find((e) => e.type === 'host.lost')).toMatchObject({
 				reason: expect.stringMatching(/stopped answering/),
+			});
+		});
+
+		it('reports a send the dead link cut as one the host may have', async () => {
+			client = makeClient({ heartbeatIntervalMs: 30, heartbeatTimeoutMs: 40 });
+			await connect();
+			bridge.typed.set('enqueue_command', () => 'silent');
+			bridge.answerPings = false;
+			expect(await client.turns.send(A1, A1_TAB, { text: 'cut' })).toMatchObject({
+				ok: false,
+				error: { code: 'host-lost', unknown: true },
 			});
 		});
 

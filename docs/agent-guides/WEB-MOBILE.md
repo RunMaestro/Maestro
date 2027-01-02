@@ -129,6 +129,37 @@ remote input/capture lease without destroying the page; actual owner-window
 destruction ends its workload. Live bootstrap includes incognito tabs without
 persisting their browsing state to disk.
 
+**Live dev sites.** `WebBrowserTabView` shows a dev site on the host as a real page
+(`LiveSiteView`, an iframe) and streams everything else (`RemoteBrowserTabView`).
+`useLiveSite` chooses. The client still loads no workload URL itself: it loads the
+proxy in `src/main/live-site/`, which listens on a port of its own. Keep these rules:
+
+- **Never serve a dev page from the web server's origin**, under any path. A page there
+  could read the URL token, call the API and open the WebSocket. Another port is another
+  origin, and `originPolicy.ts` refuses its requests.
+- **Cookies ignore the port.** The proxy drops every `maestro_*` cookie in both directions
+  and removes `Clear-Site-Data`. Name any new cookie of ours `maestro_...`.
+- **The host decides what opens.** The client names a tab, never an address. The host reads
+  the tab's URL, and the name must resolve to loopback. The checked addresses are pinned.
+- **A tab of an agent on another machine is never live.** With a browser tunnel its
+  `localhost` is that machine, and the proxy reaches only the host. The host refuses it
+  (`isOnOtherMachine`).
+- **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
+  other local address the user chooses Live.
+- **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.
+- **A public address needs the user's click.** Behind a tunnel or a proxy, the client asks
+  for one only after the user chose Live (`publicAddressFor` names that site, and the host
+  opens it for no other). `public-address.ts` starts a quick tunnel to a loopback-only
+  listener. It is never restarted: a new tunnel is a new address.
+- **Another tunnel is another site, not only another origin.** `trycloudflare.com` is on the
+  Public Suffix List, so every cookie in that frame must be
+  `SameSite=None; Secure; Partitioned` (`CROSS_SITE_COOKIE`), the dev site's own included.
+  `/ready` checks that the browser kept the access cookie. Keep `cdn-cache-control: no-store`
+  there, or Cloudflare could serve a script to someone without the cookie.
+- **Trust nothing the page posts.** Read it with `parseLiveSiteMessage()`, and do not give
+  the iframe more sandbox flags or permissions: a microphone grant to Maestro would be the
+  page's too.
+
 `RemoteBrowserTabView` draws the page as frames and sends input back through one
 serial queue per lease, which frames, input and scripts share. A script that does
 not answer stops the picture, so Design Mode does not run the Space watch over the
@@ -877,6 +908,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **HTTPS on the web interface (its setting, address, and certificate):** `WebHttpsStatus`, `readWebHttpsConfig()`, `toHttpsUrl()` in `src/shared/webHttps.ts`; `loadWebCertificate()` in `src/main/web-server/https-certificate.ts`; `createSelfSignedCertificate()` in `src/main/utils/self-signed-cert.ts`
 - **A second port, address or TLS on a Fastify server that already runs:** `openForwardingListener()` in `src/main/utils/forwarding-listener.ts`
+- **An HTTP(S) listener with handlers of its own:** `openHttpListener()` in `src/main/utils/forwarding-listener.ts`
 - **A port number the user types in the LIVE panel:** `<PortField>` in `src/renderer/components/SessionList/PortField.tsx`
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
@@ -895,6 +927,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
 - **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
 - **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
+- **Double and triple clicks from pointer events:** `createClickCounter()` in `src/renderer/utils/clickCounter.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`

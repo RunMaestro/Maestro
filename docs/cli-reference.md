@@ -1328,6 +1328,16 @@ Set or read the width a browser tab shows its page at (preset: fit, desktop, lap
 | `-a, --agent <id>` | Agent that owns the tab (defaults to active) | -       |
 | `--json`           | Output as JSON (for scripting)               | -       |
 
+## `maestro-cli browser-tunnel`
+
+Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to look at (defaults to active)     | -       |
+| `--retry`          | Connect again now and wait for the result | -       |
+| `--json`           | Output as JSON (for scripting)            | -       |
+
 ## `maestro-cli open-terminal`
 
 Open a new terminal tab in the Maestro desktop app
@@ -2825,6 +2835,22 @@ Remove a paired zero-SSH Federation station, unlink it, and forget its saved cre
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation devices`
+
+List the computers paired with this one for Federation, and whether their browser tabs may use its network
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation network-access <device-id> <on|off>`
+
+Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows
@@ -3126,6 +3152,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                      | -       |
 | `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                  | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                         | -       |
+| `--browser-tunnel <bool>`          | Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)                                                                          | -       |
 | `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                           | -       |
 | `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                  | -       |
 | `--unarchive`                      | Restore an archived Studio thread                                                                                                                                                                       | -       |
@@ -4175,7 +4202,7 @@ Backfill and retrieve evidence-backed user and project memory
 | `--provider <id>`          | Historical provider for a custom root                                                                     | -       |
 | `--root <path>`            | Custom account/data root                                                                                  | -       |
 | `--mine`                   | Explicitly attribute selected pools to your human-authored history                                        | -       |
-| `--mode <mode>`            | local, cli, hosted, or batch                                                                              | -       |
+| `--mode <mode>`            | local, cli, or hosted                                                                                     | -       |
 | `--cli-provider <id>`      | Installed Maestro CLI to use for extraction                                                               | -       |
 | `--hosted-provider <id>`   | Hosted extraction provider: openai or nan                                                                 | -       |
 | `--model <model>`          | Extraction model                                                                                          | -       |

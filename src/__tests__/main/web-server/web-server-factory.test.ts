@@ -231,6 +231,7 @@ describe('web-server/web-server-factory', () => {
 			groupsStore: mockGroupsStore,
 			getMainWindow: vi.fn().mockReturnValue(mockMainWindow as BrowserWindow),
 			getProcessManager: vi.fn().mockReturnValue(mockProcessManager),
+			getAgentDetector: vi.fn().mockReturnValue(null),
 		};
 	});
 
@@ -1230,6 +1231,11 @@ describe('web-server/web-server-factory', () => {
 				{ success: true, queued: false, ran: true },
 			],
 			[
+				'carries answered: true when the tab already ran the message',
+				{ success: true, tabId: 'tab-1', queued: false, answered: true },
+				{ success: true, queued: false, answered: true },
+			],
+			[
 				'drops an unrecognised reason instead of passing it through',
 				{ success: false, error: 'boom', reason: 'something-new' },
 				{ success: false, reason: undefined },
@@ -1244,6 +1250,14 @@ describe('web-server/web-server-factory', () => {
 			answerRemoteRequest('remote:enqueueCommand', reply, 3);
 
 			await expect(resultPromise).resolves.toEqual(expect.objectContaining(expected));
+		});
+
+		it('says a window that does not answer in time may still take the message', async () => {
+			await withFakeTimers(async () => {
+				const resultPromise = callbackOf('enqueueCommand')('session-1', 'wake up', 'ai', 'tab-1');
+				await vi.advanceTimersByTimeAsync(5000);
+				await expect(resultPromise).resolves.toMatchObject({ success: false, unknown: true });
+			});
 		});
 	});
 
@@ -2497,6 +2511,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGenerateDirectorNotesSynopsisCallback runs the real implementation', async () => {
 			const result = await callbackOf('generateDirectorNotesSynopsis', {
 				getProcessManager: () => null,
+				getAgentDetector: () => null,
 			})(7, 'claude-code');
 
 			expect(result).toEqual({

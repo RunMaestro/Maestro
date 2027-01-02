@@ -62,7 +62,7 @@ Open the Cue modal to monitor and manage all automation activity.
 
 - Press `Cmd+K` / `Ctrl+K` and search for "Maestro Cue"
 
-The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button, a safety pill, and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
+The modal has seven tabs - **Dashboard**, **Scheduled Tasks**, **Pipeline Graph**, **Pipeline List**, **Activity Log**, **Backup**, and **Safety** - plus a **Help** button and an **Enabled** master toggle in the header that starts and stops the engine globally. Press `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `Ctrl+Shift+]`) to move to the previous or next tab. The modal opens on the tab you used last.
 
 **From an agent:** ask any Maestro agent to open it and it will run `maestro-cli open cue`, optionally on a tab (`maestro-cli open cue --tab scheduled`, `--tab safety`). See [Opening a surface from the CLI](./cli-reference#maestro-cli-open).
 
@@ -70,25 +70,23 @@ The **Safety** tab shows runs that wait for your approval, quarantined GitHub an
 
 ## Dashboard
 
-The Dashboard tab summarizes engine state at the top (Pipelines, Total Executions, Active Runs, Agents) and lists every agent that has a Cue configuration:
+The Dashboard tab answers one question: is anything wrong right now?
 
-![Cue Dashboard](./screenshots/cue-dashboard.png)
+![Cue Dashboard with the run chart, the items that need attention, and the active runs](./screenshots/cue-dashboard.png)
 
-| Column             | Description                                                  |
-| ------------------ | ------------------------------------------------------------ |
-| **Session**        | Agent name                                                   |
-| **Agent**          | Provider type (Claude Code, Codex, OpenCode, etc.)           |
-| **Pipelines**      | One color-coded dot per pipeline the agent owns (see below)  |
-| **Status**         | Green = active, yellow = paused, "No Config" = no YAML found |
-| **Last Triggered** | How long ago the most recent event fired                     |
-| **Subs**           | Number of subscriptions in the YAML                          |
-| **Queue**          | Events waiting to be processed                               |
+| Section             | Description                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Stat strip**      | Pipelines, agents, runs in the last 24 hours, running now, queued, and how many subscriptions failed their last run or keep failing |
+| **When it runs**    | Runs per hour for the last 24 hours, then the next 8 hours. Click an hour to list its runs                                          |
+| **Needs attention** | Pipelines that are failing, late, never fired, or switched off. Click a row to see which ones                                       |
+| **Active Runs**     | Runs in progress, each with a stop control, and **Stop All** for everything                                                         |
 
-Each row has three action buttons:
+The actions for one agent are on the **Pipeline List** tab. Group the list **By agent**, and each agent's header has four:
 
 - **Run Now** - Manually trigger a subscription on demand, bypassing its normal event conditions. Useful for testing new subscriptions or re-running a failed automation without waiting for the next event.
 - **Edit YAML** - Open the inline YAML editor for that agent.
-- **View in Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
+- **Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
+- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. Subscriptions that belong to another Maestro install are kept.
 
 **Active Runs** lists every run in progress. Each row shows what the agent last said it was doing, and how long the run has gone against the median of its recent completed runs. The bar turns to the warning color past that usual time. It is a pace, not a percent done. Expand a row for one of three views:
 
@@ -98,8 +96,8 @@ Each row has three action buttons:
 
 Shell commands report only their output, so they open on **Log**. From a terminal, `maestro-cli cue run list` and `maestro-cli cue run show <run-id>` report the same.
 
-An agent "owns" a pipeline in either of two senses, and both count for the
-**Pipelines** dots and for **View in Graph**:
+An agent "owns" a pipeline in either of two senses, and both count for
+**Graph**:
 
 - It appears in the pipeline, as an agent node bound to it or as a command node
   that runs in its project root.
@@ -108,7 +106,7 @@ An agent "owns" a pipeline in either of two senses, and both count for the
   agents is the usual case, as is an `action: command` pipeline that is nothing
   but a trigger and a shell step.
 
-**View in Graph** then does one of three things:
+**Graph** then does one of three things:
 
 | The agent owns... | What you get                                                                                           |
 | ----------------- | ------------------------------------------------------------------------------------------------------ |
@@ -121,8 +119,6 @@ back out to every pipeline. Opening one of the agent's pipelines keeps a back
 button to the agent's view; picking a pipeline that is not the agent's drops the
 scope. The scope only changes what the canvas draws - it never edits a pipeline,
 and the narrowed view is read-only like All Pipelines.
-
-Below the sessions table, the **Active Runs** section lists subscriptions that are currently executing, with a **Stop** button for each.
 
 Only one Cue engine runs per data directory. When another Maestro window or a [standalone engine](./maestro-cue-server) already runs Cue on the same data directory, this window does not start a second engine. The Dashboard shows a banner with the reason, and the **Enabled** switch stays on. This window takes over on its own when the other process stops. `maestro-cli cue status` reports the same state (`running`, `stopped`, or `blocked` with the reason), and `maestro-cli cue list` prints the reason as a warning.
 
@@ -194,7 +190,7 @@ Pick a pipeline from the selector in the top bar, or click its name in the legen
 
 ![Pipeline Detail](./screenshots/cue-pipeline.png)
 
-The Triggers drawer lists all event types with their configurations (filter patterns, poll intervals, etc.). The Agents drawer shows all available agents grouped by project with status indicators.
+The Triggers drawer lists all event types with their configurations (filter patterns, poll intervals, etc.). The Agents drawer shows all available agents by Left Bar group, and marks the ones that are already on the canvas.
 
 Use the **Switch to Agent** link to jump directly to that agent's workspace.
 
@@ -248,14 +244,14 @@ Every row with subscriptions on disk carries a **Suspend** button. Suspending sw
 
 To suspend many at once, group the list with the **Flat / By agent / By group** control. **By agent** files each pipeline under the agent that owns it (the one whose `cue.yaml` declares most of its subscriptions); **By group** files it under that agent's Left Bar group, with ungrouped agents last. Each section header has **Suspend all** and **Resume all**. They act only on the rows the section shows, so with a search or a filter active, hidden pipelines are left alone.
 
-Resume turns every subscription back on, including one you had switched off by hand before the suspend. Use the per-subscription switch on the Dashboard (or `maestro-cli cue disable`) afterwards to put a single one back off.
+Resume turns every subscription back on, including one you had switched off by hand before the suspend. To put a single one back off, run `maestro-cli cue disable <subscription>` while Maestro is open.
 
 The same switch is on the CLI, so an agent can do it for you:
 
 ```bash
-maestro-cli cue pipelines --group "SANS"          # owner, group, and state of each pipeline
-maestro-cli cue suspend --agent "Bench Lab"       # every pipeline Bench Lab owns
-maestro-cli cue suspend --group "SANS" --dry-run  # what would change, without writing
+maestro-cli cue pipelines --group "Web"          # owner, group, and state of each pipeline
+maestro-cli cue suspend --agent "Checkout UI"     # every pipeline Checkout UI owns
+maestro-cli cue suspend --group "Web" --dry-run  # what would change, without writing
 maestro-cli cue resume "Daily Digest"             # one pipeline by name
 ```
 
@@ -305,14 +301,14 @@ Apart from the rename, the list is read-only. Editing the wiring stays on the gr
 
 ## Activity Log
 
-The Activity Log tab is a chronological record of every completed, failed, timed-out, or stopped run. The header offers a search box and an **Expand all / Collapse all** toggle.
+The Activity Log tab is a chronological record of every completed, failed, timed-out, or stopped run. The header offers a search box, an **Expand all / Collapse all** toggle, and a **Keep** menu that sets how long the log is kept.
 
 ![Cue Activity Log](./screenshots/cue-activity-log.png)
 
 Each entry shows:
 
 - Timestamp (just the time for today's runs, full date for older)
-- Pipeline color dot and subscription name
+- Subscription name, with a pipeline color dot when the subscription is named after its pipeline, or a bolt when it is not
 - Trigger type (e.g. `(file.changed)`, `(github.pull_request)`)
 - Status (completed in N seconds, failed, timeout, stopped) with a duration
 
@@ -324,7 +320,7 @@ For `file.changed` events the payload includes the path, filename, directory, ex
 
 ## YAML Editor
 
-Click **Edit YAML** on any Dashboard row to open the inline editor. The left column offers **pattern templates** (Startup, Heartbeat, Scheduled, Reactive, Sequential Chain, PR Review, Issue Triage, Task Queue, and more) - click one to insert a pre-configured subscription block. An **AI Assist** panel below lets you describe what you want in plain English and have the agent edit the config for you.
+On the **Pipeline List** tab, group **By agent** and click **Edit YAML** on an agent to open the inline editor. The left column offers **pattern templates** (Startup, Heartbeat, Scheduled, Reactive, Sequential Chain, PR Review, Issue Triage, Task Queue, and more) - click one to insert a pre-configured subscription block. An **AI Assist** panel below lets you describe what you want in plain English and have the agent edit the config for you.
 
 ![Cue YAML Editor](./screenshots/cue-yaml-editor.png)
 

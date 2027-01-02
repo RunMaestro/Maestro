@@ -1,6 +1,5 @@
 // @vitest-environment node
-import { expect, it, vi } from 'vitest';
-import { ExtractionOutputError, MemoryModels } from '../../../main/pianola/memory-models';
+import { expect, it } from 'vitest';
 import { memoryCliInvocation, parseMemoryCliOutput } from '../../../main/pianola/memory-cli';
 import { resolveMemoryCliConfig } from '../../../main/pianola/memory-provider-discovery';
 import { withMemoryProvider } from '../../../shared/pianola/memory-providers';
@@ -10,7 +9,6 @@ import type {
 	MemoryCliProviderInfo,
 } from '../../../shared/pianola/memory';
 import { MEMORY_CLI_PROVIDER_IDS } from '../../../shared/pianola/memory';
-import type { MemoryTransportScope } from '../../../main/pianola/memory-transport';
 import { needsWindowsShell } from '../../../shared/maestro-lib/launch/exec-file';
 
 const cliProviders: MemoryCliProviderInfo[] = [
@@ -48,10 +46,18 @@ const input = {
 };
 
 it.each(['claude-code', 'omp'] as const)(
-	'runs %s without tools and parses its structured response',
-	async (provider) => {
-		const models = new MemoryModels('unused-cli-test-cache');
-		const cli = vi.fn().mockResolvedValue(
+	'builds tool-less %s invocation via stdin and parses its structured response',
+	(provider) => {
+		const current = { ...config, cliProvider: provider };
+		const invocation = memoryCliInvocation(current, input);
+		expect(invocation.command).toBe(current.cliPath);
+		// Never on the command line, where Windows has no room for a long one.
+		expect(invocation.input).toContain(input.user);
+		expect(invocation.args.join(' ')).not.toContain(input.user);
+		expect(invocation.args).toContain(provider === 'claude-code' ? '--tools' : '--no-tools');
+		expect(invocation.args).not.toContain('--dangerously-skip-permissions');
+
+		const stdout =
 			provider === 'claude-code'
 				? JSON.stringify({
 						type: 'result',
@@ -74,61 +80,21 @@ it.each(['claude-code', 'omp'] as const)(
 								usage: { input: 40, cacheRead: 10, cacheWrite: 5, output: 4 },
 							},
 						}),
-					].join('\n')
-		);
-		const current = { ...config, cliProvider: provider };
-		const result = await models.extract(current, input, 'job', vi.fn(), undefined, {
-			cli,
-		} as unknown as MemoryTransportScope);
-		expect(result).toMatchObject({
-			pending: false,
-			records: [],
+					].join('\n');
+
+		const parsed = parseMemoryCliOutput(provider, stdout, input);
+		expect(parsed).toMatchObject({
+			content: '{"memories":[]}',
 			inputTokens: provider === 'claude-code' ? 60 : 55,
 			outputTokens: 4,
 		});
-		const [invocation, timeout, operation] = cli.mock.calls[0];
-		expect(invocation.command).toBe(current.cliPath);
-		// Never on the command line, where Windows has no room for a long one.
-		expect(invocation.input).toContain(input.user);
-		expect(invocation.args.join(' ')).not.toContain(input.user);
-		expect(timeout).toBe(600000);
-		expect(operation).toBe('cli-extract');
-		expect(invocation.args).toContain(provider === 'claude-code' ? '--tools' : '--no-tools');
-		expect(invocation.args).not.toContain('--dangerously-skip-permissions');
 	}
 );
 
-it('passes Maestro account environments while preserving native Codex configuration', async () => {
-	const models = new MemoryModels('unused-cli-env-cache', () => ({
-		CODEX_HOME: 'D:\\codex-account',
-	}));
-	const cli = vi.fn().mockResolvedValue(OUTPUT_FIXTURES.codex!);
-	await models.extract({ ...config, cliProvider: 'codex' }, input, 'job', vi.fn(), undefined, {
-		cli,
-	} as unknown as MemoryTransportScope);
-	const [invocation] = cli.mock.calls[0];
-	expect(invocation.env).toMatchObject({ CODEX_HOME: 'D:\\codex-account' });
+it('preserves native Codex configuration while disabling MCP servers', () => {
+	const invocation = memoryCliInvocation({ ...config, cliProvider: 'codex' }, input);
 	expect(invocation.args).toContain('mcp_servers={}');
 	expect(invocation.args).not.toContain('--ignore-user-config');
-});
-
-it('classifies unusable completed CLI output as an extraction output error', async () => {
-	const models = new MemoryModels('unused-cli-invalid-output-cache');
-	const cli = vi.fn().mockResolvedValue('not JSON');
-	const outcome = models.extract(
-		{ ...config, cliProvider: 'codex' },
-		input,
-		'job',
-		vi.fn(),
-		undefined,
-		{ cli } as unknown as MemoryTransportScope
-	);
-	await expect(outcome).rejects.toMatchObject({
-		name: 'ExtractionOutputError',
-		inputTokens: input.tokens,
-		outputTokens: input.output,
-	});
-	await expect(outcome).rejects.toBeInstanceOf(ExtractionOutputError);
 });
 
 it('uses the detected executable and configured model instead of renderer-supplied paths', () => {

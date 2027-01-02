@@ -9,7 +9,8 @@
 
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
-import type { Socket } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { logger } from './logger';
 import { captureException } from './sentry';
@@ -29,13 +30,12 @@ export interface TlsCredentials {
 	cert: string;
 }
 
-export interface ForwardingListenerOptions {
+export interface HttpListenerOptions {
 	address: string;
+	/** 0 for any free port. */
 	port: number;
 	/** Serve TLS with this certificate; plain HTTP without it. */
 	tls?: TlsCredentials;
-	/** Requests to forward; any other gets a 404. Default: all of them. */
-	accepts?: (request: IncomingMessage) => boolean;
 	/** What the listener is, for the log ("Private Lite", "HTTPS"). */
 	label: string;
 	logContext: string;
@@ -43,7 +43,19 @@ export interface ForwardingListenerOptions {
 	operation: string;
 }
 
+export interface ForwardingListenerOptions extends HttpListenerOptions {
+	/** Requests to forward; any other gets a 404. Default: all of them. */
+	accepts?: (request: IncomingMessage) => boolean;
+}
+
+export interface HttpListenerHandlers {
+	request: RequestListener;
+	upgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => void;
+}
+
 export interface ForwardingListener {
+	/** The port it listens on. */
+	port: number;
 	/** Close the listener and every socket on it. Safe to call again. */
 	stop: () => Promise<void>;
 	/** Use another certificate for new connections. Only for a TLS listener. */
@@ -55,24 +67,38 @@ export async function openForwardingListener(
 	server: FastifyInstance,
 	options: ForwardingListenerOptions
 ): Promise<ForwardingListener> {
-	const { address, port, tls, accepts = () => true, label, logContext, operation } = options;
-	const handle: RequestListener = (req, res) => {
-		if (!accepts(req)) {
-			res.writeHead(404).end();
-			return;
-		}
-		server.routing(req, res);
-	};
-	const tlsListener: TlsServer | null = tls ? createTlsServer(tls, handle) : null;
-	const listener = tlsListener ?? createServer(handle);
+	const { accepts = () => true, ...listenerOptions } = options;
+	return openHttpListener(
+		{
+			request: (req, res) => {
+				if (!accepts(req)) {
+					res.writeHead(404).end();
+					return;
+				}
+				server.routing(req, res);
+			},
+			upgrade: (req, socket, head) => {
+				if (!accepts(req)) {
+					socket.destroy();
+					return;
+				}
+				server.server.emit('upgrade', req, socket, head);
+			},
+		},
+		listenerOptions
+	);
+}
 
-	listener.on('upgrade', (req, socket, head) => {
-		if (!accepts(req)) {
-			socket.destroy();
-			return;
-		}
-		server.server.emit('upgrade', req, socket, head);
-	});
+/** Open a listener with handlers of its own; rejects when it cannot bind. */
+export async function openHttpListener(
+	handlers: HttpListenerHandlers,
+	options: HttpListenerOptions
+): Promise<ForwardingListener> {
+	const { address, port, tls, label, logContext, operation } = options;
+	const tlsListener: TlsServer | null = tls ? createTlsServer(tls, handlers.request) : null;
+	const listener = tlsListener ?? createServer(handlers.request);
+
+	listener.on('upgrade', handlers.upgrade);
 	// The TCP sockets, before any handshake, so stop() also ends a half-open one.
 	const sockets = new Set<Socket>();
 	listener.on('connection', (socket: Socket) => {
@@ -101,6 +127,7 @@ export async function openForwardingListener(
 
 	let stopped: Promise<void> | undefined;
 	return {
+		port: port || (listener.address() as AddressInfo).port,
 		stop: () =>
 			(stopped ??= new Promise((resolve) => {
 				for (const socket of sockets) socket.destroy();

@@ -195,7 +195,10 @@ export interface ConnectionApi {
 	connect(): Promise<ClientResult<HostInfo>>;
 	/** Try now instead of waiting out the backoff. */
 	reconnect(): Promise<ClientResult<HostInfo>>;
-	/** Detach. Calls in flight end with `host-unavailable`. Safe to call twice. */
+	/**
+	 * Detach. A call in flight ends with `host-lost`: the host may have acted on it. A call made
+	 * after this ends with `host-unavailable`: nothing was sent. Safe to call twice.
+	 */
 	close(): Promise<void>;
 	state(): ConnectionState;
 	/** The attached host, or undefined while not connected. */
@@ -377,6 +380,8 @@ export interface AgentPatch {
 	harnessControlMode?: HarnessControlMode | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */
+	remoteBrowserTunnel?: boolean | null;
 	/**
 	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
 	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not

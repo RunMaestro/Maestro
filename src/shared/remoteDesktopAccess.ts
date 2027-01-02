@@ -68,6 +68,8 @@ export interface RemoteAccessDevice {
 	name: string;
 	createdAt: number;
 	purpose?: PairedDevicePurpose;
+	/** Whether its browser tabs may open pages through this computer's network. Absent is no. */
+	networkAccess?: boolean;
 }
 
 export interface NetworkInterfaceChoice {
@@ -117,6 +119,7 @@ export type RemoteAccessAction =
 	| 'confirm'
 	| 'revoke'
 	| 'revoke-device'
+	| 'set-network-access'
 	| 'update-check'
 	| 'update-download'
 	| 'update-install';
@@ -128,6 +131,8 @@ export interface RemoteAccessPayload {
 	/** The request or device an action is about. */
 	id?: string;
 	consent?: boolean;
+	/** `set-network-access`: on or off. */
+	allowed?: boolean;
 	lan?: boolean;
 	advanced?: boolean;
 }

@@ -18,6 +18,8 @@ import {
 	FEDERATION_REMOTE_QUERY_TIMEOUT_MS,
 	federationModels,
 	federationPairCancel,
+	federationDevices,
+	federationNetworkAccess,
 	federationPaired,
 	federationPairImport,
 	federationPairRequest,
@@ -434,6 +436,32 @@ describe('federation paired, pairing, providers, models, and create-agent --stat
 				success: false,
 				error: 'Directory /nope does not exist on remote host.',
 			});
+		});
+	});
+
+	describe('federation devices & network-access', () => {
+		const laptop = { id: 'laptop-id', name: 'Laptop', createdAt: 1, networkAccess: false };
+
+		it('lists the computers paired with this one and their network access', async () => {
+			mockDesktop({ success: true, devices: [laptop] });
+			await federationDevices({});
+			expect(printed()).toMatch(/Laptop.*laptop-id.*network access.*off/);
+			await federationDevices({ json: true });
+			expect(lastJson()).toEqual({ success: true, devices: [laptop] });
+		});
+
+		it('waits long enough for the owner to answer, and reports a refusal', async () => {
+			const sent = mockDesktop({ success: true, devices: [{ ...laptop, networkAccess: true }] });
+			await federationNetworkAccess('laptop-id', 'on', {});
+			expect(sent[0]).toMatchObject({
+				payload: { action: 'device-network-access', deviceId: 'laptop-id', allowed: true },
+				timeoutMs: 130_000,
+			});
+			expect(printed()).toContain('Network access for Laptop is on');
+
+			mockDesktop({ success: false, error: 'The owner of this computer chose to keep it off.' });
+			await expect(federationNetworkAccess('laptop-id', 'on', {})).rejects.toThrow('__exit__1');
+			expect(printedErrors()).toContain('keep it off');
 		});
 	});
 });

@@ -41,6 +41,8 @@ import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffor
 import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { HostedAgentSection } from './HostedAgentSection';
+import { BrowserTunnelSection } from './BrowserTunnelSection';
+import { isRemoteBrowserTunnelOn, runsOnAnotherMachine } from '../../../shared/browserTunnel';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -170,6 +172,8 @@ export function EditAgentModal({
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
+	// Browser tabs through the machine the agent runs on. Unset until the user touches the switch.
+	const [browserTunnelDraft, setBrowserTunnelDraft] = useState<boolean>();
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -521,6 +525,13 @@ export function EditAgentModal({
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
+	// From the live agent: `session` is the one the modal opened on, and every save writes the field.
+	const browserTunnel =
+		browserTunnelDraft ??
+		isRemoteBrowserTunnelOn(
+			existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
+		);
+	useEffect(() => setBrowserTunnelDraft(undefined), [isOpen, sessionId]);
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
@@ -923,6 +934,7 @@ export function EditAgentModal({
 				saveArguments[27] = true;
 			}
 			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
+			if (!browserTunnel) saveArguments[29] = false;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			// Last, with its own message: everything else is saved by now.
@@ -968,6 +980,7 @@ export function EditAgentModal({
 		codexTransport,
 		harnessControlMode,
 		cyberAccessProgram,
+		browserTunnel,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -1559,6 +1572,19 @@ export function EditAgentModal({
 						)}
 					</>
 				)}
+
+				{session &&
+					runsOnAnotherMachine({
+						...session,
+						// The draft decides, so the switch appears as a remote is picked.
+						...(stationOwned ? {} : { sessionSshRemoteConfig: sshRemoteConfig }),
+					}) && (
+						<BrowserTunnelSection
+							theme={theme}
+							enabled={browserTunnel}
+							onChange={setBrowserTunnelDraft}
+						/>
+					)}
 			</div>
 		</Modal>
 	);

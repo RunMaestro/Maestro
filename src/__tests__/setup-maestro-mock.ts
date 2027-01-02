@@ -191,6 +191,7 @@ export function createMockMaestro() {
 			}),
 		},
 		attachments: {
+			uploadToStation: vi.fn().mockResolvedValue({ paths: [], errors: [] }),
 			// Mirrors userData/attachments/{sessionId}/{filename} on the host.
 			save: vi.fn((sessionId: string, _base64: string, filename: string) =>
 				Promise.resolve({ success: true, path: `/userData/attachments/${sessionId}/${filename}` })
@@ -520,6 +521,10 @@ export function createMockMaestro() {
 			relayReady: vi.fn().mockResolvedValue(undefined),
 			relayRespond: vi.fn(),
 			pageClose: vi.fn().mockResolvedValue(undefined),
+			tunnelPrepare: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelRetry: vi.fn().mockResolvedValue({ route: 'local' }),
+			tunnelIcon: vi.fn().mockResolvedValue(null),
+			onTunnelStatus: vi.fn(() => () => {}),
 		},
 		web: {
 			onLiteReady: vi.fn(() => () => {}),
@@ -772,6 +777,9 @@ export function createMockMaestro() {
 			onQuitConfirmationRequest: vi.fn().mockReturnValue(() => {}),
 			confirmQuit: vi.fn(),
 			cancelQuit: vi.fn(),
+			setQuitQueueHold: vi.fn(),
+			getQuitQueueHold: vi.fn().mockResolvedValue(false),
+			onQuitQueueHold: vi.fn().mockReturnValue(() => {}),
 			getStartedAt: vi.fn().mockResolvedValue(Date.now() - 90 * 60 * 1000),
 			// Blank: no message is stamped with a sender unless a test names this computer.
 			getHostName: vi.fn().mockResolvedValue(''),

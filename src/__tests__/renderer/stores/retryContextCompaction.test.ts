@@ -30,6 +30,7 @@ import {
 	type HiddenTurnSpawner,
 } from '../../../renderer/services/contextCompaction';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -113,6 +114,7 @@ beforeEach(() => {
 afterEach(() => {
 	registerContextCompactionSpawner(null);
 	registerAgentErrorSurfacer(null);
+	useQuitWhenIdleStore.setState({ queueHeld: false });
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
@@ -261,6 +263,28 @@ describe('automatic context compaction', () => {
 		expect(hasPendingRetry(SESSION, TAB)).toBe(false);
 		expect(pill()).toEqual({ status: 'canceled' });
 		expect(session().executionQueue).toEqual([]);
+	});
+
+	it('keeps the prompt queued when a deferred quit is armed mid-compaction', async () => {
+		const { spawner, finish } = deferredCompaction();
+		failOnContextLimit();
+		noteFailedTurnExited(SESSION, TAB);
+
+		useQuitWhenIdleStore.setState({ queueHeld: true });
+		finish({ success: true });
+		await vi.advanceTimersByTimeAsync(5_000);
+
+		// Idle, so the quit can go, with the prompt in the queue it saves.
+		expect(dispatched).toEqual([]);
+		expect(session().state).toBe('idle');
+		expect(tab().state).toBe('idle');
+		expect(session().executionQueue.map((i) => i.id)).toEqual(['turn-1']);
+
+		useQuitWhenIdleStore.setState({ queueHeld: false });
+		await vi.advanceTimersByTimeAsync(1_000);
+
+		expect(dispatched).toEqual(['how are we looking?']);
+		expect(spawner).toHaveBeenCalledTimes(1);
 	});
 
 	it('ends quietly when the user presses Stop mid-compaction', async () => {

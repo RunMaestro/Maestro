@@ -39,6 +39,7 @@ import { CONDUCTOR_BADGES, getBadgeForTime } from '../../constants/conductorBadg
 import { isQueuedItemTargetBusy, resolveQueuedItemTarget } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
 import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
 import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
@@ -590,7 +591,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const currentSessions = useSessionStore.getState().sessions;
 			const session = currentSessions.find((s) => s.id === sessionId);
 			const { item: nextItem, remaining: remainingQueue } = session
-				? takeNextRunnableQueueItem(session.executionQueue)
+				? takeNextRunnableQueueItem(session.executionQueue, isQueueHeldForQuit)
 				: { item: null, remaining: [] };
 			// The run's own `-batch-` process just exited, but the item's target tab
 			// can still be running a turn the user started in parallel. Dispatching

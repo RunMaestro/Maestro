@@ -12,6 +12,11 @@ import { ipcRenderer } from 'electron';
 /**
  * Response from attachment operations
  */
+import type {
+	StationAttachmentRequest,
+	StationAttachmentResult,
+} from '../../shared/stationChatAttachments';
+
 export interface AttachmentResponse {
 	success: boolean;
 	path?: string;
@@ -50,6 +55,8 @@ export interface AttachmentPathResponse {
  */
 export function createAttachmentsApi() {
 	return {
+		uploadToStation: (request: StationAttachmentRequest): Promise<StationAttachmentResult> =>
+			ipcRenderer.invoke('attachments:uploadToStation', request),
 		/**
 		 * Save an attachment for a session
 		 * @param sessionId - Session ID

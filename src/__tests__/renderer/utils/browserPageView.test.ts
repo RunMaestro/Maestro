@@ -177,6 +177,20 @@ describe('host browser page presentation', () => {
 		expect(view.querySelector('img')?.src).toBe(frame.dataUrl);
 	});
 
+	it('counts a double-click, which pointer events do not', async () => {
+		view.setPointerCapture = vi.fn();
+		view.setActive(true);
+		await vi.advanceTimersByTimeAsync(0);
+		for (let press = 0; press < 2; press++) {
+			view.dispatchEvent(new PointerEvent('pointerdown', { button: 0, buttons: 1 }));
+			view.dispatchEvent(new PointerEvent('pointerup', { button: 0, buttons: 0 }));
+		}
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			pageInput.mock.calls.map(([, input]) => 'clickCount' in input && input.clickCount)
+		).toEqual([1, 1, 2, 2]);
+	});
+
 	it('keeps a long paste intact and ahead of subsequent typing while awaiting each chunk', async () => {
 		let finishFirst!: () => void;
 		pageInput.mockReturnValueOnce(

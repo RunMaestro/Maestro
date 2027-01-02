@@ -692,6 +692,9 @@ export async function readHistoricalWindow(
 		filePath: source.filePath,
 		accountDir: source.root,
 		content,
+		// The window is already bounded by bytes. Without a limit, readers return one display page:
+		// its newest 20 messages, and the cursor moves past the rest.
+		limit: Number.MAX_SAFE_INTEGER,
 	});
 	return {
 		messages: result.messages,

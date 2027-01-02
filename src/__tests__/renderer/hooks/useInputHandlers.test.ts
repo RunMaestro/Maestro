@@ -1239,6 +1239,79 @@ describe('useInputHandlers', () => {
 			expect(inputVal()).toBe('@/tmp/doc.pdf @/tmp/readme.txt ');
 		});
 
+		describe('SSH Linked Station file drops', () => {
+			const dropPdf = () =>
+				createMockDropEvent({
+					files: [new File(['pdf'], 'report.pdf', { type: 'application/pdf' })],
+				});
+
+			beforeEach(() => {
+				setSingleSession({
+					id: 'session-1',
+					inputMode: 'ai',
+					aiTabs: [makeAiTab('tab-1'), makeAiTab('tab-2')],
+					activeTabId: 'tab-1',
+					liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
+				});
+				vi.mocked(window.maestro.fs.getPathForFile).mockReturnValueOnce('/local/report.pdf');
+			});
+
+			it('mentions only the uploaded path in the original tab after switching', async () => {
+				let resolveUpload!: (result: { paths: string[]; errors: string[] }) => void;
+				vi.mocked(window.maestro.attachments.uploadToStation).mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							resolveUpload = resolve;
+						})
+				);
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+				act(() => result.current.handleDrop(dropPdf()));
+				expect(window.maestro.attachments.uploadToStation).toHaveBeenCalledWith({
+					sessionId: 'session-1',
+					tabId: 'tab-1',
+					files: ['/local/report.pdf'],
+				});
+				expect(inputVal()).toBe('');
+
+				act(() => {
+					useSessionStore
+						.getState()
+						.setSessions((sessions) => sessions.map((s) => ({ ...s, activeTabId: 'tab-2' })));
+				});
+				await act(async () => resolveUpload({ paths: ['/host/report.pdf'], errors: [] }));
+				expect(inputVal()).toBe('');
+				expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toBe(
+					'@/host/report.pdf '
+				);
+			});
+
+			it('uses the upload path for a reused hosted row and keeps successful refs on partial failure', async () => {
+				useSessionStore.getState().setSessions((sessions) =>
+					sessions.map((s) => ({
+						...s,
+						liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, hostRemoteId: 'ssh-1' },
+					}))
+				);
+				vi.mocked(window.maestro.attachments.uploadToStation).mockResolvedValueOnce({
+					paths: ['/host/report.pdf'],
+					errors: ['other.pdf: upload failed'],
+				});
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+				await act(async () => result.current.handleDrop(dropPdf()));
+				expect(inputVal()).toBe('@/host/report.pdf ');
+				expect(useNotificationStore.getState().toasts).toEqual(
+					expect.arrayContaining([expect.objectContaining({ message: 'other.pdf: upload failed' })])
+				);
+			});
+
+			it('leaves the draft unchanged after cancellation', async () => {
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+				await act(async () => result.current.handleDrop(dropPdf()));
+				expect(window.maestro.attachments.uploadToStation).toHaveBeenCalledOnce();
+				expect(inputVal()).toBe('');
+			});
+		});
+
 		// Regression: in the web-desktop (browser) build a dropped `File` has no
 		// filesystem path, so these used to be skipped with no chip, no mention,
 		// and no error - a completely silent failure. See issue #1411.

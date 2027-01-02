@@ -18,9 +18,11 @@
 import {
 	FEDERATION_COMMAND,
 	FEDERATION_COMMAND_RESULT,
+	FEDERATION_DEVICE_CONSENT_TIMEOUT_MS,
 	type FederationCommandAction,
 	type FederationCommandRequest,
 	type FederationCommandResult,
+	type FederationDeviceSummary,
 	type FederationStationRequest,
 	type HostedAgentListing,
 	type HostedSettingsConflictSummary,
@@ -82,6 +84,8 @@ type FederationCommandExtra = Partial<
 		| 'pin'
 		| 'provider'
 		| 'refresh'
+		| 'deviceId'
+		| 'allowed'
 	>
 >;
 
@@ -535,6 +539,63 @@ export async function federationUnpair(
 	} else {
 		console.log(`Paired station not found: ${stationId}`);
 	}
+}
+
+/** Format the computers paired with this one for human-readable output. */
+export function formatFederationDevices(devices: readonly FederationDeviceSummary[]): string {
+	if (devices.length === 0) return 'No computer is paired with this one for Federation.';
+	return devices
+		.map((device) => {
+			const access = device.networkAccess ? colorize('green', 'on') : colorize('yellow', 'off');
+			return `${colorize('cyan', device.name)} (${device.id})  paired ${formatRelativeTime(device.createdAt)}  network access ${access}`;
+		})
+		.join('\n');
+}
+
+/** `maestro-cli federation devices` */
+export async function federationDevices(options: FederationOptions): Promise<void> {
+	const reply = await request('device-list', options);
+	if (!reply.success) {
+		failCommand(reply.error || 'Could not list paired devices', options.json);
+	}
+	const devices = reply.devices ?? [];
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, devices }, null, 2));
+		return;
+	}
+	console.log(formatFederationDevices(devices));
+}
+
+/** `maestro-cli federation network-access <device-id> <on|off>` */
+export async function federationNetworkAccess(
+	deviceId: string,
+	value: string,
+	options: FederationOptions
+): Promise<void> {
+	if (value !== 'on' && value !== 'off') {
+		failCommand('Say on or off', options.json);
+	}
+	const allowed = value === 'on';
+	if (allowed && !options.json) {
+		console.log('Waiting for an answer in the Maestro window on this computer...');
+	}
+	const reply = await request(
+		'device-network-access',
+		options,
+		{ deviceId, allowed },
+		FEDERATION_DEVICE_CONSENT_TIMEOUT_MS
+	);
+	const device = reply.devices?.[0];
+	if (!reply.success || !device) {
+		failCommand(reply.error || `Could not change network access of ${deviceId}`, options.json);
+	}
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, device }, null, 2));
+		return;
+	}
+	console.log(
+		formatSuccess(`Network access for ${device.name} is ${device.networkAccess ? 'on' : 'off'}`)
+	);
 }
 
 /** Format a discovery + pairing state snapshot for human-readable output. */

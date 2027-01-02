@@ -35,7 +35,9 @@ export type QueueHold =
 	/** Its last dispatch collided with a process that still owned the tab; backing off. */
 	| { kind: 'cooldown'; tabId: string }
 	/** Its target tab is mid-turn. */
-	| { kind: 'busy'; tabId: string };
+	| { kind: 'busy'; tabId: string }
+	/** Maestro quits once the running turns end: every queued item waits for the next launch. */
+	| { kind: 'quit'; tabId: string };
 
 export interface QueueHoldContext {
 	retryHolds: QueueRetryHolds;
@@ -43,6 +45,8 @@ export interface QueueHoldContext {
 	isCoolingDown?: (item: QueuedItem) => boolean;
 	/** Whether the item's resolved target tab is mid-turn. */
 	isTargetBusy?: (item: QueuedItem) => boolean;
+	/** "Quit after active agents finish" is armed (`isQueueHeldForQuit`). */
+	heldForQuit?: boolean;
 }
 
 /** The tab whose pending retry holds the whole agent, if any. */
@@ -53,6 +57,7 @@ export function agentRetryWallTabId(retryHolds: QueueRetryHolds): string | undef
 
 /** Why `item` waits, or null when nothing holds it. */
 export function queueItemHold(item: QueuedItem, ctx: QueueHoldContext): QueueHold | null {
+	if (ctx.heldForQuit) return { kind: 'quit', tabId: item.tabId };
 	const wallTabId = agentRetryWallTabId(ctx.retryHolds);
 	if (wallTabId && wallTabId !== item.tabId) return { kind: 'agent-retry', tabId: wallTabId };
 	if (ctx.retryHolds.has(item.tabId)) return { kind: 'retry', tabId: item.tabId };
