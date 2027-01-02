@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import {
 	isRunnableQueueItem,
 	nextRunnableQueueItem,
@@ -31,6 +31,7 @@ import {
 } from '../../../renderer/utils/executionQueue';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
 import { createMockSession, createModeSession } from '../../helpers/mockSession';
 import { joinMergedQueueImages } from '../../../shared/maestro-lib/turns/queue';
@@ -1207,6 +1208,49 @@ describe('getSteerEligibility', () => {
 		expect(getSteerEligibility(acpSession, item).blockedReason).toBe('not-claude');
 	});
 
+	describe('Antigravity', () => {
+		const initial = useSettingsStore.getState();
+		const workbench = (on: boolean) =>
+			useSettingsStore.setState({
+				encoreFeatures: { ...initial.encoreFeatures, ompWorkbench: on },
+				ompWorkbenchSettings: { ...initial.ompWorkbenchSettings, autoNativeOmp: true },
+			});
+		const agent = (overrides: Partial<Session> = {}) =>
+			steerableSession({ toolType: 'antigravity', claudeInteractive: undefined, ...overrides });
+		afterEach(() => useSettingsStore.setState(initial, true));
+
+		it('steers only where its turns run on ACP', () => {
+			workbench(true);
+			expect(getSteerEligibility(agent(), item).canSteer).toBe(true);
+
+			// Native control without Workbench runs the SDK sidecar, which takes no steer.
+			workbench(false);
+			expect(getSteerEligibility(agent({ harnessControlMode: 'native' }), item).blockedReason).toBe(
+				'antigravity-transport'
+			);
+		});
+
+		it('blocks a read-only turn, which runs in print mode', () => {
+			workbench(true);
+			const session = agent();
+			const readOnlyTurn = {
+				...session,
+				aiTabs: session.aiTabs.map((tab) => ({
+					...tab,
+					logs: [{ id: 'u1', timestamp: 1, source: 'user' as const, text: 'look', readOnly: true }],
+				})),
+			};
+			expect(getSteerEligibility(readOnlyTurn, item).blockedReason).toBe('antigravity-transport');
+		});
+
+		it('does not offer a local settings fix to a remote agent', () => {
+			workbench(true);
+			expect(getSteerEligibility(agent({ sshRemoteId: 'remote-1' }), item).blockedReason).toBe(
+				'not-claude'
+			);
+		});
+	});
+
 	it('allows native steering after Claude publishes API transport mode', () => {
 		const session = steerableSession({
 			harnessControlMode: 'native',
@@ -1540,6 +1584,7 @@ describe('shouldOfferSteer', () => {
 			'tab-not-working',
 			'not-claude',
 			'codex-exec',
+			'antigravity-transport',
 			'api-token-source',
 			'nothing-to-type',
 			'awaiting-consult',
@@ -1591,6 +1636,7 @@ describe('describeSteerBlocked', () => {
 			'tab-not-working',
 			'not-claude',
 			'codex-exec',
+			'antigravity-transport',
 			'api-token-source',
 			'nothing-to-type',
 			'has-images',

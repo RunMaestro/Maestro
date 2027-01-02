@@ -124,6 +124,7 @@ import {
 } from '../../../../shared/maestro-lib/translation/knowledge-binding';
 import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
+	antigravityRunsOnAcp,
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
 	nativeRpcProtocol,
@@ -720,11 +721,13 @@ async function handleProcessSpawnImpl(
 	);
 	let finalArgs = configResolution.args;
 	const useAntigravityAcp =
-		ompWorkbenchEnabled &&
-		harnessControlMode === 'native' &&
 		agent?.id === 'antigravity' &&
-		!isReadOnly &&
-		!isSshEnabled;
+		antigravityRunsOnAcp({
+			workbench: ompWorkbenchEnabled,
+			native: harnessControlMode === 'native',
+			readOnly: isReadOnly,
+			remote: isSshEnabled,
+		});
 	const nativeAcpBaseArgs = useAntigravityAcp
 		? buildAntigravityAcpArgs(
 				drivenEffectivePermissionMode,
