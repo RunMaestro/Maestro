@@ -48,7 +48,6 @@ vi.mock('../../../renderer/services/quickChatRouter', () => ({
 	routeQuickChatMessage: vi.fn(),
 	reopenClosedConversation: vi.fn(),
 	askRoutingModel: vi.fn(),
-	FOLLOW_UP_MODEL_TIMEOUT_MS: 8_000,
 }));
 import {
 	askRoutingModel,

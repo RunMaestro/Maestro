@@ -18,12 +18,17 @@ import {
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
-	ROUTE_MODEL_TIMEOUT_MS,
+	askRoutingModel,
 	reopenClosedConversation,
 	resetQuickChatRouterForTests,
 	routeQuickChatMessage,
-	type RouteContext,
 } from '../../../renderer/services/quickChatRouter';
+import { QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS } from '../../../shared/maestro-lib/quick-chat/follow-up';
+import {
+	QUICK_CHAT_MODEL_TIMEOUT_MS,
+	type QuickChatRouteContext,
+	type RouteCandidate,
+} from '../../../shared/maestro-lib/quick-chat/route';
 import type { AITab, LogEntry, Session } from '../../../renderer/types';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { SessionResumeRefusedError } from '../../../renderer/services/resumableSession';
@@ -66,7 +71,7 @@ const nativeBinding = {
 	cwd: '/test/project',
 } as const satisfies NativeSessionBinding;
 
-const noChat: RouteContext = { currentTabId: null, ownedTabIds: new Set() };
+const noChat: QuickChatRouteContext = { currentTabId: null, ownedTabIds: new Set() };
 
 /** One USER history entry of a past conversation. */
 function entry(agentSessionId: string | undefined, summary: string, patch = {}) {
@@ -506,7 +511,7 @@ describe('routeQuickChatMessage', () => {
 	});
 
 	describe('a close call', () => {
-		const inAmazonChat: RouteContext = { currentTabId: 'amazon', ownedTabIds: new Set() };
+		const inAmazonChat: QuickChatRouteContext = { currentTabId: 'amazon', ownedTabIds: new Set() };
 
 		it('asks a cheap, tool-less model with a deadline', async () => {
 			groomContext.mockResolvedValue('1');
@@ -523,10 +528,32 @@ describe('routeQuickChatMessage', () => {
 				cheapTurn: true,
 				readOnly: true,
 				disableTools: true,
-				timeoutMs: ROUTE_MODEL_TIMEOUT_MS,
+				timeoutMs: QUICK_CHAT_MODEL_TIMEOUT_MS,
 				ownerAgentId: session.id,
 				quickChatRoute: true,
 			});
+		});
+
+		it('gives a follow-up check its own, shorter deadline', async () => {
+			groomContext.mockResolvedValue('1');
+			const session = agentWith([amazonTab()]);
+			const question: RouteCandidate = {
+				key: 'q1',
+				kind: 'open',
+				title: '',
+				text: 'where is my package',
+				lastActiveAt: 1,
+				current: true,
+			};
+			expect(
+				await askRoutingModel(session, 'why?', [question], QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS)
+			).toBe(0);
+			expect(groomContext.mock.calls[0][3]).toMatchObject({
+				cheapTurn: true,
+				disableTools: true,
+				timeoutMs: QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS,
+			});
+			expect(QUICK_CHAT_FOLLOW_UP_TIMEOUT_MS).toBeLessThan(QUICK_CHAT_MODEL_TIMEOUT_MS);
 		});
 
 		it('follows the model to the conversation it names', async () => {
