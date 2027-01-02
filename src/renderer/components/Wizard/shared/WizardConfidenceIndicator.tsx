@@ -22,11 +22,11 @@ export function WizardConfidenceIndicator({
 	if (variant === 'compact') {
 		return (
 			<div
-				className="flex items-center gap-2"
+				className="flex min-w-0 items-center gap-2"
 				title={`Project Understanding Confidence: ${clampedConfidence}%${isReady ? ' - Ready to proceed' : ''}`}
 			>
 				<span
-					className="text-2xs uppercase tracking-wide phone:sr-only"
+					className="min-w-0 break-words text-2xs uppercase tracking-wide phone:sr-only"
 					style={{ color: theme.colors.textDim }}
 				>
 					Project Understanding Confidence
