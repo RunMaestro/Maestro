@@ -47,7 +47,7 @@ function show(agent: Partial<Session>) {
 	useSessionStore.setState({
 		sessions: [createMockSession({ id: 'agent-1', browserTabs: [tab], ...agent })],
 	});
-	render(<BrowserTabView tab={tab} theme={mockTheme} onUpdateTab={onUpdateTab} />);
+	return render(<BrowserTabView tab={tab} theme={mockTheme} onUpdateTab={onUpdateTab} />);
 }
 const ssh: Partial<Session> = { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } };
 const page = () => document.querySelector('webview');
@@ -99,6 +99,56 @@ describe('BrowserTabView through a tunnel', () => {
 		expect(screen.getByTestId('browser-tab-machine')).toHaveTextContent('Build box');
 		expect(screen.queryByTestId('browser-tunnel-notice')).toBeNull();
 	});
+
+	it.each(['dom-ready', 'did-stop-loading'])(
+		'keeps Reload inert when the tunnel drops before %s, then allows guest commands',
+		async (readyEvent) => {
+			prepare.mockResolvedValue(remote('up'));
+			const { rerender } = show(ssh);
+			await settle();
+			const reload = vi.fn();
+			const stop = vi.fn();
+			const webview = Object.assign(page()!, {
+				reload,
+				stop,
+				canGoBack: () => false,
+				canGoForward: () => false,
+				getURL: () => tab.url,
+				isLoading: () => false,
+				executeJavaScript: vi.fn().mockResolvedValue(undefined),
+			});
+			push(remote('down', 'ssh exited'));
+			const reloadButton = screen.getByRole('button', { name: 'Reload' });
+			expect(reloadButton).toBeDisabled();
+			fireEvent.click(reloadButton);
+			fireEvent.click(reloadButton);
+			expect(reload).not.toHaveBeenCalled();
+
+			const loadingView = (
+				<BrowserTabView
+					tab={{ ...tab, isLoading: true }}
+					theme={mockTheme}
+					onUpdateTab={onUpdateTab}
+				/>
+			);
+			rerender(loadingView);
+			const stopButton = screen.getByTitle('Stop');
+			expect(stopButton).toBeDisabled();
+			fireEvent.click(stopButton);
+			expect(stop).not.toHaveBeenCalled();
+
+			push(remote('up'));
+			act(() => void webview.dispatchEvent(new Event(readyEvent)));
+			rerender(<BrowserTabView tab={tab} theme={mockTheme} onUpdateTab={onUpdateTab} />);
+			fireEvent.click(reloadButton);
+			expect(reload).toHaveBeenCalledTimes(1);
+
+			act(() => void webview.dispatchEvent(new Event('did-start-navigation')));
+			rerender(loadingView);
+			fireEvent.click(stopButton);
+			expect(stop).toHaveBeenCalledTimes(1);
+		}
+	);
 
 	it('covers the page with the reason and Retry when the tunnel drops, and keeps it mounted', async () => {
 		prepare.mockResolvedValue(remote('up'));
