@@ -1529,6 +1529,301 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			engine.store.close();
 		}
 	});
+
+	it('filters MemoryStore.list in SQL by state/category, keeps pinned first past limit, and prunes stale OMP artifact failures', async () => {
+		const dir = makeTempDir();
+		const engine = new MemoryEngine(dir);
+		try {
+			await engine.request({ action: 'configure', config: { enabled: true } });
+
+			// Pin an older preference, then add newer project notes past a small limit.
+			const pinnedPref = (await engine.request({
+				action: 'remember',
+				text: 'Older pinned preference that must always surface first.',
+				kind: 'preference',
+			})) as { id: string };
+			await engine.request({ action: 'pin', id: pinnedPref.id, pinned: true });
+
+			for (let i = 0; i < 8; i++) {
+				await engine.request({
+					action: 'remember',
+					text: `Newer project note number ${i} about build layout.`,
+					kind: 'project',
+				});
+			}
+
+			// Add a proposed (agent-authored) memory.
+			const proposed = (await engine.request({
+				action: 'remember',
+				text: 'Unverified agent suggestion that should stay out of active view.',
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string };
+
+			const activeOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				limit: 3,
+			})) as Array<{ id: string; pinned: boolean }>;
+			expect(activeOnly).toHaveLength(3);
+			expect(activeOnly[0]?.id).toBe(pinnedPref.id);
+			expect(activeOnly.map((m) => m.id)).not.toContain(proposed.id);
+
+			const prefsOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				category: 'preference',
+				limit: 10,
+			})) as Array<{ id: string }>;
+			expect(prefsOnly.map((m) => m.id)).toEqual([pinnedPref.id]);
+
+			const pinnedOnly = (await engine.request({
+				action: 'list',
+				includeProposed: false,
+				category: 'pinned',
+				limit: 5,
+			})) as Array<{ id: string }>;
+			expect(pinnedOnly.map((m) => m.id)).toEqual([pinnedPref.id]);
+
+			const status = (await engine.request({ action: 'status' })) as {
+				progress: { activeMemories?: number; proposedMemories?: number };
+			};
+			expect(status.progress.activeMemories).toBe(9);
+			expect(status.progress.proposedMemories).toBe(1);
+
+			// Seed a stale failed OMP changes.jsonl source and verify reopening prunes it cleanly.
+			engine.store.upsertSource({
+				id: 'stale-omp-changes',
+				provider: 'omp',
+				root: dir,
+				host: 'local',
+				sessionId: 'changes.jsonl',
+				projectPath: '',
+				projectId: 'unattributed',
+				filePath: path.join(dir, 'agent', 'sessions', 'proj', 'sess-1', 'changes.jsonl'),
+				revision: '1:1',
+				size: 10,
+				modifiedAt: Date.now(),
+				userId: engine.store.config().userId,
+				authorship: 'unknown',
+				cursor: 0,
+				state: 'failed',
+				error: 'Historical project metadata is unavailable within the 1 MiB discovery prefix',
+			});
+			engine.store.set('memoryV2PruneOmpArtifactsVersion', 0);
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+
+		const reopened = new MemoryEngine(dir);
+		try {
+			expect(reopened.store.source('stale-omp-changes')).toBeNull();
+		} finally {
+			await reopened.drain();
+			reopened.store.close();
+		}
+	});
+
+	it('approves by server ID without clipping long text, resolves contested conflicts, and isolates list/recall toggles', async () => {
+		const dir = makeTempDir();
+		const engine = new MemoryEngine(dir);
+		try {
+			await engine.request({ action: 'configure', config: { enabled: true } });
+
+			// 1. Long (>2000 char) proposed memory: recall clips packet text, but approve promotes full stored text.
+			const longText = `Long unverified preference sentinelalpha ${'x'.repeat(2400)} END_MARKER`;
+			const longProposed = (await engine.request({
+				action: 'remember',
+				text: longText,
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string; text: string };
+			expect(longProposed.text).toHaveLength(longText.length);
+
+			const searchPacket = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'sentinelalpha',
+					allProjects: true,
+					intent: { mode: 'history' },
+					states: ['current', 'contested', 'proposed'],
+				},
+			})) as MemoryPacket;
+			expect(searchPacket.memories[0]?.text.length).toBeLessThanOrEqual(2000);
+
+			await expect(
+				engine.request({ action: 'approve', id: longProposed.id, actor: 'agent' })
+			).rejects.toThrow(/human confirmation/i);
+
+			const approvedLong = (await engine.request({
+				action: 'approve',
+				id: longProposed.id,
+			})) as { id: string; status: string; support: string; text: string };
+			expect(approvedLong.status).toBe('current');
+			expect(approvedLong.support).toBe('explicit');
+			expect(approvedLong.text).toBe(longText);
+			expect(approvedLong.text.endsWith('END_MARKER')).toBe(true);
+
+			// 2. Contested memory with surviving related/conflict links becomes current with links cleared on approve.
+			const userId = engine.store.config().userId;
+			const contestedId = 'contested-mem-1';
+			engine.store.storeMany([
+				{
+					id: contestedId,
+					userId,
+					projectId: null,
+					kind: 'decision',
+					text: 'Contested deployment rule for canarybeta.',
+					rationale: '',
+					alternatives: [],
+					support: 'observed',
+					status: 'contested',
+					validFrom: '2026-06-01T00:00:00Z',
+					validTo: null,
+					learnedAt: Date.now(),
+					pinned: false,
+					evidence: [
+						{
+							id: 'ev-contested-1',
+							sourceId: 'src-1',
+							messageId: 'm-1',
+							role: 'user',
+							text: 'Contested deployment rule for canarybeta.',
+							timestamp: '2026-06-01T00:00:00Z',
+							provenance: 'conversation',
+							authorship: 'human',
+							durability: 'durable',
+							attribution: 'human',
+						},
+					],
+					related: ['other-conflict-id'],
+					conflicts: ['other-conflict-id'],
+					supersedes: null,
+				},
+			]);
+			const approvedContested = (await engine.request({
+				action: 'approve',
+				id: contestedId,
+			})) as { status: string; related: string[]; conflicts?: string[] };
+			expect(approvedContested.status).toBe('current');
+			expect(approvedContested.related).toEqual([]);
+			expect(approvedContested.conflicts).toBeUndefined();
+
+			// 3. Independent toggles: Include outdated without Include suggestions excludes proposed rows;
+			// Include suggestions without Include outdated never lets superseded rows crowd out proposed matches.
+			const propOnly = (await engine.request({
+				action: 'remember',
+				text: 'Proposed togglecheckgamma rule.',
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string };
+			const supersededBatch = Array.from({ length: 90 }, (_, i) => ({
+				id: `sup-gamma-${i}`,
+				userId,
+				projectId: null,
+				kind: 'decision' as const,
+				text: `Superseded togglecheckgamma old rule ${i}.`,
+				rationale: '',
+				alternatives: [],
+				support: 'observed' as const,
+				status: 'superseded' as const,
+				validFrom: '2026-01-01T00:00:00Z',
+				validTo: '2026-02-01T00:00:00Z',
+				learnedAt: Date.now() - 50_000,
+				pinned: false,
+				evidence: [
+					{
+						id: `ev-sup-gamma-${i}`,
+						sourceId: 'src-old',
+						messageId: `mg-${i}`,
+						role: 'user' as const,
+						text: `Superseded togglecheckgamma old rule ${i}.`,
+						timestamp: '2026-01-01T00:00:00Z',
+						provenance: 'conversation' as const,
+						authorship: 'human' as const,
+						durability: 'durable' as const,
+						attribution: 'human' as const,
+					},
+				],
+				related: [],
+				supersedes: null,
+			}));
+			engine.store.storeMany(supersededBatch);
+
+			const historyWithoutProposed = (await engine.request({
+				action: 'list',
+				includeHistory: true,
+				includeProposed: false,
+				limit: 200,
+			})) as Array<{ id: string; status: string }>;
+			expect(historyWithoutProposed.some((m) => m.status === 'superseded')).toBe(true);
+			expect(historyWithoutProposed.some((m) => m.id === propOnly.id)).toBe(false);
+
+			const proposedRecall = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'togglecheckgamma',
+					allProjects: true,
+					limit: 10,
+					intent: { mode: 'history' },
+					states: ['current', 'contested', 'proposed'],
+				},
+			})) as MemoryPacket;
+			expect(proposedRecall.memories.map((m) => m.id)).toContain(propOnly.id);
+			expect(proposedRecall.memories.every((m) => m.status !== 'superseded')).toBe(true);
+
+			// 4. Approving a proposal whose canonical claim already exists as current merges instead of duplicating.
+			const existingCurrent = (await engine.request({
+				action: 'remember',
+				text: 'Duplicate merge sentineldelta rule.',
+				kind: 'preference',
+			})) as { id: string };
+			const dupProposal = (await engine.request({
+				action: 'remember',
+				text: 'Duplicate merge sentineldelta rule.',
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string };
+			expect(dupProposal.id).not.toBe(existingCurrent.id);
+			const mergedApproved = (await engine.request({
+				action: 'approve',
+				id: dupProposal.id,
+			})) as { id: string; status: string };
+			expect(mergedApproved.id).toBe(existingCurrent.id);
+			expect(mergedApproved.status).toBe('current');
+			expect(engine.store.find(dupProposal.id, userId)).toBeNull();
+
+			// 5. Category filtering in recall pushes into SQL before LIMIT so other categories cannot crowd out matches.
+			const catSearch = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'sentineldelta',
+					allProjects: true,
+					limit: 5,
+					intent: { mode: 'history' },
+					states: ['current', 'contested'],
+					category: 'decision',
+				},
+			})) as MemoryPacket;
+			expect(catSearch.memories).toHaveLength(0);
+			const catPrefSearch = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'sentineldelta',
+					allProjects: true,
+					limit: 5,
+					intent: { mode: 'history' },
+					states: ['current', 'contested'],
+					category: 'preference',
+				},
+			})) as MemoryPacket;
+			expect(catPrefSearch.memories.map((m) => m.id)).toContain(existingCurrent.id);
+		} finally {
+			await engine.drain();
+			engine.store.close();
+		}
+	});
 });
 
 describe('MemoryEngine pause and v1 config upgrade', () => {

@@ -291,10 +291,13 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		const mods = await loadPianolaModules();
 		return { ...(await read), canConfigure: isOwnerCaller(event, mods) };
 	};
-	ipcMain.handle('pianola:memory', async (_event, request: MemoryRequest) => {
+	ipcMain.handle('pianola:memory', async (event, request: MemoryRequest) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
-		const { memoryHost } = await loadPianolaModules();
-		return memoryHost.getPianolaMemory().request(request);
+		const mods = await loadPianolaModules();
+		if (request.action === 'approve' && !isOwnerCaller(event, mods)) {
+			throw new Error('Only the owner can approve memories');
+		}
+		return mods.memoryHost.getPianolaMemory().request(request);
 	});
 
 	/** A request that an agent or a script made through the authenticated command line. */

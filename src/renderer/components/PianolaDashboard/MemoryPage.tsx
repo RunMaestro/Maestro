@@ -26,10 +26,13 @@ const request = <T,>(payload: MemoryRequest): Promise<T> =>
 
 /** One line on where reading stands. */
 function progressLine(progress: MemoryProgress): string {
-	const read = `${progress.completed} of ${progress.sources - progress.excluded} chats read`;
-	const facts = `${progress.memories} ${progress.memories === 1 ? 'thing' : 'things'} remembered`;
-	if (progress.sources === 0) return `No chats found yet, ${facts}.`;
-	return `${read}, ${facts}.`;
+	const readable = Math.max(0, progress.sources - progress.excluded);
+	const active = progress.activeMemories ?? progress.memories;
+	const proposed = progress.proposedMemories ?? 0;
+	const activeText = `${active.toLocaleString()} ${active === 1 ? 'saved memory' : 'saved memories'}`;
+	const proposedText = proposed > 0 ? ` · ${proposed.toLocaleString()} unverified suggestions` : '';
+	if (readable === 0) return `${activeText}${proposedText}`;
+	return `${progress.completed.toLocaleString()} of ${readable.toLocaleString()} chats read · ${activeText}${proposedText}`;
 }
 
 function Reading({
@@ -45,7 +48,7 @@ function Reading({
 	const spent = progress.dollars > 0 ? `, $${progress.dollars.toFixed(2)} spent` : '';
 	return (
 		<details className="pnl-more mt-6">
-			<summary>What has been read</summary>
+			<summary>Chat sources ({sources.length.toLocaleString()})</summary>
 			<div className="flex flex-wrap items-center justify-between gap-2 py-1">
 				<span className="pnl-meta">
 					{progress.pending} waiting, {progress.failed} failed, {progress.excluded} left out
@@ -255,7 +258,10 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				key={JSON.stringify([state.config.roots, state.config.exclusions])}
 				theme={theme}
 				sources={sources}
+				activeCount={progress.activeMemories ?? progress.memories}
+				proposedCount={progress.proposedMemories ?? 0}
 				bankRevision={`${progress.memories}:${progress.completed}`}
+				onMutated={() => void refresh().catch((cause) => setError(ipcErrorMessage(cause)))}
 				request={request}
 			/>
 			{sources.length > 0 && <Reading theme={theme} progress={progress} sources={sources} />}

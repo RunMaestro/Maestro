@@ -12,8 +12,44 @@ import { refreshPianolaFeed } from './usePianolaFeed';
 
 type Open = (agentId: string, tabId?: string) => void;
 
-/** Past this a result is folded. */
-const LONG_RESULT = 420;
+/** Past this a result or detail is folded behind a disclosure. */
+const LONG_RESULT = 260;
+
+const TECHNICAL_PATTERNS =
+	/(?:Validation command exited|ASSERTION\b|\bexit(?:ed)?\s+code\b|stack trace|traceback|```|\bCommit:\s*[0-9a-f]{6,}|(?:docs|output|src|dist)\/[^\s]+\.(?:json|ts|tsx|js|log))/i;
+
+/** Pull a short plain-English summary line when a card detail contains dense technical receipts. */
+function summarizeDetail(text: string): { summary: string; hasExtra: boolean } {
+	const cleaned = text.trim();
+	const paragraphs = cleaned
+		.split(/\n{2,}/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const first = paragraphs[0] ?? cleaned;
+	const isTechnical = TECHNICAL_PATTERNS.test(cleaned);
+	if (!isTechnical && cleaned.length <= LONG_RESULT) {
+		return { summary: cleaned, hasExtra: false };
+	}
+	if (TECHNICAL_PATTERNS.test(first)) {
+		const sentence = first
+			.replace(/Validation command exited \d+:\s*/i, '')
+			.split(/(?<=[.!?])\s+/)[0];
+		return {
+			summary:
+				sentence.length > 180
+					? `${sentence.slice(0, 177).trimEnd()}...`
+					: sentence || 'An automated check failed. Open details below to inspect the output.',
+			hasExtra: true,
+		};
+	}
+	if (first.length <= LONG_RESULT && paragraphs.length > 1) {
+		return { summary: first, hasExtra: true };
+	}
+	return {
+		summary: first.length > LONG_RESULT ? `${first.slice(0, LONG_RESULT - 3).trimEnd()}...` : first,
+		hasExtra: true,
+	};
+}
 
 /**
  * Run a `window.maestro.pianola` mutation, then re-read the feed. A failure
@@ -96,6 +132,7 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 				window.maestro.pianola.resolveAsk(ask.id, chosen, note?.trim() || undefined, ask.updatedAt)
 			);
 	};
+	const detailPreview = ask.detail ? summarizeDetail(ask.detail) : null;
 	return (
 		<article
 			className="pnl-card"
@@ -107,17 +144,22 @@ export function AskCard({ ask, theme, onOpen }: { ask: AskRow; theme: Theme; onO
 					{urgent ? 'Urgent decision' : 'Decision'}
 				</Kind>
 				<strong>{ask.programTitle ?? 'Pianola'}</strong>
-				{ask.programTitle && <span className="pnl-meta">Program</span>}
 				<span className="pnl-meta">{formatRelativeTime(ask.since)}</span>
 			</div>
 			<div id={detailId}>
 				<div className="pnl-ask">{ask.title}</div>
-				{(ask.detail || ask.requestedAction) && (
+				{(detailPreview || ask.requestedAction) && (
 					<div className="pnl-well">
-						{ask.detail && <AskText text={ask.detail} theme={theme} />}
+						{detailPreview && <AskText text={detailPreview.summary} theme={theme} />}
+						{detailPreview?.hasExtra && ask.detail && (
+							<details className="pnl-more mt-2">
+								<summary>Show full details</summary>
+								<AskText text={ask.detail} theme={theme} />
+							</details>
+						)}
 						{ask.requestedAction && (
 							<div className="mt-2 pt-2 border-t border-[var(--pnl-line)]">
-								<span className="pnl-meta block">Suggested action</span>
+								<span className="pnl-meta block">Recommended next step</span>
 								<AskText text={ask.requestedAction} theme={theme} />
 							</div>
 						)}
@@ -239,6 +281,8 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 			{failed ? 'Open chat' : 'Open the work'}
 		</PnlButton>
 	);
+	const detailSummary = task.detail ? summarizeDetail(task.detail) : null;
+	const resultSummary = result ? summarizeDetail(result) : null;
 	return (
 		<article className="pnl-card" data-severity={failed ? 'bad' : 'warn'} aria-labelledby={titleId}>
 			<div className="pnl-card-head">
@@ -248,7 +292,7 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 					</Kind>
 				) : (
 					<Kind tone="warn" icon={ClipboardCheck}>
-						Review
+						Ready for review
 					</Kind>
 				)}
 				<strong id={titleId}>{task.title}</strong>
@@ -256,22 +300,36 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 			</div>
 			<div className="pnl-meta">
 				{[
-					task.agentName ? `${failed ? 'Tried' : 'Done'} by ${task.agentName}` : '',
-					task.programTitle ? `for the ${task.programTitle} program` : '',
+					task.agentName ? `${failed ? 'Run' : 'Finished'} by ${task.agentName}` : '',
+					task.programTitle ? `in ${task.programTitle}` : '',
 				]
 					.filter(Boolean)
 					.join(' ')}
 			</div>
-			{task.detail && <div className="pnl-quote mt-1">{task.detail}</div>}
-			{result ? (
+			{detailSummary && (
+				<div className="pnl-well mt-2">
+					<p className="m-0 text-sm">{detailSummary.summary}</p>
+					{detailSummary.hasExtra && task.detail && (
+						<details className="pnl-more mt-2">
+							<summary>Show full details</summary>
+							<div className="pnl-quote text-xs mt-1.5">{task.detail}</div>
+						</details>
+					)}
+				</div>
+			)}
+			{result && resultSummary ? (
 				<div className="pnl-result">
-					<div className="pnl-meta">{task.agentName ?? 'The agent'} said at the end</div>
+					<div className="pnl-meta mb-1">Latest update from {task.agentName ?? 'the agent'}</div>
 					<div className="pnl-quote" data-clamped={(long && !expanded) || undefined}>
-						{result}
+						{expanded || !resultSummary.hasExtra ? result : resultSummary.summary}
 					</div>
-					{long && (
-						<PnlButton kind="quiet" onClick={() => setExpanded((value) => !value)}>
-							{expanded ? 'Show less' : 'Show all of it'}
+					{(long || resultSummary.hasExtra) && (
+						<PnlButton
+							kind="quiet"
+							className="mt-1 -ml-2"
+							onClick={() => setExpanded((value) => !value)}
+						>
+							{expanded ? 'Show less' : 'Show full output'}
 						</PnlButton>
 					)}
 				</div>
@@ -279,8 +337,8 @@ export function StuckTaskCard({ task, onOpen }: { task: StuckTaskRow; onOpen: Op
 				!task.detail && (
 					<p className="pnl-soft mt-1">
 						{agentId
-							? 'Its chat holds no closing message. Open the work to see what was done.'
-							: 'The agent that did this is gone, so there is no result to show.'}
+							? 'No closing note was left. Open the chat to review what happened.'
+							: 'This agent is no longer available, so there is no closing output.'}
 					</p>
 				)
 			)}

@@ -160,6 +160,8 @@ export interface MemoryProgress {
 	excluded: number;
 	pending: number;
 	memories: number;
+	activeMemories?: number;
+	proposedMemories?: number;
 	inputTokens: number;
 	outputTokens: number;
 	reservedTokens: number;
@@ -182,6 +184,10 @@ export interface MemoryRecall {
 	rerank?: boolean;
 	/** Evidence defaults to current; opt-in review may infer intent when omitted. */
 	intent?: MemoryRecallIntent;
+	/** Optional explicit status subset applied in SQL before LIMIT (used with history intent). */
+	states?: MemoryStatus[];
+	/** Optional UI category filter pushed into SQL before LIMIT. */
+	category?: MemoryListCategory;
 	limit?: number;
 	/** Includes framing/overflow report; minimum 256 characters. */
 	maxCharacters?: number;
@@ -229,6 +235,7 @@ export interface MemoryTransportEligibility {
 	kind: 'never-submitted' | 'cached-complete';
 	evidence: MemoryTransportEvidence;
 }
+export type MemoryListCategory = 'all' | 'preference' | 'decision' | 'project' | 'pinned';
 export type MemoryRequest =
 	| { action: 'status' }
 	| { action: 'transport-status' | 'transport-fence' | 'transport-drain' }
@@ -239,10 +246,18 @@ export type MemoryRequest =
 	| { action: 'start' | 'pause' | 'resume' | 'retry' }
 	| { action: 'sources' }
 	| { action: 'recall'; query: MemoryRecall }
-	| { action: 'list'; projectPath?: string; includeHistory?: boolean }
+	| {
+			action: 'list';
+			projectPath?: string;
+			includeHistory?: boolean;
+			includeProposed?: boolean;
+			category?: MemoryListCategory;
+			limit?: number;
+	  }
 	| { action: 'evidence'; id: string }
 	| { action: 'remember'; text: string; projectPath?: string; kind?: MemoryKind; actor?: 'agent' }
 	| { action: 'correct'; id: string; text: string; projectPath?: string; actor?: 'agent' }
+	| { action: 'approve'; id: string; actor?: 'agent' }
 	| { action: 'pin'; id: string; pinned: boolean }
 	| { action: 'forget'; id: string }
 	| { action: 'export' };

@@ -672,7 +672,9 @@ export class MemoryEngine {
 			query.query,
 			intent,
 			limit,
-			Boolean(query.allProjects)
+			Boolean(query.allProjects),
+			query.states,
+			query.category
 		);
 		const memories = hits.map((h) => h.memory);
 		const packet = buildMemoryPacket(memories, MEMORY_ENGINE_SPACE, query.maxCharacters);
@@ -804,6 +806,16 @@ export class MemoryEngine {
 					req.id,
 					req.actor === 'agent'
 				);
+			case 'approve': {
+				if (req.actor === 'agent') {
+					throw new Error('Agents cannot approve memories without human confirmation');
+				}
+				const config = this.store.config();
+				await this.prepareVisibility(config);
+				if (!this.platformEnabled() || !config.enabled)
+					throw new Error('Pianola memory is disabled');
+				return this.store.approve(config.userId, req.id);
+			}
 			case 'pin': {
 				const config = this.store.config();
 				return this.store.pin(config.userId, req.id, req.pinned);
@@ -819,7 +831,12 @@ export class MemoryEngine {
 				const projectId = req.projectPath
 					? await historicalProjectIdentity(req.projectPath)
 					: undefined;
-				return this.store.list(config.userId, projectId, req.includeHistory ?? false);
+				return this.store.list(config.userId, projectId, {
+					includeHistory: req.includeHistory ?? false,
+					includeProposed: req.includeProposed ?? true,
+					category: req.category ?? 'all',
+					limit: req.limit ?? 300,
+				});
 			}
 			case 'recall':
 				return this.recall(req.query);
