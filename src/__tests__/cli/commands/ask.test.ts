@@ -233,7 +233,7 @@ describe('ask command', () => {
 		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
 		expect(output).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
 		expect(output.error).toContain('"laptop" is not an agent on this host');
-		expectOnlyLinksRead(sendCommand);
+		expect(sendCommand).not.toHaveBeenCalled();
 	});
 
 	it("asks an agent on a peer the host has from a hosted agent's turn, in the chain it spent from", async () => {
@@ -511,7 +511,7 @@ describe('ask command', () => {
 	it("asks an agent on a linked computer from a hosted agent's turn, through the desktop here", async () => {
 		process.env[HOSTED_TURN_ENV_VAR] = '1';
 		vi.mocked(resolveAgentId).mockImplementation(() => {
-			throw new Error('Agent not found');
+			throw Object.assign(new Error('Agent not found'), { code: 'AGENT_NOT_FOUND' });
 		});
 		const sendCommand = vi.fn(async (message: Record<string, unknown>) =>
 			message.action === 'agent-links'

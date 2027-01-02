@@ -285,6 +285,20 @@ describe('linked agents in the prompt roster', () => {
 		expect(resolve(agent('far', 'Me'), [], ['far'])).toEqual([]);
 	});
 
+	it('lists an id that two computers share by computer, which is how it can be reached', () => {
+		const shared = ['Desk', 'Desk.local', '$(x)'].map((computer) => ({
+			...linked('far'),
+			computer,
+		}));
+		const roster = resolvePeerRosterForPrompt(
+			agent('me', 'Me'),
+			() => [],
+			() => [],
+			shared
+		);
+		expect(roster?.map((p) => p.sessionId).sort()).toEqual(['Desk.local:far', 'Desk:far', 'far']);
+	});
+
 	it('says where the agent runs, and how to delegate without a callback that cannot cross', () => {
 		const block = formatPeerAgentsForPrompt(resolve(agent('me', 'Me'), [], ['far'])!, {
 			agentId: 'me',

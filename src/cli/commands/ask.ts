@@ -35,7 +35,7 @@ import type { ConsultChain } from '../../shared/consultBudget';
 import { admitCliConsult } from '../services/consult-budget-guard';
 import { ExitCode, exitWith } from '../exit-codes';
 import { AGENT_LINK_ERROR_CODE, type LinkedRosterAgent } from '../../shared/agentLinks';
-import { callLinkedAgent, resolveLinkedAgent } from '../services/linked-agents';
+import { callLinkedAgent, isAgentNotFound, resolveLinkedAgent } from '../services/linked-agents';
 import { buildRemoteAskerKey, CROSS_AGENT_ASK_TAB_ID } from '../../shared/crossAgentTypes';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import {
@@ -269,7 +269,7 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	try {
 		targetSessionId = resolveAgentId(agentId);
 	} catch (error) {
-		if (await askOnLink()) return;
+		if (isAgentNotFound(error) && (await askOnLink())) return;
 		const offHost = hostedTurnTargetRefusal(agentId, process.env);
 		if (offHost) fail(offHost, { code: TARGET_OFF_HOST_CODE });
 		else fail(error instanceof Error ? error.message : String(error));

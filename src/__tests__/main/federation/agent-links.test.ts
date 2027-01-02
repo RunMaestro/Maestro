@@ -28,6 +28,7 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 		pairedAs: 'device',
 		allowed: false,
 	};
+	const disk = { allowed: false, failNext: false };
 	const consult = vi.fn(
 		async (params: ConsultAgentParams): Promise<ConsultAgentResult> => ({
 			success: true,
@@ -38,7 +39,15 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 	const service = new AgentLinkService({
 		agents: () => agents,
 		stored: async () => [{ ...link }],
-		setAllowed: async (_id, allowed) => void (link.allowed = allowed),
+		// Like the stores: off counts at once, and the write may still fail.
+		setAllowed: async (_id, allowed) => {
+			if (!allowed) link.allowed = false;
+			if (disk.failNext) {
+				disk.failNext = false;
+				throw new Error('disk full');
+			}
+			link.allowed = disk.allowed = allowed;
+		},
 		consult,
 		dispatch,
 	});
@@ -50,6 +59,8 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 		consult,
 		dispatch,
 		sent,
+		saved: () => disk.allowed,
+		failNextSave: () => void (disk.failNext = true),
 		set: (allowed: boolean) => service.setAllowed(link.id, allowed, true),
 		status: async () => (await service.list())[0].status,
 		reachable: () => service.roster().map((row) => row.id),
@@ -219,6 +230,56 @@ describe('linked agents', () => {
 			await settle();
 			expect(await asked).toMatchObject({ success: false });
 			expect(JSON.stringify(desk.sent)).not.toContain('secret plan');
+		});
+
+		it('calls the computer the caller chose when two links share one agent id', async () => {
+			const other = computer('other', 'Desk', [agent('lap-1', 'Writer')]);
+			other.link.allowed = true;
+			const port: AgentLinkPort = {
+				computer: 'Other',
+				allowed: () => true,
+				send: (frame) => {
+					const wire = JSON.parse(JSON.stringify(frame));
+					// Which link it came by is this computer's business.
+					expect(wire).not.toHaveProperty('linkId');
+					queueMicrotask(() => other.service.receive(other.link.id, back, wire));
+					return true;
+				},
+			};
+			const back: AgentLinkPort = {
+				computer: 'Desk',
+				allowed: () => true,
+				send: (frame) => {
+					const wire = JSON.parse(JSON.stringify(frame));
+					queueMicrotask(() => desk.service.receive('link-to-Other', port, wire));
+					return true;
+				},
+			};
+			desk.service.attach('link-to-Other', port);
+			other.service.attach(other.link.id, back);
+			await settle();
+			expect(await ask(desk, 'lap-1')).toMatchObject({ success: false });
+			const call = { op: 'ask' as const, agentId: 'lap-1', text: 'hi', consultChain: CHAIN };
+			expect(await desk.service.call({ ...call, linkId: 'link-to-Other' })).toMatchObject({
+				answer: 'other says: hi',
+			});
+			expect(await desk.service.call({ ...call, linkId: 'link-to-Laptop' })).toMatchObject({
+				answer: 'laptop says: hi',
+			});
+			// Its link is gone: the call fails, and does not move to the other computer.
+			expect(await desk.service.call({ ...call, linkId: 'gone' })).toMatchObject({
+				success: false,
+			});
+		});
+
+		it('tells the other side it is off when the switch did not save, and saves it on a second try', async () => {
+			desk.failNextSave();
+			await expect(desk.set(false)).rejects.toThrow('disk full');
+			await settle();
+			expect(await laptop.status()).toBe('waiting');
+			expect(desk.saved()).toBe(true);
+			await desk.set(false);
+			expect(desk.saved()).toBe(false);
 		});
 
 		it('fails a call whose connection closes, and forgets the other agents', async () => {

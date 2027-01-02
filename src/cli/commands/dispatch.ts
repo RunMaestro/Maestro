@@ -1,5 +1,5 @@
 import { AGENT_LINK_ERROR_CODE } from '../../shared/agentLinks';
-import { callLinkedAgent, resolveLinkedAgent } from '../services/linked-agents';
+import { callLinkedAgent, isAgentNotFound, resolveLinkedAgent } from '../services/linked-agents';
 import { generateUUID } from '../../shared/uuid';
 import * as os from 'os';
 import { isPianolaScopeId } from '../../shared/pianola/pianola-scope';
@@ -637,8 +637,10 @@ export async function runDispatch(
 	try {
 		agentId = await resolveDesktopAgentId(agentIdArg);
 	} catch (error) {
-		const linked = await runLinkedDispatch(agentIdArg, message, typedOptions);
-		if (linked) return linked;
+		if (isAgentNotFound(error)) {
+			const linked = await runLinkedDispatch(agentIdArg, message, typedOptions);
+			if (linked) return linked;
+		}
 		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
 		const msg = error instanceof Error ? error.message : 'Unknown error';

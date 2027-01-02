@@ -131,14 +131,7 @@ export class AgentLinkService {
 
 	/** Every agent the live links share with this computer. */
 	roster(): LinkedRosterAgent[] {
-		return linkedRoster(
-			[...this.links.values()].map((link) => ({
-				id: link.id,
-				computer: link.port.computer,
-				status: this.status(link, link.port.allowed()),
-				agents: this.agentsOf(link),
-			}))
-		);
+		return this.rosterOf(...this.links.values());
 	}
 
 	/** Every pairing of this computer, connected or not, with where its link stands. */
@@ -156,24 +149,33 @@ export class AgentLinkService {
 	async setAllowed(id: string, allowed: boolean, byPerson: boolean): Promise<AgentLinkSummary> {
 		const stored = (await this.deps.stored()).find((entry) => entry.id === id);
 		if (!stored) throw new Error('No such linked computer.');
-		if (stored.allowed !== allowed) {
-			await this.deps.setAllowed(id, allowed, byPerson);
-			logger.info(`Agent link turned ${allowed ? 'on' : 'off'}`, LOG_CONTEXT, {
-				computer: stored.computer,
-			});
+		try {
+			// Off is always written: one that counted here but did not reach the disk would be back on
+			// after a restart, and a second try must not pass for a saved one.
+			if (!allowed || !stored.allowed) await this.deps.setAllowed(id, allowed, byPerson);
+			if (stored.allowed !== allowed)
+				logger.info(`Agent link turned ${allowed ? 'on' : 'off'}`, LOG_CONTEXT, {
+					computer: stored.computer,
+				});
+		} finally {
+			// Off counts before the write, so the other side hears of it even when the write failed.
+			this.refresh();
 		}
-		this.refresh();
 		const after = (await this.list()).find((entry) => entry.id === id);
 		if (!after) throw new Error('That computer is no longer paired.');
 		return after;
 	}
 
 	/** Consult or dispatch to an agent on a linked computer. */
-	async call(call: AgentLinkCall): Promise<AgentLinkOutcome> {
-		const target = findLinkedAgent(this.roster(), call.agentId);
+	async call({ linkId, ...call }: AgentLinkCall): Promise<AgentLinkOutcome> {
+		const roster = linkId
+			? this.rosterOf(this.links.get(linkId)).filter((agent) => agent.id === call.agentId)
+			: this.roster();
+		const target = findLinkedAgent(roster, call.agentId);
 		if (typeof target === 'string') return refused(target);
 		const link = target && this.links.get(target.linkId);
 		if (!target || !link) return refused('No linked computer has that agent.');
+		const { computer } = link.port;
 		const linkRequestId = generateUUID();
 		const waitMs =
 			(call.op === 'ask' ? clampAsk(call.timeoutMs) : DISPATCH_REPLY_MS) + REPLY_GRACE_MS;
@@ -187,7 +189,7 @@ export class AgentLinkService {
 				() =>
 					settle({
 						success: false,
-						error: `${target.computer} did not answer in time.`,
+						error: `${computer} did not answer in time.`,
 						unknown: true,
 					}),
 				waitMs
@@ -199,7 +201,7 @@ export class AgentLinkService {
 				linkRequestId,
 				agentId: target.id,
 			});
-			if (!sent) settle(refused(`${target.computer} is not connected.`));
+			if (!sent) settle(refused(`${computer} is not connected.`));
 		});
 	}
 
@@ -268,6 +270,19 @@ export class AgentLinkService {
 			...(canceled ? { canceled: true } : {}),
 			...(targetTabId ? { tabId: targetTabId } : {}),
 		};
+	}
+
+	private rosterOf(...links: (LiveLink | undefined)[]): LinkedRosterAgent[] {
+		return linkedRoster(
+			links
+				.filter((link) => link !== undefined)
+				.map((link) => ({
+					id: link.id,
+					computer: link.port.computer,
+					status: this.status(link, link.port.allowed()),
+					agents: this.agentsOf(link),
+				}))
+		);
 	}
 
 	private isOn(link: LiveLink): boolean {

@@ -854,11 +854,18 @@ function resolveLinkedPeers(
 		const hosted = decided.has(agent.id) ? readLiftedTo(agent.liftedTo) : undefined;
 		if (hosted) settled.add(hosted.agentId);
 	}
+	// One id on two computers (paired both ways under two names, or a copied profile) is refused as
+	// ambiguous, so it is listed the way it can be reached. A computer name with more than plain
+	// characters is not put where an agent would paste it into a shell.
+	const idCount = new Map<string, number>();
+	for (const { id } of linked) idCount.set(id, (idCount.get(id) ?? 0) + 1);
+	const address = ({ id, computer }: LinkedRosterAgent) =>
+		idCount.get(id)! > 1 && /^[\w][\w .-]*$/.test(computer) ? `${computer}:${id}` : id;
 	return linked
 		.filter((agent) => !settled.has(agent.id))
 		.map(
 			(agent): LinkedPeer => ({
-				sessionId: agent.id,
+				sessionId: address(agent),
 				name: agent.name,
 				read: true,
 				write: true,

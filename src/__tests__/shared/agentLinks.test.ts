@@ -3,6 +3,7 @@ import {
 	findLinkedAgent,
 	linkedRoster,
 	parseAgentLinkCall,
+	parseAgentLinkOutcome,
 	parseAgentLinkState,
 	type LinkedRosterAgent,
 } from '../../shared/agentLinks';
@@ -53,6 +54,17 @@ describe('parseAgentLinkCall', () => {
 		]) {
 			expect(parseAgentLinkCall(broken)).toBeTypeOf('string');
 		}
+	});
+});
+
+describe('parseAgentLinkOutcome', () => {
+	it('keeps the lines of an answer and drops what a terminal would act on', () => {
+		const answer = 'one\n\ttwo \u001b]52;c;AAAA\u0007three\u009b2J';
+		expect(parseAgentLinkOutcome({ success: true, answer, error: '\u001b[31mno' })).toEqual({
+			success: true,
+			answer: 'one\n\ttwo ]52;c;AAAAthree2J',
+			error: '[31mno',
+		});
 	});
 });
 

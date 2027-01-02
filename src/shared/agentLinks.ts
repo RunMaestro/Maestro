@@ -104,6 +104,11 @@ export interface AgentLinkCall {
 	timeoutMs?: number;
 	/** `dispatch`: show the new tab in the target's tab strip. It never takes the focus. */
 	visible?: boolean;
+	/**
+	 * The link its caller resolved the agent on. Between the CLI and its own desktop only: one agent
+	 * id can be on two links, and the one the caller chose must not change on the way.
+	 */
+	linkId?: string;
 }
 
 /** How a call ended. The fields are those of a local consult or dispatch. */
@@ -175,6 +180,7 @@ export function parseAgentLinkCall(value: unknown): AgentLinkCall | string {
 	const consultChain = parseConsultChain(raw.consultChain);
 	if (!consultChain) return 'The call carries no consult budget.';
 	const fromAgentId = text(raw.fromAgentId, MAX_NAME);
+	const linkId = text(raw.linkId, MAX_NAME);
 	const fromAgentName = label(raw.fromAgentName, MAX_NAME);
 	return {
 		op,
@@ -185,6 +191,7 @@ export function parseAgentLinkCall(value: unknown): AgentLinkCall | string {
 		...(fromAgentName ? { fromAgentName } : {}),
 		...(typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
 		...(raw.visible === true ? { visible: true } : {}),
+		...(linkId ? { linkId } : {}),
 	};
 }
 
@@ -199,8 +206,11 @@ export function parseAgentLinkState(frame: Record<string, unknown>): {
 
 /** Read an outcome: only the known fields, each of its own type. */
 export function parseAgentLinkOutcome(frame: Record<string, unknown>): AgentLinkOutcome {
-	const str = (key: string) =>
-		typeof frame[key] === 'string' ? (frame[key] as string) : undefined;
+	// The CLI prints these as they are. Line breaks and tabs are text; an escape sequence is not.
+	const str = (key: string) => {
+		const value = frame[key];
+		return typeof value === 'string' ? value.replace(/[^\P{Cc}\n\t]/gu, '') : undefined;
+	};
 	const error = str('error');
 	const answer = str('answer');
 	const tabId = str('tabId');

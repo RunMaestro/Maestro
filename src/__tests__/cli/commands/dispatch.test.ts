@@ -140,7 +140,8 @@ describe('dispatch command', () => {
 		expect(local.error).toContain('"laptop" is not an agent on this host');
 		const peer = await runDispatch('laptop-box:agent-1', 'Hello', {});
 		expect(peer).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
-		expect(sent).toEqual([LINKS_READ, LINKS_READ]);
+		// Only the peer route looks: this miss has no not-found code, as an ambiguous one has none.
+		expect(sent).toEqual([LINKS_READ]);
 		expect(resolvePeerAgent).not.toHaveBeenCalled();
 		expect(admitCliConsult).not.toHaveBeenCalled();
 	});
@@ -229,7 +230,7 @@ describe('dispatch command', () => {
 		}
 		beforeEach(() => {
 			vi.mocked(resolveAgentId).mockImplementation(() => {
-				throw new Error('Agent not found');
+				throw Object.assign(new Error('Agent not found'), { code: 'AGENT_NOT_FOUND' });
 			});
 		});
 
@@ -251,6 +252,7 @@ describe('dispatch command', () => {
 						call: {
 							op: 'dispatch',
 							agentId: 'far-agent-1',
+							linkId: 'l1',
 							text: 'Hello',
 							consultChain: TARGET_CHAIN,
 							fromAgentId: 'me',
@@ -282,6 +284,15 @@ describe('dispatch command', () => {
 			expect(await runDispatch('far-agent-1', 'Hello', {})).toMatchObject({
 				code: CONSULT_BUDGET_EXHAUSTED_CODE,
 			});
+			expect(calls()).toEqual([]);
+		});
+
+		it('leaves a name that several local agents share to the caller', async () => {
+			const calls = desktop();
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw new Error("Ambiguous agent name 'far-agent-1'.");
+			});
+			expect(await runDispatch('far-agent-1', 'Hello', {})).toMatchObject({ success: false });
 			expect(calls()).toEqual([]);
 		});
 
@@ -1369,7 +1380,6 @@ describe('dispatch command', () => {
 			vi.mocked(resolveAgentId).mockImplementation(() => {
 				throw new Error('No agent matching "bogus"');
 			});
-			const sent = recordSent();
 
 			await dispatch('bogus', 'Hello', {});
 
@@ -1377,7 +1387,7 @@ describe('dispatch command', () => {
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('AGENT_NOT_FOUND');
 			expect(output.error).toBe('No agent matching "bogus"');
-			expect(sent).toEqual([LINKS_READ]);
+			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
 		// Addressed by its local id with no desktop running, a hosted agent's dispatch goes to its

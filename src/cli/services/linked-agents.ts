@@ -41,6 +41,11 @@ export async function readLinkedAgentsFromDesktop(): Promise<LinkedRosterAgent[]
 	}
 }
 
+/** Whether no agent here matched a target. One that matched several is the caller's to settle. */
+export function isAgentNotFound(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException | undefined)?.code === 'AGENT_NOT_FOUND';
+}
+
 /**
  * The linked agent a target names, asked only after no agent here matched it. Undefined: none. A
  * string: why it names more than one.
@@ -54,7 +59,7 @@ export async function resolveLinkedAgent(
 /** Run one consult or dispatch on a linked agent. The chain must already be admitted here. */
 export async function callLinkedAgent(
 	target: LinkedRosterAgent,
-	call: Omit<AgentLinkCall, 'agentId' | 'fromAgentId' | 'fromAgentName'>,
+	call: Omit<AgentLinkCall, 'agentId' | 'linkId' | 'fromAgentId' | 'fromAgentName'>,
 	fromAgentId = readCallerIdentity(process.env)?.agentId
 ): Promise<AgentLinkOutcome> {
 	const fromAgentName = fromAgentId ? getSessionById(fromAgentId)?.name : undefined;
@@ -66,6 +71,7 @@ export async function callLinkedAgent(
 				call: {
 					...call,
 					agentId: target.id,
+					linkId: target.linkId,
 					...(fromAgentId ? { fromAgentId } : {}),
 					...(fromAgentName ? { fromAgentName } : {}),
 				},
