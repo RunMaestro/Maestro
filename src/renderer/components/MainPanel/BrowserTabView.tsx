@@ -1403,7 +1403,7 @@ const NativeBrowserTabView = React.memo(
 					}}
 				>
 					<div
-						className="flex items-center gap-2 px-3 py-2 border-b"
+						className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 border-b"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
@@ -1438,13 +1438,14 @@ const NativeBrowserTabView = React.memo(
 						>
 							{tab.isLoading ? <Spinner size={16} /> : <RotateCw className="w-4 h-4" />}
 						</button>
-						<form className="flex-1 min-w-0" onSubmit={handleSubmit}>
+						{/* Give the address room before the viewport controls wrap to the next row. */}
+						<form className="flex-[1_1_12rem] min-w-0" onSubmit={handleSubmit}>
 							<label className="sr-only" htmlFor={`browser-tab-address-${tab.id}`}>
 								Browser URL
 							</label>
 							<div className="flex flex-col gap-1">
 								<div
-									className="flex items-center gap-2 rounded-md border px-3 py-1.5"
+									className="flex items-center gap-2 rounded-md border px-2 py-1.5"
 									style={{
 										backgroundColor: theme.colors.bgMain,
 										borderColor: theme.colors.border,
@@ -1461,7 +1462,7 @@ const NativeBrowserTabView = React.memo(
 										</VenetianMask>
 									) : null}
 									{tunnel && !/^file:/i.test(tab.url) ? (
-										<span className="flex min-w-0 overflow-hidden">
+										<span className="grid min-w-0 max-w-[65%] grid-cols-1">
 											<BrowserTunnelPill theme={theme} tunnel={tunnel} />
 										</span>
 									) : null}
@@ -1494,7 +1495,7 @@ const NativeBrowserTabView = React.memo(
 												webviewRef.current?.focus();
 											}
 										}}
-										className="w-full min-w-0 bg-transparent outline-none text-sm"
+										className="flex-1 min-w-0 bg-transparent outline-none text-sm"
 										style={{ color: theme.colors.textMain }}
 										placeholder="Enter a URL or search term"
 									/>
@@ -1506,67 +1507,73 @@ const NativeBrowserTabView = React.memo(
 								) : null}
 							</div>
 						</form>
-						{!tab.remotePage ? (
-							<BrowserViewportControl
-								theme={theme}
-								value={viewportPreset}
-								onChange={setViewportPreset}
-							/>
-						) : null}
-						{onDesignPick && !tab.remotePage ? (
-							<BrowserDesignModeToggle
-								theme={theme}
-								on={designMode.designMode}
-								available={designMode.available}
-								onToggle={designMode.toggle}
-							/>
-						) : null}
-						<button
-							type="button"
-							onClick={handleOpenExternal}
-							disabled={tab.url === DEFAULT_BROWSER_TAB_URL}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
-							style={{ color: theme.colors.textMain }}
-							title="Open in External Browser"
-						>
-							<ExternalLink className="w-4 h-4" />
-						</button>
-						{coworkingEnabled && (
+						<div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1">
+							{!tab.remotePage ? (
+								<BrowserViewportControl
+									theme={theme}
+									value={viewportPreset}
+									onChange={setViewportPreset}
+								/>
+							) : null}
+							{onDesignPick && !tab.remotePage ? (
+								<BrowserDesignModeToggle
+									theme={theme}
+									on={designMode.designMode}
+									available={designMode.available}
+									onToggle={designMode.toggle}
+								/>
+							) : null}
 							<button
 								type="button"
-								onClick={handleToggleHiddenFromAgent}
-								className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+								onClick={handleOpenExternal}
+								disabled={tab.url === DEFAULT_BROWSER_TAB_URL}
+								className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+								style={{ color: theme.colors.textMain }}
+								title="Open in External Browser"
+							>
+								<ExternalLink className="w-4 h-4" />
+							</button>
+							{coworkingEnabled && (
+								<button
+									type="button"
+									onClick={handleToggleHiddenFromAgent}
+									className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+									style={{
+										color: tab.hiddenFromAgent ? theme.colors.warning : theme.colors.textDim,
+									}}
+									title={
+										tab.hiddenFromAgent
+											? 'Hidden from agents - click to expose this tab to coworking agents'
+											: 'Visible to agents - click to hide this tab from coworking agents'
+									}
+									aria-pressed={tab.hiddenFromAgent === true}
+								>
+									{tab.hiddenFromAgent ? (
+										<EyeOff className="w-4 h-4" />
+									) : (
+										<Eye className="w-4 h-4" />
+									)}
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={handleClearSessionData}
+								disabled={!tab.partition}
+								className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 								style={{
-									color: tab.hiddenFromAgent ? theme.colors.warning : theme.colors.textDim,
+									color: clearArmed ? theme.colors.error : theme.colors.textDim,
 								}}
 								title={
-									tab.hiddenFromAgent
-										? 'Hidden from agents - click to expose this tab to coworking agents'
-										: 'Visible to agents - click to hide this tab from coworking agents'
+									clearArmed
+										? 'Click again to clear ALL browsing data (cookies, storage, logins) for this agent\u2019s browser session'
+										: 'Clear browsing data for this agent\u2019s browser session (cookies, storage, logins - shared by all its tabs)'
 								}
-								aria-pressed={tab.hiddenFromAgent === true}
+								aria-pressed={clearArmed}
+								data-testid="browser-tab-clear-session-data"
 							>
-								{tab.hiddenFromAgent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+								<Trash2 className="w-4 h-4" />
 							</button>
-						)}
-						<button
-							type="button"
-							onClick={handleClearSessionData}
-							disabled={!tab.partition}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
-							style={{
-								color: clearArmed ? theme.colors.error : theme.colors.textDim,
-							}}
-							title={
-								clearArmed
-									? 'Click again to clear ALL browsing data (cookies, storage, logins) for this agent\u2019s browser session'
-									: 'Clear browsing data for this agent\u2019s browser session (cookies, storage, logins - shared by all its tabs)'
-							}
-							aria-pressed={clearArmed}
-							data-testid="browser-tab-clear-session-data"
-						>
-							<Trash2 className="w-4 h-4" />
-						</button>
+						</div>
 					</div>
 				</div>
 
