@@ -110,7 +110,7 @@ After refactoring, identify now-unreachable code and list it in your summary. De
 Several agents share this machine, and each full test suite, `tsc` or ESLint run takes many cores for minutes.
 
 - **While working, run only the test files for what you changed:** `npx vitest run src/path/to/file.test.ts`. Format and lint the changed files with `npx prettier --check <files>` and `npx eslint <files>`.
-- **Do not run the full suite by hand just before a push.** The pre-push hook runs all of it (`validate:push`: Prettier, type checks, ESLint, tests). If it fails, fix the cause, re-run the failed files, and push again.
+- **Do not run the full suite by hand just before a push.** The pre-push hook runs full `validate:push` (Prettier, type checks, ESLint, tests) on protected branches (`main`, `rc`, `acappella`), tags, and when `MAESTRO_FULL_PREPUSH=1` or lint/typecheck policy changes; on feature branches it runs the delta gate (`scripts/validate-push-delta.mjs`: changed-file Prettier/ESLint, full incremental type checks, and Vitest `--changed`, falling back to full tests on deleted/renamed code files). If it fails, fix the cause, re-run the failed files, and push again.
 - **Do not start a second full suite, `tsc` or ESLint run while one is running.** `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock and queue; the waiting one prints who holds it. That wait is normal: do not kill the holder or go around the lock with a bare `npx vitest run` or `npx tsc`.
 - A tree that passed `validate:push` from a clean checkout is remembered, so pushing it again skips the run.
 

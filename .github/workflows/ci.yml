@@ -16,6 +16,13 @@ on:
   # GitHub's merge queue tests each PR combined with the latest base branch.
   merge_group:
 
+# Cancel superseded PR runs immediately on follow-up pushes; keep non-PR
+# (main/rc push and merge_group) concurrency groups unique per run so rapid
+# protected-branch pushes never cancel a pending run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
 # downloads and skip electron-rebuild so native modules stay built for Node 22.
 env:
@@ -25,6 +32,7 @@ env:
 jobs:
   lint-and-format:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -32,47 +40,66 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
-      - run: npx prettier --check .
-      # Use the npm script rather than a bare `eslint src/` so CI and a local
-      # `npm run lint:eslint` cannot drift apart. It chains the second,
-      # dash-rule-only pass over src/__tests__ and scripts.
-      - run: npm run lint:eslint
-      - run: npm run lint # TypeScript type checking
-      # Agent briefing docs (CLAUDE*.md, docs/agent-guides/) are the first thing
-      # every coding agent reads, and CLAUDE.md's list of canonical helpers is a
-      # table of import paths. A moved file silently turns those into
-      # instructions to import from nowhere, so the paths get checked here
-      # rather than in the pre-push hook, which is routinely --no-verify'd past.
-      - run: npm run lint:doc-refs
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/.cache
+          key: lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-${{ github.sha }}
+          restore-keys: |
+            lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-
+      - name: Run Prettier, ESLint, TypeScript, and doc-refs in parallel
+        run: |
+          npm run format:check:all &
+          p1=$!
+          npm run lint:eslint &
+          p2=$!
+          npm run lint &
+          p3=$!
+          npm run lint:doc-refs &
+          p4=$!
+          status=0
+          wait $p1 || status=1
+          wait $p2 || status=1
+          wait $p3 || status=1
+          wait $p4 || status=1
+          exit $status
 
   test:
     name: Test (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     strategy:
-      # Run the suite on both platforms; don't cancel one when the other fails.
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             shard: 1
-            shards: 2
+            shards: 3
           - os: ubuntu-latest
             shard: 2
-            shards: 2
+            shards: 3
+          - os: ubuntu-latest
+            shard: 3
+            shards: 3
           # Windows runners pay ~3x higher process/fs/jsdom overhead than Ubuntu,
-          # so 4 shards keep Windows wall-clock parity with Ubuntu and lint-and-format.
+          # so 6 shards keep Windows wall-clock fast and aligned with Ubuntu.
           - os: windows-latest
             shard: 1
-            shards: 4
+            shards: 6
           - os: windows-latest
             shard: 2
-            shards: 4
+            shards: 6
           - os: windows-latest
             shard: 3
-            shards: 4
+            shards: 6
           - os: windows-latest
             shard: 4
-            shards: 4
+            shards: 6
+          - os: windows-latest
+            shard: 5
+            shards: 6
+          - os: windows-latest
+            shard: 6
+            shards: 6
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -110,6 +137,8 @@ jobs:
       # --bail=0 reports every failure; the config stops at the first one.
       - run: npm run test:integration -- --bail=0 --maxWorkers=4
       - run: npm run test:integration:pianola
+        if: ${{ !cancelled() }}
+      - run: npm run test:integration:grok
         if: ${{ !cancelled() }}
 
   # The one check the merge queue requires, so renaming or resharding the jobs

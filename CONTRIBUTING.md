@@ -193,7 +193,7 @@ npx vitest run --project node-renderer        # Run a single Vitest project
 npm run test:coverage                         # Run with v8 coverage report
 ```
 
-While you work, run only the test files for what you changed. You do not need the full suite by hand before a push: the `pre-push` hook runs all of `validate:push`.
+While you work, run only the test files for what you changed. You do not need the full suite by hand before a push: on protected branches (`main`, `rc`, `acappella`), tags, or with `MAESTRO_FULL_PREPUSH=1`, the `pre-push` hook runs full `validate:push`; on feature branches it runs the delta gate (`scripts/validate-push-delta.mjs`: changed-file Prettier/ESLint, full incremental type checks, and Vitest `--changed`, falling back to full tests on deleted/renamed code files).
 
 `npm run test`, `npm run lint`, `npm run lint:eslint` and `npm run validate:push` share one machine-wide lock (`scripts/heavy-check.mjs`), so runs from several worktrees queue instead of overloading the machine. The waiting run prints who holds the lock. Naming a test file (`npm run test -- src/path/to/file.test.ts`) skips the lock, and CI does not use it. When `validate:push` passes on a clean checkout, the hook skips a later push of the same tree with the same lockfile, installed packages and Node version.
 

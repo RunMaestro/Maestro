@@ -9,10 +9,10 @@
 // wins, and the other fails with "compiled against a different Node.js version
 // using NODE_MODULE_VERSION X. This version of Node.js requires ... Y".
 //
-// The check is a real load, never the `.forge-meta` stamp: electron-rebuild
-// writes that stamp, and a later Node-target rebuild replaces the binary without
-// touching it, so a Node build can still claim the Electron ABI. When the module
-// already loads, the cost is one short child process and nothing is rebuilt.
+// Dual-ABI cache: once compiled for a given (target, platform, arch, ABI, pkg version),
+// the compiled addon is cached under `node_modules/.cache/native-abi/better-sqlite3/`
+// so switching between Electron and Node restores in milliseconds instead of running
+// a 30-60s native rebuild every time.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -34,12 +34,14 @@ if (!TARGETS.includes(target)) {
 	process.exit(2);
 }
 
+const moduleDir = path.join(rootDir, 'node_modules', MODULE);
 // A checkout without the module (a CLI-only install) has nothing to repair.
-if (!fs.existsSync(path.join(rootDir, 'node_modules', MODULE))) process.exit(0);
+if (!fs.existsSync(moduleDir)) process.exit(0);
 
 // better-sqlite3 loads its addon lazily, on the first Database, so the probe
 // must open one. `:memory:` touches no file.
 const PROBE = `require(${JSON.stringify(MODULE)})(':memory:').close()`;
+const liveBinaryPath = path.join(moduleDir, 'build', 'Release', 'better_sqlite3.node');
 
 function electronBinary() {
 	try {
@@ -47,6 +49,68 @@ function electronBinary() {
 		return require('electron');
 	} catch {
 		return null;
+	}
+}
+
+function moduleVersion() {
+	try {
+		const pkg = JSON.parse(fs.readFileSync(path.join(moduleDir, 'package.json'), 'utf8'));
+		return typeof pkg.version === 'string' ? pkg.version : 'unknown';
+	} catch {
+		return 'unknown';
+	}
+}
+
+function targetAbiVersion() {
+	if (target === 'node') return process.versions.modules || 'unknown';
+	const bin = electronBinary();
+	if (!bin) return null;
+	const res = spawnSync(bin, ['-e', 'process.stdout.write(process.versions.modules || "")'], {
+		cwd: rootDir,
+		env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+		encoding: 'utf8',
+	});
+	return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
+}
+
+function cachedBinaryPath(abi) {
+	if (!abi) return null;
+	const key = `${target}-${process.platform}-${process.arch}-abi-${abi}-v${moduleVersion()}`;
+	return path.join(
+		rootDir,
+		'node_modules',
+		'.cache',
+		'native-abi',
+		MODULE,
+		key,
+		'better_sqlite3.node'
+	);
+}
+
+function saveToCache(cacheFile) {
+	if (!cacheFile || !fs.existsSync(liveBinaryPath)) return;
+	const tmp = `${cacheFile}.${process.pid}.tmp`;
+	try {
+		fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+		fs.copyFileSync(liveBinaryPath, tmp);
+		fs.renameSync(tmp, cacheFile);
+	} catch {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			// Ignore cleanup errors.
+		}
+	}
+}
+
+function restoreFromCache(cacheFile) {
+	if (!cacheFile || !fs.existsSync(cacheFile)) return false;
+	try {
+		fs.mkdirSync(path.dirname(liveBinaryPath), { recursive: true });
+		fs.copyFileSync(cacheFile, liveBinaryPath);
+		return true;
+	} catch {
+		return false;
 	}
 }
 
@@ -85,8 +149,12 @@ function rebuild() {
 	return result.status === 0;
 }
 
+const abi = targetAbiVersion();
+const cacheFile = cachedBinaryPath(abi);
+
 const first = probe();
 if (first.ok) {
+	saveToCache(cacheFile);
 	console.log(`[native] ${MODULE} loads under ${target}`);
 	process.exit(0);
 }
@@ -94,6 +162,14 @@ if (first.ok) {
 if (target === 'electron' && !electronBinary()) {
 	console.log(`[native] skipping the ${MODULE} check: ${first.reason}`);
 	process.exit(0);
+}
+
+if (restoreFromCache(cacheFile)) {
+	const cachedProbe = probe();
+	if (cachedProbe.ok) {
+		console.log(`[native] restored cached ${MODULE} for ${target} (abi ${abi})`);
+		process.exit(0);
+	}
 }
 
 console.log(
@@ -116,4 +192,5 @@ if (!second.ok) {
 	);
 	process.exit(1);
 }
+saveToCache(cacheFile);
 console.log(`[native] ${MODULE} rebuilt for ${target} and loads`);

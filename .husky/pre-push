@@ -167,6 +167,7 @@ unset $(git rev-parse --local-env-vars)
 # validate there, and remove it on exit, pass or fail.
 validate_shas=""
 already_passed=0
+is_protected_push=0
 while read -r local_ref local_sha remote_ref remote_sha; do
 	[ -z "$local_ref$remote_ref" ] && continue
 	case "$local_sha" in "$z40" | "") continue ;; esac
@@ -175,6 +176,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		refs/tags/*)
 			# Same rule as the tag-only skip above: a tag on an already-pushed commit adds nothing new.
 			[ -n "$(git branch -r --contains "$commit" 2>/dev/null)" ] && continue
+			is_protected_push=1
+			;;
+		refs/heads/main | refs/heads/rc | refs/heads/acappella)
+			is_protected_push=1
 			;;
 	esac
 	case " $validate_shas " in *" $commit "*) continue ;; esac
@@ -205,8 +210,8 @@ validate_dir=""
 
 remove_validate_dir() {
 	[ -n "$validate_dir" ] || return 0
-	# Drop the node_modules link first so nothing below can reach the shared install.
-	rm -f "$validate_dir/node_modules"
+	# Drop the node_modules link/junction first so nothing below can reach the shared install.
+	node -e "const fs=require('fs'); try { fs.unlinkSync(process.argv[1]); } catch { try { fs.rmdirSync(process.argv[1]); } catch {} }" "$validate_dir/node_modules"
 	git -C "$repo_root" worktree remove --force "$validate_dir" >/dev/null 2>&1 || rm -rf "$validate_dir"
 	git -C "$repo_root" worktree prune >/dev/null 2>&1
 	validate_dir=""
@@ -214,16 +219,25 @@ remove_validate_dir() {
 trap 'remove_validate_dir; rm -f "$refs_file"' EXIT
 trap 'exit 130' INT TERM HUP
 
+run_validation_for_sha() {
+	target_sha="$1"
+	if [ "$is_protected_push" -eq 0 ] && [ "${MAESTRO_FULL_PREPUSH:-0}" != "1" ] && [ -f "scripts/validate-push-delta.mjs" ]; then
+		node scripts/validate-push-delta.mjs "$target_sha"
+	else
+		npm run validate:push
+	fi
+}
+
 # A pushed ref that does not resolve to a commit should never mean "nothing to
 # check": fall back to the working tree, as the hook always did.
 if [ -z "$validate_shas" ]; then
-	npm run validate:push || exit 1
+	run_validation_for_sha "HEAD" || exit 1
 fi
 
 for sha in $validate_shas; do
 	if [ -z "$tree_dirty" ] && [ "$sha" = "$head_sha" ]; then
 		echo "[pre-push] Validating $sha in place (working tree is clean and at HEAD)."
-		npm run validate:push || exit 1
+		run_validation_for_sha "$sha" || exit 1
 		continue
 	fi
 
@@ -234,7 +248,8 @@ for sha in $validate_shas; do
 		echo "[pre-push] Could not check out $sha into $validate_dir."
 		exit 1
 	fi
-	ln -s "$repo_root/node_modules" "$validate_dir/node_modules"
-	(cd "$validate_dir" && npm run validate:push) || exit 1
+	# Use a real NTFS junction on Windows so MSYS2 `ln -s` never deep-copies node_modules.
+	node -e "const fs=require('fs'); fs.symlinkSync(process.argv[1], process.argv[2], process.platform==='win32' ? 'junction' : 'dir')" "$repo_root/node_modules" "$validate_dir/node_modules"
+	(cd "$validate_dir" && run_validation_for_sha "$sha") || exit 1
 	remove_validate_dir
 done

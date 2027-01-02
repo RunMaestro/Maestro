@@ -4,7 +4,9 @@ import os from 'os';
 import path from 'path';
 import { rendererJsdomTs } from './vitest.node-renderer.mts';
 
-// Directories excluded from the default unit-test run (have their own configs).
+// Directories and heavy POSIX qualification suites excluded from the default unit-test
+// run (on Ubuntu they run in `test:integration:grok` inside the `integration` CI job;
+// on Windows they stay in unit shards so Windows-only cleanup assertions still run in CI).
 const sharedExclude = [
 	'node_modules',
 	'dist',
@@ -12,6 +14,12 @@ const sharedExclude = [
 	'src/__tests__/integration/**',
 	'src/__tests__/e2e/**',
 	'src/__tests__/performance/**',
+	...(process.platform === 'win32'
+		? []
+		: [
+				'src/__tests__/scripts/grok-qualification-harness.test.ts',
+				'src/__tests__/scripts/grok-qualification-spend.test.ts',
+			]),
 ];
 
 // Renderer/web .ts test globs. By default these run in the fast `node-renderer`
@@ -83,11 +91,11 @@ for (const name of MAESTRO_P_ENV_VARS) {
 }
 
 // On CI (4-vCPU runners) keep 4 workers; locally scale with available CPU cores
-// (capped at 6 on Windows and 8 on macOS/Linux so forked workers do not trigger
+// (capped at 10 on Windows and 12 on macOS/Linux so forked workers do not trigger
 // worker-start timeouts under antivirus scanning or saturate Vite's transform server).
 // Override via VITEST_MAX_WORKERS.
 const envWorkers = Number(process.env.VITEST_MAX_WORKERS);
-const localWorkerCap = process.platform === 'win32' ? 6 : 8;
+const localWorkerCap = process.platform === 'win32' ? 10 : 12;
 const maxWorkers =
 	Number.isFinite(envWorkers) && envWorkers > 0
 		? envWorkers

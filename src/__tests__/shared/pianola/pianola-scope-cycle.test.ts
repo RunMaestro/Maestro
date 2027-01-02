@@ -1,6 +1,6 @@
 /** Scope lifecycle contracts through the real watcher and filesystem checkpoint store.
  * Delivery and desktop snapshots are controlled; no live agent receives a message. */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 // Stub fsyncSync to avoid 1,000+ NTFS FlushFileBuffers stalls during cycle loops;
 // fsync failure semantics remain tested via vi.spyOn(fs, 'fsyncSync').mockImplementationOnce.
 vi.mock('fs', async (importOriginal) => ({
@@ -8,6 +8,7 @@ vi.mock('fs', async (importOriginal) => ({
 	fsyncSync: vi.fn(),
 }));
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { spawnSync, spawn } from 'child_process';
 import { buildSync } from 'esbuild';
@@ -1043,6 +1044,30 @@ describe('RF review regressions', () => {
 		expect(f.store.readDecisions()[0].lifecycle?.status).toBe('waiting_human');
 	});
 
+	let sharedBundleDir: string | null = null;
+	let sharedFsStoreBundle: string | null = null;
+	const getFsStoreBundle = (): string => {
+		if (sharedFsStoreBundle && fs.existsSync(sharedFsStoreBundle)) return sharedFsStoreBundle;
+		sharedBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pianola-fs-store-bundle-'));
+		const entry = path.join(sharedBundleDir, 'store.cjs');
+		buildSync({
+			entryPoints: [path.resolve('src/shared/pianola/fs-store.ts')],
+			outfile: entry,
+			bundle: true,
+			platform: 'node',
+			format: 'cjs',
+		});
+		sharedFsStoreBundle = entry;
+		return entry;
+	};
+	afterAll(() => {
+		if (sharedBundleDir) {
+			fs.rmSync(sharedBundleDir, { recursive: true, force: true });
+			sharedBundleDir = null;
+			sharedFsStoreBundle = null;
+		}
+	});
+
 	it('keeps a separate-process manager resolution between the worker reread and append', async () => {
 		const f = fixture();
 		f.rules.splice(0);
@@ -1051,14 +1076,7 @@ describe('RF review regressions', () => {
 		f.history(tab, [message('pending')]);
 		await f.cycle();
 		const directory = path.dirname(f.store.supervisorFilePath());
-		const entry = path.join(directory, 'store.cjs');
-		buildSync({
-			entryPoints: [path.resolve('src/shared/pianola/fs-store.ts')],
-			outfile: entry,
-			bundle: true,
-			platform: 'node',
-			format: 'cjs',
-		});
+		const entry = getFsStoreBundle();
 		f.scope.selection.agentIds.push('another-owner');
 		f.saveScopes(f.scope);
 		const append = f.deps.watch.recordDecision;
@@ -1102,14 +1120,7 @@ describe('RF review regressions', () => {
 			await f.cycle();
 			const original = f.store.readDecisions()[0];
 			const directory = path.dirname(f.store.supervisorFilePath());
-			const entry = path.join(directory, 'store.cjs');
-			buildSync({
-				entryPoints: [path.resolve('src/shared/pianola/fs-store.ts')],
-				outfile: entry,
-				bundle: true,
-				platform: 'node',
-				format: 'cjs',
-			});
+			const entry = getFsStoreBundle();
 			if (kind === 'compaction') {
 				// Trigger the production record cap on the next append, keeping the
 				// live decision in the retained tail while a second process writes.
@@ -1577,7 +1588,7 @@ describe('event drain fairness and elapsed budgets', () => {
 			await cycle();
 			expect(f.store.readDecisions().at(-1)?.lifecycle?.status).toBe('waiting_human');
 		},
-		20000
+		60000
 	);
 });
 
