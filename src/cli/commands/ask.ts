@@ -208,8 +208,8 @@ export async function ask(agentId: string, question: string, options: AskOptions
 
 	// An agent on a linked computer: the desktop here carries the question over the link. False when
 	// no live link shares such an agent, so the caller reports its own miss.
-	const askOnLink = async (): Promise<boolean> => {
-		const target = await resolveLinkedAgent(agentId);
+	const askOnLink = async (ref = agentId, linkId?: string): Promise<boolean> => {
+		const target = await resolveLinkedAgent(ref, linkId);
 		if (!target) return false;
 		if (typeof target === 'string') {
 			fail(target, { code: AGENT_LINK_ERROR_CODE });
@@ -284,7 +284,14 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		fail(error.message, { code: peerErrorCode(error.code) }, error.exitCode);
 		return;
 	}
-	if (hostRoute) return askOnPeer(hostRoute);
+	if (hostRoute) {
+		// A paired computer has no SSH remote for the peer route. Its agent link is the way there.
+		const { remoteId, agent: hostedId } = hostRoute;
+		if (remoteId && !isKnownPeer({ ...hostRoute, peer: remoteId })) {
+			if (await askOnLink(hostedId, remoteId)) return;
+		}
+		return askOnPeer(hostRoute);
+	}
 
 	const caller = readCallerIdentity(process.env);
 	let fromSessionId: string | undefined;

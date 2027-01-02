@@ -28,7 +28,7 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 		pairedAs: 'device',
 		allowed: false,
 	};
-	const disk = { allowed: false, failNext: false };
+	const disk = { allowed: false, failNext: false, held: undefined as Promise<void> | undefined };
 	const consult = vi.fn(
 		async (params: ConsultAgentParams): Promise<ConsultAgentResult> => ({
 			success: true,
@@ -42,6 +42,7 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 		// Like the stores: off counts at once, and the write may still fail.
 		setAllowed: async (_id, allowed) => {
 			if (!allowed) link.allowed = false;
+			await disk.held;
 			if (disk.failNext) {
 				disk.failNext = false;
 				throw new Error('disk full');
@@ -60,6 +61,12 @@ function computer(name: string, other: string, agents: LinkedAgent[]) {
 		dispatch,
 		sent,
 		saved: () => disk.allowed,
+		/** Keep the next write from ending until the returned function is called. */
+		holdNextSave: () => {
+			let release!: () => void;
+			disk.held = new Promise((resolve) => (release = resolve));
+			return release;
+		},
 		failNextSave: () => void (disk.failNext = true),
 		set: (allowed: boolean) => service.setAllowed(link.id, allowed, true),
 		status: async () => (await service.list())[0].status,
@@ -270,6 +277,23 @@ describe('linked agents', () => {
 			expect(await desk.service.call({ ...call, linkId: 'gone' })).toMatchObject({
 				success: false,
 			});
+		});
+
+		it('delivers no answer that arrives here while turning off is still being saved', async () => {
+			let finish!: (result: ConsultAgentResult) => void;
+			desk.consult.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+			const asked = ask(laptop, 'desk-1');
+			await settle();
+			const save = laptop.holdNextSave();
+			const turningOff = laptop.set(false);
+			finish({ success: true, answer: 'too late' });
+			await settle();
+			const outcome = await asked;
+			expect(outcome).toMatchObject({ success: false });
+			expect(outcome).not.toHaveProperty('answer');
+			expect(await desk.status()).toBe('waiting');
+			save();
+			await turningOff;
 		});
 
 		it('tells the other side it is off when the switch did not save, and saves it on a second try', async () => {

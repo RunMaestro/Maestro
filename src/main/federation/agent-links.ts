@@ -123,6 +123,8 @@ export class AgentLinkService {
 		const requestId = frame.linkRequestId;
 		if (typeof requestId !== 'string' || !requestId) return;
 		if (frame.type === AGENT_LINK_REPLY) {
+			// An answer that crossed with this side's off is not delivered.
+			if (!this.isOn(link)) this.failPending(link);
 			link.pending.get(requestId)?.(parseAgentLinkOutcome(frame));
 		} else if (frame.type === AGENT_LINK_REQUEST) {
 			void this.answer(link, requestId, frame);
@@ -152,13 +154,16 @@ export class AgentLinkService {
 		try {
 			// Off is always written: one that counted here but did not reach the disk would be back on
 			// after a restart, and a second try must not pass for a saved one.
-			if (!allowed || !stored.allowed) await this.deps.setAllowed(id, allowed, byPerson);
+			const saved =
+				!allowed || !stored.allowed ? this.deps.setAllowed(id, allowed, byPerson) : undefined;
+			// Off counts before the write, so what waits ends now and the other side hears of it now.
+			if (!allowed) this.refresh();
+			await saved;
 			if (stored.allowed !== allowed)
 				logger.info(`Agent link turned ${allowed ? 'on' : 'off'}`, LOG_CONTEXT, {
 					computer: stored.computer,
 				});
 		} finally {
-			// Off counts before the write, so the other side hears of it even when the write failed.
 			this.refresh();
 		}
 		const after = (await this.list()).find((entry) => entry.id === id);

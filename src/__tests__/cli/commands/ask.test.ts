@@ -544,10 +544,27 @@ describe('ask command', () => {
 			},
 		});
 
+		// The same agent as a hosted row of this computer. A paired station has no SSH remote, so its
+		// link is the only way for a question to get there.
+		vi.mocked(resolveAgentId).mockReturnValueOnce('row');
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: true });
+		vi.mocked(getSessionById).mockReturnValueOnce({
+			id: 'row',
+			name: 'Builder',
+			toolType: 'codex',
+			liftedTo: { peer: 'Desk', agentId: 'far-agent-1', at: 1, hostRemoteId: 'l1' },
+		} as never);
+		await ask('row', 'Hosted here too?', {});
+		expect(sendCommand.mock.calls[3][0]).toMatchObject({
+			action: 'agent-link-call',
+			call: { agentId: 'far-agent-1', linkId: 'l1', text: 'Hosted here too?' },
+		});
+		sendCommand.mockClear();
+
 		// The other computer cannot read a transcript or a tab of this one.
 		await ask('far-agent-1', 'And now?', { withContext: true });
 		expect(spies.processExitSpy).toHaveBeenCalled();
-		expect(sendCommand).toHaveBeenCalledTimes(3);
+		expectOnlyLinksRead(sendCommand);
 	});
 
 	describe('the consult budget', () => {

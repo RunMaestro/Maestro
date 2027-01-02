@@ -48,12 +48,14 @@ export function isAgentNotFound(error: unknown): boolean {
 
 /**
  * The linked agent a target names, asked only after no agent here matched it. Undefined: none. A
- * string: why it names more than one.
+ * string: why it names more than one. `linkId` looks on one link only.
  */
 export async function resolveLinkedAgent(
-	ref: string
+	ref: string,
+	linkId?: string
 ): Promise<LinkedRosterAgent | string | undefined> {
-	return findLinkedAgent(await readLinkedAgentsFromDesktop(), ref);
+	const roster = await readLinkedAgentsFromDesktop();
+	return findLinkedAgent(linkId ? roster.filter((agent) => agent.linkId === linkId) : roster, ref);
 }
 
 /** Run one consult or dispatch on a linked agent. The chain must already be admitted here. */
