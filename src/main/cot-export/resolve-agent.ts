@@ -35,9 +35,9 @@
  *   inline-wizard-gen-<ts>-<rand>                 conversation and generation
  *   cross-agent-<requestId>                       cross-agent-router (a consult)     consult (see below)
  *   <agent>-terminal, <agent>-terminal-<tab>      terminal tabs (a PTY, not a turn)  null
- *   cue-run-<runId>                               listed by process:getActive only;  null (Cue hook)
- *                                                 Cue runs never go through
- *                                                 ProcessManager
+ *   cue-run-<runId>                               listed by process:getActive, or an null (Cue hook)
+ *                                                 ACP agent's Cue run, the only
+ *                                                 one ProcessManager starts
  *
  * Three decisions in that table need a reason:
  *

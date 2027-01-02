@@ -61,6 +61,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	addHistoryEntry: vi.fn(),
 	readStoredAiTabs: vi.fn(() => []),
 	readSettings: vi.fn(() => ({})),
+	readSettingValue: vi.fn(() => ({ acpAgents: true })),
 }));
 
 // Mock the desktop tab list `--session` is checked against
@@ -87,6 +88,7 @@ vi.mock('../../../shared/maestro-lib/providers/definitions', () => ({
 			codex: { name: 'Codex', binaryName: 'codex' },
 			opencode: { name: 'OpenCode', binaryName: 'opencode' },
 			'factory-droid': { name: 'Factory Droid', binaryName: 'droid' },
+			acp: { name: 'ACP Agent', binaryName: '' },
 		};
 		return defs[agentId] || undefined;
 	}),
@@ -568,6 +570,37 @@ describe('send command', () => {
 			},
 		});
 		expect(processExitSpy).not.toHaveBeenCalled();
+	});
+
+	it('answers null for the usage figures an ACP agent did not send', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(
+			mockAgent({ toolType: 'acp', customPath: '/usr/bin/my-agent' })
+		);
+		vi.mocked(spawnAgent).mockResolvedValue({
+			success: true,
+			response: 'Hello',
+			agentSessionId: 'acp-1',
+			usageStats: {
+				inputTokens: 10,
+				outputTokens: 5,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0,
+				contextWindow: 0,
+			},
+		});
+		vi.mocked(estimateContextUsage).mockReturnValue(null);
+
+		await send('agent-abc', 'Hello', {});
+
+		expect(spies.getJsonOutput().usage).toMatchObject({
+			inputTokens: 10,
+			outputTokens: 5,
+			totalCostUsd: null,
+			contextWindow: null,
+			contextUsagePercent: null,
+		});
 	});
 
 	it('should resume an existing session when --session is provided', async () => {
@@ -1349,6 +1382,22 @@ describe('send command', () => {
 			expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('spawn ENOENT'));
 			expect(processExitSpy).not.toHaveBeenCalled();
 			errSpy.mockRestore();
+		});
+
+		it("sums up an ACP turn in the user's own session without writing into that session", async () => {
+			ready({ toolType: 'acp', customPath: 'opencode' });
+			// There is no program to find, and that must not refuse the send.
+			vi.mocked(detectAgent).mockResolvedValue({ available: false });
+			vi.mocked(spawnAgent)
+				.mockResolvedValueOnce({ success: true, response: 'Fixed it', agentSessionId: 'mine' })
+				.mockResolvedValueOnce({ success: true, response: '**Summary:** Did it.' });
+
+			await send('agent-abc', 'Fix it', { session: 'mine' });
+
+			const [turn, synopsis] = vi.mocked(spawnAgent).mock.calls;
+			expect(turn[3]).toBe('mine');
+			expect(synopsis[3]).toBeUndefined();
+			expect(synopsis[2]).toMatch(/User: Fix it[\s\S]*Assistant: Fixed it[\s\S]*SYNOPSIS PROMPT/);
 		});
 
 		it("runs the turn and its synopsis on the agent's own custom binary", async () => {

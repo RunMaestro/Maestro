@@ -16,6 +16,7 @@
  */
 
 import * as path from 'path';
+import type { AcpPresetId } from '../../acp/presets';
 import { buildCallerIdentityEnv } from '../../agentDelegation';
 import { resolveTabPermissionMode } from '../../agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
@@ -72,6 +73,8 @@ export interface TurnAgent {
 	customPath?: string;
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
+	/** Part of an ACP agent's launch identity, so its capabilities cannot be found without it. */
+	acpPresetId?: AcpPresetId;
 	/** Live project files this provider does not load by itself, set by a provider switch. */
 	projectKnowledge?: ProjectKnowledge;
 	customModel?: string;

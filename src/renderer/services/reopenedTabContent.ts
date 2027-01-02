@@ -35,6 +35,7 @@ import {
 	matchesNativeSessionBinding,
 	resumeSelectionKey,
 } from './resumableSession';
+import { acpHistoryOwner } from '../../shared/acp/history';
 
 export type ReopenedTabContentResult = 'loaded' | 'skipped' | 'unavailable' | 'failed';
 
@@ -93,7 +94,9 @@ async function loadAiTranscript(
 	const binding = liveTabBinding(session, tab);
 	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
-		...(binding !== undefined ? { ownerAgentId: sessionId, nativeSessionBinding: binding } : {}),
+		...(binding !== undefined
+			? { ownerAgentId: sessionId, nativeSessionBinding: binding }
+			: acpHistoryOwner(session)),
 		toolType: tab.turnProvider ?? session.toolType,
 		projectRoot: projectPathForSessions,
 		sshRemoteId,

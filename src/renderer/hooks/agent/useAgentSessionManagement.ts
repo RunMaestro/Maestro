@@ -22,6 +22,7 @@ import {
 	resumeSelectionKey,
 	SessionResumeRefusedError,
 } from '../../services/resumableSession';
+import { acpHistoryGap, acpHistoryOwner } from '../../../shared/acp/history';
 
 // Re-exported from its shared home so existing importers keep working; the
 // scroll-to-top history backfill needs the same filter.
@@ -375,13 +376,26 @@ export function useAgentSessionManagement(
 				);
 			const existingTab = findHeldTab(targetSession);
 
+			// An open tab and handed-over messages need nothing from the agent. Any other
+			// conversation of an ACP agent has to come from the agent itself.
+			const historyGap =
+				existingTab || providedMessages?.length ? undefined : acpHistoryGap(targetSession);
+			if (historyGap) {
+				if (!opts?.suppressUnavailableFlash) {
+					showFlash?.(`Cannot reopen this conversation. ${historyGap.description}`);
+				}
+				return false;
+			}
+
 			try {
 				if (!selectionIsCurrent(targetSession)) return false;
 				// The transcript read, the synopsis stripping, and the name / starred /
 				// context lookup are shared with every other way a conversation is
 				// reopened (see loadResumableSession).
 				const resumable = await loadResumableSession({
-					...(targetSession.toolType === 'grok' ? { ownerAgentId: targetSession.id } : {}),
+					...(targetSession.toolType === 'grok'
+						? { ownerAgentId: targetSession.id }
+						: acpHistoryOwner(targetSession)),
 					nativeSessionBinding: opts?.nativeSessionBinding,
 					toolType: targetSession.toolType,
 					projectRoot: resolvedProjectRoot,

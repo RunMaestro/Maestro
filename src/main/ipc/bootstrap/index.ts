@@ -466,7 +466,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
 	const { registerTabsHandlers } = require('../handlers/tabs') as typeof import('../handlers/tabs');
-	registerTabsHandlers();
+	registerTabsHandlers({ safeSend: deps.safeSend });
 
 	// User Journey: per-agent log of what the user did inside Maestro (files
 	// opened, saved, browsed). See src/main/user-journey-manager.ts.

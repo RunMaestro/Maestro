@@ -71,11 +71,18 @@ import type {
 	GroupsDocument,
 	SessionsDocument,
 } from '../store/records';
-import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
+import {
+	agentsOf,
+	groupsOf,
+	optionalArrayShape,
+	readSettingsStore,
+	visibleAiTabsOf,
+} from '../store/read-stores';
 import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
 import { withDeletedEntryIds } from '../../messageDeletion';
+import { providerDisabledReason } from '../../providerEncoreGate';
 import { isTranscriptParked } from '../../parkedTranscript';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
@@ -419,6 +426,13 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			return read.status === 'ok' ? tabDefaultsFromSettings(read.data) : DEFAULT_TAB_DEFAULTS;
 		});
 
+	/** Why a provider cannot be given to an agent here: its Encore Feature is off in this data directory. */
+	const providerRefusal = (provider: string): string | undefined =>
+		providerDisabledReason(provider, () => {
+			const settings = readSettingsStore(paths.settingsFile);
+			return settings.status === 'ok' ? settings.data.encoreFeatures : undefined;
+		});
+
 	const agents = (): AgentRecord[] => agentsOf(sessionsDoc);
 	const groups = (): GroupRecord[] => groupsOf(groupsDoc);
 	const findAgent = (agentId: string): AgentRecord | undefined =>
@@ -671,6 +685,8 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		return run(method, async () => {
 			const checked = checkAgentCreateInput(input);
 			if (!checked.ok) return failure(method, checked.code, checked.message);
+			const refusal = providerRefusal(checked.value.provider);
+			if (refusal) return failure(method, 'invalid', refusal);
 
 			const ssh = input.ssh?.enabled ? input.ssh : undefined;
 			const validation = validateNewAgent(
@@ -767,6 +783,10 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				(patch.provider === 'terminal' || !isValidAgentId(patch.provider))
 			) {
 				return failure(method, 'invalid', `Unknown provider "${patch.provider}".`);
+			}
+			if (patch.provider !== undefined && patch.provider !== before.toolType) {
+				const refusal = providerRefusal(patch.provider);
+				if (refusal) return failure(method, 'invalid', refusal);
 			}
 			let name: string | undefined;
 			if (patch.name !== undefined) {

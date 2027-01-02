@@ -76,6 +76,17 @@ const storeOf = (remotes: unknown[]): SshRemoteSettingsStore =>
 	({ getSshRemotes: () => remotes }) as unknown as SshRemoteSettingsStore;
 
 describe('prepareGroupChatSpawn', () => {
+	it('never runs an ACP Agent as a CLI', async () => {
+		const deps = depsOf();
+		await expect(
+			prepareGroupChatSpawn(
+				spawnOf({ providerId: 'acp', agent: getAgentDefinition('acp') as AgentConfig }),
+				deps
+			)
+		).rejects.toThrow();
+		expect(deps.beginTurn).not.toHaveBeenCalled();
+	});
+
 	describe('a local turn', () => {
 		it('runs the agent’s own command with its arguments, and starts the turn clock once', async () => {
 			const deps = depsOf();

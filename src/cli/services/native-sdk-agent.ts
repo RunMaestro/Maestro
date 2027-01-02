@@ -1,3 +1,4 @@
+import os from 'os';
 import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
 import { ANTIGRAVITY_EFFORTS, antigravitySdkSelection } from '../../shared/antigravityModels';
 import type {
@@ -15,27 +16,63 @@ import { buildChildProcessEnv } from '../../shared/maestro-lib/launch/env';
 import { encodeQuestionAnswer } from '../../shared/questionAnswer';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
 import type { AgentResult, SpawnAgentOptions } from './agent-spawner';
-import type { ToolType } from '../../shared/types';
+import type { AgentError, ToolType } from '../../shared/types';
 import type { AgentOutputParser, ParsedEvent } from '../../main/parsers/agent-output-parser';
 import type { HarnessInteractionOption } from '../../shared/harness-control/types';
 import {
 	buildAgentLaunchPlan,
 	describeUndeliveredSecrets,
 } from '../../shared/maestro-lib/launch/launch-plan';
-import { readAgentConfig } from './storage';
+import { readAgentConfig, readSshRemotes } from './storage';
 import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/providers/copilot-runtime';
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
 import { splitCopilotInput } from '../../shared/copilotTokenUsage';
-import { acpStdioStream } from '../../main/process-manager/spawners/acp-stdio';
-import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
 import {
-	acpPermissionOpenRequest,
-	acpPermissionResponse,
-} from '../../shared/maestro-lib/harness/acp/interactions';
+	ACP_INITIALIZE_TIMEOUT_MS,
+	ACP_SESSION_TIMEOUT_MS,
+	acpAgentSupport,
+	assertAcpProtocolVersion,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	openAcpSession,
+	submitAcpPrompt,
+	type AcpClientHandlers,
+} from '../../shared/maestro-lib/harness/acp/client';
+import {
+	ACP_NO_COMMAND_MESSAGE,
+	AcpLaunchRecord,
+	describeAcpFailure,
+} from '../../shared/maestro-lib/harness/acp/failure';
+import {
+	AcpAgentEventTranslator,
+	createAcpEventTranslator,
+} from '../../shared/maestro-lib/harness/acp/events';
+import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
+import { applyAcpTurnSelection } from '../../shared/maestro-lib/harness/acp/session-selection';
+import { acpImageBlocks } from '../../shared/maestro-lib/harness/acp/prompt';
+import {
+	acpMcpLocalOnlyNotice,
+	acpMcpRefusedNotice,
+	acpStdioMcpServer,
+	assertAcpDirectoryRoots,
+} from '../../shared/maestro-lib/harness/acp/workspace';
+import { presentDirectories } from '../../shared/maestro-lib/launch/cwd';
+import { MCP_SERVER_NAME } from '../../shared/plugins/mcp-agent-config';
+import { hostPluginBridge } from './plugin-bridge';
+import { AcpSessionRecord } from '../../shared/maestro-lib/harness/acp/session-record';
+import { endAcpAgent } from '../../shared/maestro-lib/harness/acp/end-agent';
+import {
+	planAcpSshLaunch,
+	stopAcpRemote,
+	type AcpSshLaunch,
+} from '../../shared/maestro-lib/harness/acp/ssh-launch';
+import { askAcpPermission } from '../../shared/maestro-lib/harness/acp/interactions';
 import {
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
+	isNativeOnlyProvider,
 	nativeRpcProtocol,
 	supportsAcpNativeControl,
 } from '../../shared/maestro-lib/providers/native-control';
@@ -69,6 +106,8 @@ function launchDefinition(
 }
 interface NativePreparation {
 	env: NodeJS.ProcessEnv;
+	/** The user's own variables, the only ones that cross to an SSH remote. */
+	envVars: Record<string, string>;
 	prompt: string;
 	modelId?: string;
 	effort?: string;
@@ -87,6 +126,9 @@ const PROVIDER_NATIVE_EFFORTS: Partial<Record<ToolType, ReadonlySet<string>>> = 
 function supportedNativeEfforts(toolType: ToolType): ReadonlySet<string> {
 	return PROVIDER_NATIVE_EFFORTS[toolType] ?? NATIVE_SDK_EFFORTS;
 }
+
+const SSH_STORE = { getSshRemotes: () => readSshRemotes() };
+
 function prepareNativeLaunch(
 	toolType: ToolType,
 	cwd: string,
@@ -95,19 +137,19 @@ function prepareNativeLaunch(
 	options: SpawnAgentOptions,
 	command: string
 ): NativePreparation | { error: string } {
-	const stored = readAgentConfig(toolType);
+	const agentConfigValues = options.agentConfigValues ?? readAgentConfig(toolType);
 	const definition = getAgentDefinition(toolType);
 	if (!definition) return { error: `Native CLI control is not available for ${toolType}` };
 	const configResolution = applyAgentConfigOverrides(launchDefinition(definition), [], {
-		agentConfigValues: options.agentConfigValues ?? stored,
+		agentConfigValues,
 		sessionCustomModel: options.customModel,
 		sessionCustomEffort: options.customEffort,
 		sessionCustomArgs: options.customArgs,
 	});
 	const effort = configResolution.effort ?? options.customEffort;
 	const agentCustomEnvVars =
-		stored.customEnvVars && typeof stored.customEnvVars === 'object'
-			? (stored.customEnvVars as Record<string, string>)
+		agentConfigValues.customEnvVars && typeof agentConfigValues.customEnvVars === 'object'
+			? (agentConfigValues.customEnvVars as Record<string, string>)
 			: undefined;
 	const result = buildAgentLaunchPlan({
 		surface: 'cli',
@@ -122,6 +164,8 @@ function prepareNativeLaunch(
 		isResuming: !!agentSessionId,
 		querySource: options.querySource,
 		requiredSecrets: options.requiredSecrets,
+		sshRemoteConfig: options.sshRemoteConfig,
+		sshStore: SSH_STORE,
 		projectKnowledge: options.projectKnowledge,
 	});
 	if (
@@ -155,6 +199,7 @@ function prepareNativeLaunch(
 		: (result.plan.env ?? {});
 	return {
 		env: environment,
+		envVars: { ...options.globalEnvVars, ...result.plan.envVars },
 		prompt:
 			options.appendSystemPrompt &&
 			!agentSessionId &&
@@ -356,7 +401,7 @@ export async function spawnNativeSdkAgent(
 				agentSessionId,
 				nativeOptions,
 				command,
-				prepared.env
+				prepared
 			);
 		}
 		if (nativeRpcProtocol(toolType)) {
@@ -743,8 +788,10 @@ async function spawnAcpNative(
 	agentSessionId: string | undefined,
 	options: SpawnAgentOptions,
 	command: string,
-	nativeEnv: NodeJS.ProcessEnv
+	{ env: nativeEnv, envVars }: Pick<NativePreparation, 'env' | 'envVars'>
 ): Promise<AgentResult> {
+	const nativeOnly = isNativeOnlyProvider(toolType);
+	if (nativeOnly && !command.trim()) return spawnFailureResult(ACP_NO_COMMAND_MESSAGE);
 	const definition = getAgentDefinition(toolType);
 	const fallback = createOutputParser(toolType);
 	if (!definition || !fallback) return spawnFailureResult(`No ACP integration for ${toolType}`);
@@ -764,14 +811,28 @@ async function spawnAcpNative(
 		sessionCustomArgs: options.customArgs,
 		readOnlyMode: mode === 'readonly',
 	}).args;
-	const spawnPlan = planSpawnShell(command, args, { runInShell: false });
+	let ssh: AcpSshLaunch | undefined;
+	if (options.sshRemoteConfig?.enabled) {
+		const { querySource } = options;
+		const planned = await planAcpSshLaunch(
+			{ command, args, cwd, envVars, querySource },
+			options.sshRemoteConfig,
+			SSH_STORE
+		);
+		if (!planned.ok) return spawnFailureResult(planned.error);
+		ssh = planned.launch;
+	}
+	// Loaded before the start: a process that ends during the import would end its output unheard.
+	const sdk = await import('@agentclientprotocol/sdk');
+	const spawnPlan = ssh ?? planSpawnShell(command, args, { runInShell: false });
 	const turn = startTurn(
 		{
 			command: spawnPlan.command,
 			args: spawnPlan.args,
-			cwd,
-			env: nativeEnv,
-			shell: spawnPlan.shell,
+			// The agent's own directory is on the remote. This one is of the ssh process.
+			cwd: ssh ? os.homedir() : cwd,
+			env: ssh ? buildChildProcessEnv() : nativeEnv,
+			shell: 'shell' in spawnPlan ? spawnPlan.shell : undefined,
 		},
 		{},
 		{
@@ -782,21 +843,57 @@ async function spawnAcpNative(
 			label: 'cli-acp',
 		}
 	);
+	const launch = new AcpLaunchRecord(ssh);
+	const stopRemote = () => stopAcpRemote(launch, options.nativeSessionId ?? 'cli-acp');
+	launch.observe(turn);
+	if (nativeOnly) options.onProcessStarted?.(turn.child.pid);
 	const parser = new AcpOutputParser(toolType, fallback);
 	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
-	const translator = new AcpEventTranslator();
+	const record = nativeOnly ? new AcpSessionRecord(agentSessionId) : undefined;
+	const translator = record
+		? new AcpAgentEventTranslator(record, options.acpPresetId)
+		: createAcpEventTranslator(toolType);
 	let providerSessionId = agentSessionId;
 	let promptSent = false;
 	let exitCode = 0;
 	let failure: unknown;
-	const acp = await import('@agentclientprotocol/sdk');
+	/** A failure with a known cause, such as a sign-in, which an Auto Run can pause on. */
+	let agentError: AgentError | undefined;
+	/** The turn ended, but its answer is not a finished one. */
+	let problem: string | undefined;
+	const handlers: AcpClientHandlers = {
+		onPermission: (request, signal) =>
+			askAcpPermission(
+				broker,
+				request,
+				nativeOnly && options.signal?.aborted
+					? undefined
+					: {
+							sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
+							tabId: options.nativeTabId,
+							spawnGeneration: 1,
+							provider: toolType,
+							...(nativeOnly
+								? { policy: { mode, attended: options.onHarnessInteraction !== undefined } }
+								: {}),
+						},
+				providerSessionId,
+				signal
+			),
+		onSessionUpdate: (notification) => {
+			record?.observe(notification);
+			if (!promptSent || (providerSessionId && notification.sessionId !== providerSessionId))
+				return;
+			for (const line of translator.handle(notification).lines) {
+				captureEvent(capture, parser, JSON.parse(line));
+			}
+		},
+	};
+	const connection = connectAcpClient(sdk, turn.child, 'maestro-cli', handlers, ssh);
 	const abort = () => {
-		if (providerSessionId) {
-			void connection.agent.notify(acp.methods.agent.session.cancel, {
-				sessionId: providerSessionId,
-			});
-		}
+		if (providerSessionId) void cancelAcpPrompt(sdk, connection, providerSessionId);
+		if (nativeOnly) broker.closeAll('cancelled');
 		stopProcess(
 			{ child: turn.child },
 			{
@@ -805,100 +902,139 @@ async function spawnAcpNative(
 				label: 'cli-acp-interrupt',
 			}
 		);
+		stopRemote();
 	};
-	const app = acp
-		.client({ name: 'maestro-cli' })
-		.onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
-			if (providerSessionId && params.sessionId !== providerSessionId) {
-				return { outcome: { outcome: 'cancelled' as const } };
-			}
-			const opened = broker.open(
-				acpPermissionOpenRequest(params, {
-					sessionId: options.nativeSessionId ?? `cli-${toolType}-${Date.now()}`,
-					tabId: options.nativeTabId,
-					spawnGeneration: 1,
-					provider: toolType,
-				})
-			);
-			return acpPermissionResponse(await opened.completion);
-		})
-		.onNotification(acp.methods.client.session.update, ({ params }) => {
-			if (!promptSent || (providerSessionId && params.sessionId !== providerSessionId)) return;
-			for (const line of translator.handle(params).lines) {
-				captureEvent(capture, parser, JSON.parse(line));
-			}
-		});
-	const stream = acpStdioStream(turn.child);
-	const connection = app.connect(acp.ndJsonStream(stream.writable, stream.readable));
 	options.signal?.addEventListener('abort', abort, { once: true });
 	if (options.signal?.aborted) abort();
 	try {
-		const initialized = await connection.agent.request(acp.methods.agent.initialize, {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: 'maestro-cli', version: '1' },
-		});
+		const initialized = await initializeAcpAgent(
+			sdk,
+			connection,
+			{ name: 'maestro-cli', version: '1' },
+			nativeOnly ? ACP_INITIALIZE_TIMEOUT_MS : undefined
+		);
+		launch.initialized = initialized;
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
-		if (initialized.protocolVersion !== 1) {
-			throw new Error(`ACP selected unsupported version ${initialized.protocolVersion}`);
+		assertAcpProtocolVersion(initialized);
+		const support = acpAgentSupport(initialized);
+		const images = acpImageBlocks(options.images, support.imagePrompts);
+		const additionalDirectories = nativeOnly
+			? assertAcpDirectoryRoots(
+					// Only the remote can tell which of its directories are there.
+					ssh ? options.additionalDirectories : presentDirectories(options.additionalDirectories),
+					support.additionalDirectories
+				)
+			: undefined;
+		const hostBridge = nativeOnly ? hostPluginBridge(options) : undefined;
+		if (ssh && hostBridge) {
+			const notice = acpMcpLocalOnlyNotice([MCP_SERVER_NAME], options.acpPresetId);
+			console.error(`[maestro-cli] ${notice}`);
 		}
-		if (agentSessionId && !initialized.agentCapabilities?.loadSession) {
-			throw new Error('ACP agent does not support resume');
+		const bridge = ssh ? undefined : hostBridge;
+		const mcpServers = bridge && [acpStdioMcpServer(MCP_SERVER_NAME, bridge)];
+		const opened = await openAcpSession(sdk, connection, {
+			cwd,
+			additionalDirectories,
+			...(ssh ? launch.workspace(cwd, additionalDirectories ?? []) : {}),
+			resumeSessionId: agentSessionId,
+			loadSession: support.loadSession,
+			resumeSession: nativeOnly && support.resumeSession,
+			mcpServers,
+			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
+		});
+		providerSessionId = opened.sessionId;
+		record?.open(opened.sessionId, opened.response);
+		if (mcpServers && opened.mcpServersRefused) {
+			console.error(`[maestro-cli] ${acpMcpRefusedNotice(mcpServers, options.acpPresetId)}`);
 		}
-		const session = (await connection.agent.request(
-			agentSessionId && initialized.agentCapabilities?.loadSession
-				? acp.methods.agent.session.load
-				: acp.methods.agent.session.new,
-			agentSessionId && initialized.agentCapabilities?.loadSession
-				? { sessionId: agentSessionId, cwd, mcpServers: [] }
-				: { cwd, mcpServers: [] }
-		)) as { sessionId?: string };
-		providerSessionId = session.sessionId ?? agentSessionId;
-		if (!providerSessionId) throw new Error('ACP session returned no session id');
+		const guard =
+			record &&
+			(await applyAcpTurnMode(sdk, connection, {
+				sessionId: opened.sessionId,
+				record,
+				readOnly: mode === 'readonly',
+				presetId: options.acpPresetId,
+				limitMs: ACP_SESSION_TIMEOUT_MS,
+			}));
+		if (record) {
+			const notices = await applyAcpTurnSelection(sdk, connection, {
+				sessionId: opened.sessionId,
+				record,
+				modelId: options.customModel,
+				effort: options.customEffort,
+				presetId: options.acpPresetId,
+				limitMs: ACP_SESSION_TIMEOUT_MS,
+				settingsOf: 'agent',
+			});
+			for (const notice of notices) console.error(`[maestro-cli] ${notice}`);
+		}
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
 		if (options.signal?.aborted) throw new Error('Native turn interrupted');
 		promptSent = true;
-		const result = (await connection.agent.request(acp.methods.agent.session.prompt, {
+		const result = await submitAcpPrompt(sdk, connection, {
 			sessionId: providerSessionId,
-			prompt: [{ type: 'text', text: prompt }],
-		})) as { stopReason: string };
-		captureEvent(capture, parser, {
-			type: 'acp.result',
-			sessionId: providerSessionId,
-			stopReason: result.stopReason,
-			text: translator.finalText,
+			prompt: [{ type: 'text', text: prompt }, ...images],
+			translator,
+			stopRequested: () => options.signal?.aborted === true,
+			guard,
 		});
-		exitCode = result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1;
+		for (const event of result.events) captureEvent(capture, parser, event);
+		exitCode = result.exitCode;
+		problem = result.problem;
 	} catch (error) {
 		exitCode = 1;
 		failure = error;
+		if (nativeOnly && !options.signal?.aborted) {
+			// Before the stop below: that would hide how a dying process ended.
+			await launch.awaitExit(error);
+			const { type, message, recoverable, sshRemoteId } = describeAcpFailure(error, launch, {
+				command,
+				presetId: options.acpPresetId,
+			});
+			failure = message;
+			if (type !== 'agent_crashed' && type !== 'unknown') {
+				agentError = {
+					type,
+					message,
+					recoverable,
+					...(sshRemoteId ? { sshRemoteId } : {}),
+					agentId: toolType,
+					timestamp: Date.now(),
+				};
+			}
+		}
 	} finally {
 		options.signal?.removeEventListener('abort', abort);
 		connection.close();
 		turn.child.stdin?.end();
 		broker.closeAll();
 	}
-	if (failure) {
+	const stopAgent = (label: string) => {
 		stopProcess(
 			{ child: turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				label: 'cli-acp-error',
-			}
+			{ from: 'terminate', graceMs: INTERACTIVE_STOP_GRACE_MS, label }
 		);
-	}
+		stopRemote();
+	};
+	if (failure) stopAgent('cli-acp-error');
+	else if (nativeOnly) endAcpAgent(turn, () => stopAgent('cli-acp-answered'));
 	const exit = await turn.done;
 	if (options.signal?.aborted) {
 		return settleNativeResult(toolType, parser, capture, exitCode, failure, true);
 	}
-	return settleNativeResult(
+	if (problem) {
+		// A script or an Auto Run reads the result, not a notice. Never call this one done.
+		return settleNativeResult(toolType, parser, capture, 1, problem);
+	}
+	const result = settleNativeResult(
 		toolType,
 		parser,
 		capture,
-		failure ? exitCode : (exit.exitCode ?? exitCode),
+		// The protocol told how the turn ended. How a stopped `acp` agent exits says nothing.
+		failure || nativeOnly ? exitCode : (exit.exitCode ?? exitCode),
 		failure ?? exit.spawnError
 	);
+	return agentError ? { ...result, agentError } : result;
 }
 
 async function spawnRpcNative(

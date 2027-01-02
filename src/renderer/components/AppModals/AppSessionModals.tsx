@@ -39,6 +39,7 @@ import { useTabStore } from '../../stores/tabStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../../shared/acp/presets';
 import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /** Shared callback signature for creating a new agent session. */
@@ -75,7 +76,9 @@ export type CreateSessionHandler = (
 	/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 	permissionMode?: AITab['permissionMode'],
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
-	cyberAccessProgram?: CodexCyberAccessProgram
+	cyberAccessProgram?: CodexCyberAccessProgram,
+	/** ACP only: the known agent this one was set up from. */
+	acpPresetId?: AcpPresetId
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */
@@ -119,7 +122,9 @@ export type SaveEditAgentHandler = (
 	convertProviderHistory?: boolean,
 	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 	cyberAccessProgram?: CodexCyberAccessProgram,
-	remoteBrowserTunnel?: boolean
+	remoteBrowserTunnel?: boolean,
+	/** ACP only: the known agent this one was set up from. */
+	acpPresetId?: AcpPresetId
 ) => void | Promise<void>;
 
 /** Shared callback signature for saving a renamed tab. */

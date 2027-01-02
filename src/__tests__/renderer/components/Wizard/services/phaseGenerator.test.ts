@@ -127,6 +127,24 @@ describe('Grok onboarding generation lifecycle', () => {
 		}
 	);
 
+	it('lets an ACP Agent write the plan, and shows why it failed', async () => {
+		ipc.agents.get.mockResolvedValue({ id: 'acp', command: '', args: [], available: false });
+		const pending = phaseGenerator.generateDocuments(
+			{ ...config, agentType: 'acp', sessionCustomPath: '/bin/agent' },
+			{}
+		);
+		await vi.waitFor(() => expect(ipc.process.spawn).toHaveBeenCalledOnce());
+		const spawn = ipc.process.spawn.mock.calls[0][0];
+		expect(spawn).toMatchObject({
+			toolType: 'acp',
+			permissionMode: 'full',
+			sessionCustomPath: '/bin/agent',
+		});
+		ipc.process.onAgentError.mock.calls[0][0](spawn.sessionId, { message: 'Not signed in.' });
+		ipc.process.onExit.mock.calls[0][0](spawn.sessionId, 1);
+		expect(await pending).toMatchObject({ success: false, error: 'Not signed in.' });
+	});
+
 	it.each(['accepted', 'refused', 'missing', 'rejected'] as const)(
 		'waits for the %s spawn receipt after an early valid exit',
 		async (receipt) => {

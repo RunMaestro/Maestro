@@ -189,7 +189,6 @@ export function withRemotePidRecord(
 	pidFile: string,
 	promptArtifactPath?: string
 ): string {
-	const f = shellEscape(pidFile);
 	if (promptArtifactPath !== undefined) {
 		if (!/^\/tmp\/maestro-prompt-owner-[0-9a-f-]{36}\.pid$/.test(pidFile)) {
 			throw new Error('Remote prompt preparation unavailable.');
@@ -199,7 +198,7 @@ export function withRemotePidRecord(
 		return [
 			'{',
 			`readonly _maestro_prompt_path=${shellEscape(promptArtifactPath)}`,
-			`readonly _maestro_prompt_pid_file=${f}`,
+			`readonly _maestro_prompt_pid_file=${shellEscape(pidFile)}`,
 			'exec 8>&- 9>&-',
 			'_maestro_pid_fail() { printf "%s\\n" "Remote prompt preparation unavailable." >&2; exit 1; }',
 			'[ -d "/proc/$$/fd" ] || _maestro_pid_fail',
@@ -223,11 +222,22 @@ export function withRemotePidRecord(
 			'}\n',
 		].join('\n');
 	}
-	// `exec` leaves nothing behind to delete the file when the agent exits, so
-	// each launch sweeps records older than a day. A turn that has run that long
-	// loses only its remote Stop; the local kill still works.
-	const sweep = `find /tmp -maxdepth 1 -name 'maestro-agent-*.pid' -mmin +${PID_FILE_MAX_AGE_MIN} -delete 2>/dev/null`;
-	return `${sweep}\nprintf '%s %s\\n' "$$" "$(ps -o lstart= -p $$ 2>/dev/null)" > ${f} 2>/dev/null\n${script}`;
+	return [...remotePidRecordLines(pidFile), script].join('\n');
+}
+
+/**
+ * Two shell statements that record the running shell's pid and start time. The shell must
+ * then `exec` the agent, which keeps the pid.
+ *
+ * `exec` leaves nothing behind to delete the file when the agent exits, so
+ * each launch sweeps records older than a day. A turn that has run that long
+ * loses only its remote Stop; the local kill still works.
+ */
+export function remotePidRecordLines(pidFile: string): string[] {
+	return [
+		`find /tmp -maxdepth 1 -name 'maestro-agent-*.pid' -mmin +${PID_FILE_MAX_AGE_MIN} -delete 2>/dev/null`,
+		`printf '%s %s\\n' "$$" "$(ps -o lstart= -p $$ 2>/dev/null)" > ${shellEscape(pidFile)} 2>/dev/null`,
+	];
 }
 
 export type RemoteSignalMode = 'interrupt' | 'terminate';

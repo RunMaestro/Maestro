@@ -1,6 +1,6 @@
 ---
 title: Provider Notes
-description: Feature differences between Claude Code, Codex, OpenCode, Factory Droid, Copilot-CLI, Grok CLI, Hermes, Pi, Qwen3 Coder, and Oh My Pi providers.
+description: Feature differences between Claude Code, Codex, OpenCode, Factory Droid, Copilot-CLI, Grok CLI, Hermes, Pi, Qwen3 Coder, Oh My Pi, and ACP Agent providers.
 icon: puzzle
 ---
 
@@ -392,3 +392,24 @@ Grok works in tabs, Auto Run, Maestro Cue, group chats (as a participant, not a 
 
 - [Oh My Pi](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent) is a multi-model coding agent, invoked via the `omp` CLI.
 - **OpenCode Agent** (in an agent's settings) picks the primary OpenCode agent for that Maestro agent, running it as `opencode run --agent <name>`. Use it to keep an agent pinned to a specific persona, model, and instruction set: point one Maestro agent at `build`, another at a plugin-provided agent, then group chat across them. Plugin agents (for example the ones oh-my-opencode registers) work even though `opencode agent list` doesn't print them, since OpenCode resolves the name at run time. The value is stored in that agent's Custom Arguments, so it is per-agent rather than shared across every OpenCode agent. Plan mode still forces `--agent plan` and ignores the selection for that turn; the shell, file edits and subagents are off for it, while reading, searching and web fetches still work.
+
+## ACP Agent
+
+| Feature            | Support                                                                    |
+| ------------------ | -------------------------------------------------------------------------- |
+| Image attachments  | ⚠️ When the agent accepts images                                           |
+| Session resume     | ⚠️ When the agent can load or resume a session                             |
+| Read-only mode     | ⚠️ Only with a preset that names a read-only mode, and not enforced by ACP |
+| Standard mode      | ✅ Every permission request the agent sends                                |
+| Slash commands     | ⚠️ When the agent lists its commands                                       |
+| Cost tracking      | ⚠️ When the agent reports it, else "Not reported"                          |
+| Model selection    | ⚠️ When the agent offers a choice                                          |
+| Context operations | ✅ Merge and transfer                                                      |
+| Thinking display   | ✅ When the agent sends its thoughts                                       |
+| SSH remotes        | ✅ With the agent installed and signed in on the remote                    |
+| Steering           | ❌ Not in ACP version 1                                                    |
+
+**Notes**:
+
+- The ACP Agent provider runs any agent that speaks the Agent Client Protocol, from a preset or from your own command. It is off until you turn on **ACP Agents** in **Settings → Plugins**. See [ACP Agents](./acp-agents) for the setup, the presets and the limits.
+- ⚠️ means that the answer belongs to the agent, not to Maestro. **Test Connection** in the agent's settings shows it.

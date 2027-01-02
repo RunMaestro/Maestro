@@ -20,6 +20,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveGroupId: vi.fn(),
 	getSessionById: vi.fn(),
 	resolveSshRemoteId: vi.fn((ref: string) => ref),
+	readSettingValue: vi.fn(),
 }));
 
 vi.mock('../../../cli/output/formatter', () => ({
@@ -1286,6 +1287,14 @@ describe('update-agent Grok agent settings', () => {
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
 
+	it('refuses a switch to the ACP agent by feature name while the feature is off', async () => {
+		await expect(updateAgent('grok', { provider: 'acp', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		expect(lastJson().error).toContain('ACP Agents is turned off');
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
 	it('updates sessionKind via --kind (conversation sets, agent clears) and rejects invalid --kind', async () => {
 		await updateAgent('grok', { kind: 'conversation' });
 		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: 'conversation' });
@@ -1312,5 +1321,58 @@ describe('update-agent Grok agent settings', () => {
 			updateAgent('grok', { archive: true, unarchive: true, json: true })
 		).rejects.toThrow('process.exit(1)');
 		expect(lastJson().error).toContain('Cannot pass both --archive and --unarchive');
+	});
+});
+
+describe('update-agent --acp-preset', () => {
+	let spies: CliProcessSpies;
+	const sendCommand = vi.fn();
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		vi.mocked(resolveAgentId).mockReturnValue('acp-1');
+		vi.mocked(getSessionById).mockReturnValue({ id: 'acp-1', toolType: 'acp' } as never);
+		sendCommand.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
+	});
+
+	it.each([
+		[
+			'writes the command of the preset too',
+			{ acpPreset: 'goose' },
+			{ acpPresetId: 'goose', customPath: 'goose', customArgs: 'acp' },
+		],
+		[
+			'clears old arguments for a preset that has none',
+			{ acpPreset: 'codex-acp' },
+			{ acpPresetId: 'codex-acp', customPath: 'codex-acp', customArgs: null },
+		],
+		[
+			'lets an explicit path win',
+			{ acpPreset: 'goose', customPath: '/opt/goose' },
+			{ acpPresetId: 'goose', customPath: '/opt/goose', customArgs: 'acp' },
+		],
+		['forgets only the preset for none', { acpPreset: 'none' }, { acpPresetId: null }],
+	])('%s', async (_label, options, configPatch) => {
+		await updateAgent('acp-1', { ...options, json: true });
+		expect(sendCommand.mock.calls[0][0]).toEqual({
+			type: 'update_session_config',
+			sessionId: 'acp-1',
+			configPatch,
+		});
+	});
+
+	it('refuses an unknown id', async () => {
+		await updateAgent('acp-1', { acpPreset: 'nope', json: true });
+		expect(spies.getJsonOutput().error).toContain("Unknown ACP preset 'nope'");
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it('refuses a preset for an agent of another provider', async () => {
+		vi.mocked(getSessionById).mockReturnValue({ id: 'c-1', toolType: 'codex' } as never);
+		await updateAgent('c-1', { acpPreset: 'goose', json: true });
+		expect(spies.getJsonOutput().error).toContain('this is a codex agent');
+		expect(sendCommand).not.toHaveBeenCalled();
 	});
 });

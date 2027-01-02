@@ -113,6 +113,11 @@ describe('group-chat/output-parser', () => {
 			expect(extractTextFromAgentOutput(output, 'unknown-agent')).toBe('Generic result');
 		});
 
+		it('keeps the answer of an ACP Agent as it is, JSON included', () => {
+			const answer = '{"verdict": "ship it"}\n\n{"result": "second line"}';
+			expect(extractTextFromAgentOutput(answer, 'acp')).toBe(answer);
+		});
+
 		it('should return raw output if not JSONL format', () => {
 			const mockParser = {
 				parseJsonLine: vi.fn(),

@@ -143,6 +143,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	// Passed as sent: `applyAgentConfigPatch` is what refuses a transport it does not know.
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
+	take('acpPresetId', 'acpPresetId');
 	take('sessionKind', 'sessionKind');
 	take('remoteBrowserTunnel', 'remoteBrowserTunnel');
 	for (const key of AGENT_RUN_SETTINGS) take(key, key);
@@ -410,6 +411,10 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 			: {}),
 		...(isHarnessControlMode(message.harnessControlMode)
 			? { harnessControlMode: message.harnessControlMode }
+			: {}),
+		// Passed as sent: the create rule is what refuses a preset it does not know.
+		...(str(message.acpPresetId)
+			? { acpPresetId: str(message.acpPresetId) as AgentCreateInput['acpPresetId'] }
 			: {}),
 	};
 }

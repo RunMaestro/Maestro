@@ -321,6 +321,40 @@ describe('plugin headless agent runner', () => {
 		);
 	});
 
+	it('starts an acp agent from the command it names, with no program to detect', async () => {
+		const spawn = vi.fn(async () => ({ success: true, response: 'done' }));
+		const detectAgent = vi.fn(async () => ({ available: false }));
+		const run = createPluginHeadlessAgentRunner({
+			getAgent: () => ({
+				...agent,
+				toolType: 'acp',
+				customPath: 'maestro-test-no-such-command',
+				acpPresetId: 'codex-acp',
+			}),
+			detectAgent,
+			hasPluginTools: () => false,
+			spawn,
+			prepareSystemPrompt: async () => undefined,
+			issueRunToken: vi.fn(),
+			revokeRunToken: vi.fn(),
+			cliScriptPath: () => '/cli.js',
+			audit: vi.fn(),
+		});
+		await expect(run('agent-a', 'hello')).resolves.toMatchObject({ success: true });
+		expect(detectAgent).not.toHaveBeenCalled();
+		expect(spawn).toHaveBeenCalledWith(
+			'acp',
+			'/project',
+			'hello',
+			undefined,
+			// The turn names a command that is not there, so it goes on as it was typed.
+			expect.objectContaining({
+				agentCommand: 'maestro-test-no-such-command',
+				acpPresetId: 'codex-acp',
+			})
+		);
+	});
+
 	it.each([
 		{ ...agent, toolType: 'opencode' },
 		{ ...agent, sessionSshRemoteConfig: { enabled: true, remoteId: 'remote' } },

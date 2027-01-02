@@ -8,6 +8,7 @@
  * an agent's detail cannot contradict each other.
  */
 
+import { NOT_REPORTED } from '../../../shared/acp/usage-display';
 import { formatNumber } from '../../../shared/formatters';
 
 export function usageCoverageNote(pricedQueries: number, queries: number): string {
@@ -18,4 +19,11 @@ export function usageCoverageNote(pricedQueries: number, queries: number): strin
 		return `Covers all ${formatNumber(queries)} recorded ${queries === 1 ? 'query' : 'queries'}.`;
 	}
 	return `Covers ${formatNumber(pricedQueries)} of ${formatNumber(queries)} queries - earlier turns report no usage.`;
+}
+
+/** The note behind one figure: what it covers, or that no turn that reported usage gave it. */
+export function usageFigureNote(reported: boolean, pricedQueries: number, queries: number): string {
+	return reported || pricedQueries === 0
+		? usageCoverageNote(pricedQueries, queries)
+		: `${NOT_REPORTED}.`;
 }

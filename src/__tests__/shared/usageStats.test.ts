@@ -434,3 +434,54 @@ describe('lifetimeTokenTotal', () => {
 		expect(lifetimeTokenTotal([])).toBe(0);
 	});
 });
+
+describe('an ACP agent', () => {
+	const rows = (over: Partial<SessionTokenTotals> = {}): SessionTokenTotals => ({
+		inputTokens: 1_000_000,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		costUsd: null,
+		pricedQueries: 1,
+		agentType: 'acp',
+		...over,
+	});
+	const agent = { toolType: 'acp', customModel: 'house-model-7' };
+
+	it('gets no invented price for a model nobody knows', () => {
+		expect(resolveSessionRangeUsage(rows(), agent)).toMatchObject({
+			costUsd: 0,
+			estimated: false,
+			costReported: false,
+			tokensReported: true,
+		});
+		const lifetime = usage({ inputTokens: 1_000_000 });
+		expect(resolveUsageCost(lifetime, 'house-model-7', 'acp')).toEqual({
+			costUsd: 0,
+			estimated: false,
+		});
+		expect(resolveUsageCost(lifetime, 'house-model-7', 'codex').estimated).toBe(true);
+	});
+
+	it('is priced by a model with a known price, with its cached input counted once', () => {
+		const pricing = resolveModelPricing('gpt-6.2-sol');
+		const read = resolveSessionRangeUsage(rows({ cacheReadTokens: 1_000_000 }), {
+			toolType: 'acp',
+			customModel: 'gpt-6.2-sol',
+		});
+		expect(read.inputTokens).toBe(1_000_000);
+		expect(read.costUsd).toBeCloseTo(pricing.INPUT_PER_MILLION + pricing.CACHE_READ_PER_MILLION);
+		expect(read).toMatchObject({ estimated: true, costReported: true });
+	});
+
+	it('tells a reported zero from no figure', () => {
+		expect(resolveSessionRangeUsage(rows({ costUsd: 0 }), agent).costReported).toBe(true);
+		const costOnly = rows({ inputTokens: 0, costUsd: 0.5 });
+		expect(resolveSessionRangeUsage(costOnly, agent).tokensReported).toBe(false);
+		expect(aggregateRangeUsage({ a: rows(), b: costOnly })).toMatchObject({
+			costReported: true,
+			tokensReported: true,
+		});
+		expect(aggregateRangeUsage({ a: rows() })).toMatchObject({ costReported: false });
+	});
+});

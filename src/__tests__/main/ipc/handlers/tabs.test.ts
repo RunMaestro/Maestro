@@ -16,6 +16,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerTabsHandlers } from '../../../../main/ipc/handlers/tabs';
+import { warmAcpSessionManager } from '../../../../main/process-manager/spawners/WarmAcpSessionManager';
+import {
+	isRemoteEventAllowed,
+	isRemoteMethodAllowed,
+} from '../../../../main/web-server/handlers/bridgeDenyList';
 import { getDispatchCallbackRegistry } from '../../../../main/dispatch-callbacks';
 import {
 	isAiTabRetryPending,
@@ -38,6 +43,7 @@ vi.mock('../../../../main/dispatch-callbacks', () => ({
 type TabClosedListener = (event: unknown, agentId: unknown, tabId: unknown) => void;
 
 const ipc = createIpcMainHarness(ipcMain);
+const safeSend = vi.fn();
 
 describe('tabs IPC handlers', () => {
 	let listener: TabClosedListener;
@@ -53,7 +59,7 @@ describe('tabs IPC handlers', () => {
 			// Structural stand-in: the handler only ever calls cancelForTab.
 		} as unknown as ReturnType<typeof getDispatchCallbackRegistry>);
 
-		registerTabsHandlers();
+		registerTabsHandlers({ safeSend });
 
 		expect(ipc.has('tabs:aiTabClosed')).toBe(true);
 		listener = ipc.get('tabs:aiTabClosed') as unknown as TabClosedListener;
@@ -77,6 +83,18 @@ describe('tabs IPC handlers', () => {
 			listener({}, agentId, tabId);
 		}
 		expect(cancelForTab).not.toHaveBeenCalled();
+	});
+
+	it('tells every client when an ACP tab goes to another mode', () => {
+		const change = { agentId: 'agent-1', tabId: 'tab-7', modeId: 'plan' };
+		warmAcpSessionManager.onTabMode?.(change);
+		expect(safeSend).toHaveBeenCalledWith('tabs:acpModeChanged', change);
+		// A browser gets the event, and may read and set the mode.
+		expect(isRemoteEventAllowed('tabs:acpModeChanged')).toBe(true);
+		for (const channel of ['tabs:getAcpMode', 'tabs:setAcpMode']) {
+			expect(ipc.has(channel)).toBe(true);
+			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		}
 	});
 
 	it('is a no-op when dispatch callbacks are not wired', () => {
@@ -125,7 +143,7 @@ describe('tabs:aiTabRetryState', () => {
 		vi.mocked(getDispatchCallbackRegistry).mockReturnValue({
 			noteRetryState,
 		} as unknown as ReturnType<typeof getDispatchCallbackRegistry>);
-		registerTabsHandlers();
+		registerTabsHandlers({ safeSend });
 		expect(ipc.has('tabs:aiTabRetryState')).toBe(true);
 		listener = ipc.get('tabs:aiTabRetryState') as unknown as RetryStateListener;
 	});

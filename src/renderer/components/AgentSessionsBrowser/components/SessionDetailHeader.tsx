@@ -131,22 +131,26 @@ export const SessionDetailHeader = React.memo(function SessionDetailHeader({
 						style={{ color: theme.colors.textDim }}
 					>
 						<span>{totalMessages} messages</span>
-						<span>•</span>
-						<span
-							className="relative group cursor-default"
-							title={new Date(viewingSession.modifiedAt).toLocaleString()}
-						>
-							{formatRelativeTime(viewingSession.modifiedAt)}
-							<span
-								className="absolute left-0 top-0 opacity-0 group-hover:opacity-100 transition-opacity px-1 rounded whitespace-nowrap pointer-events-none"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									color: theme.colors.textMain,
-								}}
-							>
-								{new Date(viewingSession.modifiedAt).toLocaleString()}
-							</span>
-						</span>
+						{viewingSession.modifiedAt && (
+							<>
+								<span>•</span>
+								<span
+									className="relative group cursor-default"
+									title={new Date(viewingSession.modifiedAt).toLocaleString()}
+								>
+									{formatRelativeTime(viewingSession.modifiedAt)}
+									<span
+										className="absolute left-0 top-0 opacity-0 group-hover:opacity-100 transition-opacity px-1 rounded whitespace-nowrap pointer-events-none"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											color: theme.colors.textMain,
+										}}
+									>
+										{new Date(viewingSession.modifiedAt).toLocaleString()}
+									</span>
+								</span>
+							</>
+						)}
 					</div>
 				</div>
 			</div>

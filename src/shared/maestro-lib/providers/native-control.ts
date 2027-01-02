@@ -1,3 +1,4 @@
+import { getAgentDisplayName } from '../../agentMetadata';
 import type { AgentConfig } from './definitions';
 
 export type HarnessControlMode = 'current' | 'native';
@@ -19,6 +20,12 @@ const ACP_PROVIDERS: Record<string, true> = {
 	grok: true,
 	'qwen3-coder': true,
 	'factory-droid': true,
+	acp: true,
+};
+
+/** Providers with no CLI transport: they run over their native protocol or not at all. */
+const NATIVE_ONLY_PROVIDERS: Record<string, true> = {
+	acp: true,
 };
 
 const NATIVE_STEERING_PROVIDERS: Record<string, true> = {
@@ -82,11 +89,38 @@ export function supportsNativeSteering(toolType: string): boolean {
 	return NATIVE_STEERING_PROVIDERS[toolType] === true;
 }
 
-/** Resolve an untrusted saved mode, falling back to Current for unsupported providers. */
+/** True for a provider with no Current transport, so it has no Control Mode to choose. */
+export function isNativeOnlyProvider(toolType: string): boolean {
+	return NATIVE_ONLY_PROVIDERS[toolType] === true;
+}
+
+/**
+ * Whether this machine can start the provider. One with no program of its own runs the
+ * command its agent names, so looking for the provider's program says nothing about it.
+ */
+export function canStartProvider(agent: { id: string; available: boolean }): boolean {
+	return agent.available || isNativeOnlyProvider(agent.id);
+}
+
+/**
+ * Why this provider may not start on a CLI transport, or undefined when it may.
+ * A path that builds a CLI turn asks before it spawns: a native-only provider's
+ * command would otherwise run as an ordinary program with the prompt as an argument.
+ */
+export function cliTransportRefusal(toolType: string): string | undefined {
+	if (!isNativeOnlyProvider(toolType)) return undefined;
+	return `${getAgentDisplayName(toolType)} runs only over its native protocol, and this kind of run has no native transport. Nothing was started.`;
+}
+
+/**
+ * Resolve an untrusted saved mode, falling back to Current for unsupported providers.
+ * A provider with no CLI transport is Native whatever was saved.
+ */
 export function resolveHarnessControlMode(source: {
 	toolType: string;
 	harnessControlMode?: unknown;
 }): HarnessControlMode {
+	if (isNativeOnlyProvider(source.toolType)) return 'native';
 	return supportsNativeControl(source.toolType) && source.harnessControlMode === 'native'
 		? 'native'
 		: 'current';
@@ -111,6 +145,10 @@ export function buildNativeAcpBaseArgs(
 			return ['--acp', ...permissionArgs];
 		case 'factory-droid':
 			return ['exec', ...permissionArgs, '--output-format', 'acp'];
+		case 'acp':
+			// The agent's own custom args are the whole launch line. Permission mode is
+			// answered over the protocol, never by a flag.
+			return [];
 		default:
 			return null;
 	}

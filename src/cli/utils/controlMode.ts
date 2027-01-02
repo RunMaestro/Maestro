@@ -4,8 +4,10 @@
 // agent into its provider's native protocol.
 
 import { AGENT_IDS } from '../../shared/agentIds';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
 	isHarnessControlMode,
+	isNativeOnlyProvider,
 	supportsNativeControl,
 	type HarnessControlMode,
 } from '../../shared/maestro-lib/providers/native-control';
@@ -24,8 +26,13 @@ export function parseControlMode(raw: string): HarnessControlMode {
  * when it does. The dialogs show Control Mode only for these providers.
  */
 export function controlModeRefusal(toolType: string, agentRef: string): string | undefined {
+	if (isNativeOnlyProvider(toolType)) {
+		return `--control-mode does not apply to ${agentRef}: ${getAgentDisplayName(toolType)} always runs over its native protocol.`;
+	}
 	if (supportsNativeControl(toolType)) return undefined;
-	const supported = AGENT_IDS.filter((id) => supportsNativeControl(id)).join(', ');
+	const supported = AGENT_IDS.filter(
+		(id) => supportsNativeControl(id) && !isNativeOnlyProvider(id)
+	).join(', ');
 	return `--control-mode only applies to agents with native control (${supported}); ${agentRef} is a ${toolType} agent.`;
 }
 

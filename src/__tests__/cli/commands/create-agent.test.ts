@@ -17,6 +17,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 vi.mock('../../../cli/services/storage', () => ({
 	resolveSshRemoteId: vi.fn((ref: string) => ref),
+	readSettingValue: vi.fn(),
 }));
 
 // Mock formatter
@@ -29,7 +30,7 @@ import { createAgent, CREATE_AGENT_TYPES } from '../../../cli/commands/create-ag
 import { AGENT_IDS } from '../../../shared/agentIds';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
-import { resolveSshRemoteId } from '../../../cli/services/storage';
+import { readSettingValue, resolveSshRemoteId } from '../../../cli/services/storage';
 import {
 	AGENT_CREATION_CLI_TIMEOUT_MS,
 	AGENT_CREATION_REPLY_MS,
@@ -444,6 +445,31 @@ describe('create-agent command', () => {
 			expect(parsed.error).toContain('Invalid agent type');
 		});
 
+		it('refuses an ACP agent by feature name, and leaves it off the list, while the feature is off', async () => {
+			await createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true });
+			expect(spies.getJsonOutput().error).toContain('ACP Agents is turned off');
+			expect(withMaestroClient).not.toHaveBeenCalled();
+
+			spies.consoleSpy.mockClear();
+			await createAgent('Bad', { cwd: '/tmp', type: 'invalid-type', json: true });
+			expect(spies.getJsonOutput().error).not.toMatch(/\bacp\b/);
+		});
+
+		it('sends an ACP agent to the desktop once the feature is on', async () => {
+			vi.mocked(readSettingValue).mockReturnValueOnce({ acpAgents: true });
+			vi.mocked(withMaestroClient).mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'acp-1',
+			});
+			await createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true });
+			expect(spies.getJsonOutput()).toMatchObject({
+				success: true,
+				agentId: 'acp-1',
+				notices: [expect.stringContaining('no command yet')],
+			});
+		});
+
 		it('should reject invalid context window', async () => {
 			await createAgent('Bad', { cwd: '/tmp', type: 'claude-code', contextWindow: 'abc' });
 
@@ -833,6 +859,19 @@ describe('create-agent --control-mode', () => {
 		expect(lastJson().error).toContain('is a codex agent');
 	});
 
+	it('refuses a control mode for the ACP agent, which has only one', async () => {
+		vi.mocked(readSettingValue).mockReturnValueOnce({ acpAgents: true });
+		await createAgent('My ACP', {
+			cwd: '/tmp/project',
+			type: 'acp',
+			controlMode: 'current',
+			json: true,
+		});
+
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(lastJson().error).toContain('always runs over its native protocol');
+	});
+
 	it('refuses an unknown value before calling the bridge', async () => {
 		await createAgent('Hermes Bad', {
 			cwd: '/tmp/project',
@@ -879,5 +918,51 @@ describe('create-agent --control-mode', () => {
 		expect(lastJson().success).toBe(false);
 		expect(lastJson().error).toContain('--station');
 		expect(lastJson().error).toContain(flag);
+	});
+});
+
+describe('create-agent --acp-preset', () => {
+	let spies: CliProcessSpies;
+	let sent: Record<string, unknown> | undefined;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		vi.mocked(readSettingValue).mockReturnValue({ acpAgents: true });
+		sent = undefined;
+		mockMaestroClientWith(
+			withMaestroClient,
+			vi.fn(async (payload: Record<string, unknown>) => {
+				sent = payload;
+				return { type: 'create_session_result', success: true, sessionId: 'acp-1' };
+			})
+		);
+	});
+
+	const create = (options: Partial<Parameters<typeof createAgent>[1]>) =>
+		createAgent('My ACP', { cwd: '/tmp', type: 'acp', json: true, ...options });
+
+	it('fills in the command and the arguments of the preset', async () => {
+		await create({ acpPreset: 'goose' });
+		expect(sent).toMatchObject({ acpPresetId: 'goose', customPath: 'goose', customArgs: 'acp' });
+		expect(spies.getJsonOutput()).not.toHaveProperty('notices');
+	});
+
+	it('lets an explicit path and explicit arguments win', async () => {
+		await create({ acpPreset: 'goose', customPath: '/opt/goose', customArgs: 'acp --debug' });
+		expect(sent).toMatchObject({
+			acpPresetId: 'goose',
+			customPath: '/opt/goose',
+			customArgs: 'acp --debug',
+		});
+	});
+
+	it.each([
+		['an unknown id', { acpPreset: 'nope' }, "Unknown ACP preset 'nope'. Known presets: "],
+		['another provider', { acpPreset: 'goose', type: 'codex' }, 'only applies to ACP agents'],
+	])('refuses %s and creates nothing', async (_label, options, message) => {
+		await create(options);
+		expect(sent).toBeUndefined();
+		expect(spies.getJsonOutput().error).toContain(message);
 	});
 });

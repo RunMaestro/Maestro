@@ -23,6 +23,7 @@ import { renameHostedTabSettled } from '../../services/hostedTurns';
 import { useCallback, useEffect } from 'react';
 import type { AdditionalDirectory, ModalSaveOutcome, Session } from '../../types';
 import type { ToolType } from '../../../shared/types';
+import { acpPresetIdFor, type AcpPresetId } from '../../../shared/acp/presets';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -132,7 +133,9 @@ export interface SessionLifecycleReturn {
 		convertProviderHistory?: boolean,
 		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 		cyberAccessProgram?: CodexCyberAccessProgram,
-		remoteBrowserTunnel?: boolean
+		remoteBrowserTunnel?: boolean,
+		/** ACP only: the known agent this one was set up from. */
+		acpPresetId?: AcpPresetId
 	) => void | Promise<void>;
 	/** Rename the currently-selected tab (persists to agent session storage + history) */
 	handleRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
@@ -234,7 +237,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			convertProviderHistory?: boolean,
 			/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
 			cyberAccessProgram?: CodexCyberAccessProgram,
-			remoteBrowserTunnel?: boolean
+			remoteBrowserTunnel?: boolean,
+			/** ACP only: the known agent this one was set up from. */
+			acpPresetId?: AcpPresetId
 		) => {
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
@@ -330,6 +335,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 						(toolType ?? s.toolType) === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
 							? cyberAccessProgram
 							: undefined,
+					acpPresetId: acpPresetIdFor(toolType ?? s.toolType, acpPresetId),
 					// On is the default and is stored as unset.
 					remoteBrowserTunnel: remoteBrowserTunnel === false ? false : undefined,
 				};

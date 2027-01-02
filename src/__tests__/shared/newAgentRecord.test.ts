@@ -181,6 +181,14 @@ describe('buildDuplicateAgentInput', () => {
 		});
 	});
 
+	it('keeps the ACP preset of an ACP agent and drops a stray one on another provider', () => {
+		const acp = buildDuplicateAgentInput({ ...source, toolType: 'acp', acpPresetId: 'goose' });
+		expect(acp.acpPresetId).toBe('goose');
+		expect('acpPresetId' in buildDuplicateAgentInput({ ...source, acpPresetId: 'goose' })).toBe(
+			false
+		);
+	});
+
 	it('keeps an explicit Adaptive Mode off and drops its refinements', () => {
 		const input = buildDuplicateAgentInput({
 			...source,
@@ -285,9 +293,15 @@ describe('duplicate agent helpers', () => {
 		expect(defaultDuplicateAgentName('Alpha')).toBe('Alpha (Copy)');
 	});
 
-	it('refuses only the Pianola manager', () => {
-		expect(duplicateAgentBlocker({ isPianola: true })).toMatch(/Pianola/);
-		expect(duplicateAgentBlocker({ isPianola: false })).toBeNull();
-		expect(duplicateAgentBlocker({})).toBeNull();
+	it('refuses the Pianola manager', () => {
+		const toolType = 'claude-code';
+		expect(duplicateAgentBlocker({ toolType, isPianola: true }, {})).toMatch(/Pianola/);
+		expect(duplicateAgentBlocker({ toolType, isPianola: false }, {})).toBeNull();
+		expect(duplicateAgentBlocker({ toolType }, {})).toBeNull();
+	});
+
+	it('refuses an agent whose provider is switched off, since no picker offers it', () => {
+		expect(duplicateAgentBlocker({ toolType: 'acp' }, {})).toMatch(/ACP Agents/);
+		expect(duplicateAgentBlocker({ toolType: 'acp' }, { acpAgents: true })).toBeNull();
 	});
 });

@@ -49,6 +49,41 @@ export interface McpServerSpec {
 	env?: Record<string, string>;
 }
 
+/**
+ * The bridge to the running app's plugin tools (`maestro-cli mcp serve`), which every
+ * transport launches the same way. It carries the path of the run proof, never the proof.
+ */
+export function pluginBridgeServerSpec(options: {
+	/** This Electron or Node binary. */
+	execPath: string;
+	cliScriptPath: string;
+	runProofFile: string;
+	/** The host's own environment. */
+	hostEnv: Readonly<Record<string, string | undefined>>;
+	/** Named in the bridge's diagnostics only. */
+	tabId?: string;
+}): McpServerSpec {
+	const { MAESTRO_USER_DATA, XDG_CONFIG_HOME } = options.hostEnv;
+	return {
+		command: options.execPath,
+		args: [
+			options.cliScriptPath,
+			'mcp',
+			'serve',
+			...(options.tabId ? ['--tab', options.tabId] : []),
+		],
+		env: {
+			ELECTRON_RUN_AS_NODE: '1',
+			MAESTRO_PLUGIN_RUN_TOKEN_FILE: options.runProofFile,
+			// An agent's MCP client forwards only a sanitized environment to the bridge.
+			// Without the data-dir overrides the app itself honors, a custom-data-dir or dev
+			// install would look for the wrong discovery file and advertise no tools.
+			...(MAESTRO_USER_DATA ? { MAESTRO_USER_DATA } : {}),
+			...(XDG_CONFIG_HOME ? { XDG_CONFIG_HOME } : {}),
+		},
+	};
+}
+
 /** Declares how an agent ingests an ephemeral MCP server config. Lives on the
  *  agent definition so adding an agent is a data change, not new code. */
 export interface McpConfigCapability {
@@ -506,6 +541,9 @@ export function buildMcpInjection(
  * authoring time.
  */
 export const MCP_CONFIG_BY_AGENT: Record<string, McpConfigCapability> = {
+	// acp: absent on purpose. Its servers go over the protocol when a session opens
+	// (`openAcpSession()`), and an agent may refuse them, so a run that requires
+	// plugin tools cannot rely on it.
 	// Verified against the installed CLIs.
 	'claude-code': { strategy: 'claude-mcp-config', verified: true },
 	codex: { strategy: 'codex-config-override', verified: true },

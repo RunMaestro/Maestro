@@ -695,6 +695,39 @@ describe('checkCueReadiness', () => {
 	});
 });
 
+describe('an ACP agent', () => {
+	const check = (root: string, overrides: Partial<SessionInfo>, encoreFeatures?: unknown) =>
+		checkCueReadiness(
+			inputs({
+				sessions: [agent({ id: 'mine', projectRoot: root, toolType: 'acp', ...overrides })],
+				encoreFeatures,
+				probes: {
+					findAgentOwnCommand: async (command) => (command === 'here' ? '/bin/here' : undefined),
+				},
+			})
+		);
+	const yaml = beat('tick');
+	const on = { acpAgents: true };
+
+	it('is ready when its own command is on this machine', async () => {
+		const report = await check(workspace('acp-ok', yaml), { customPath: 'here' }, on);
+		expect(report.gaps).toEqual([]);
+	});
+
+	it('names what is missing: the feature, the command, the program', async () => {
+		const root = workspace('acp-gaps', yaml);
+		const kinds = async (...args: [Partial<SessionInfo>, unknown?]) =>
+			(await check(root, ...args)).gaps.map(({ kind, message }) => [kind, message]);
+		expect(await kinds({ customPath: 'here' })).toEqual([
+			['unsupported-provider', expect.stringContaining('ACP Agents')],
+		]);
+		expect(await kinds({}, on)).toEqual([['unsupported-provider', expect.any(String)]]);
+		expect(await kinds({ customPath: 'gone' }, on)).toEqual([
+			['binary-missing', expect.stringContaining('"gone"')],
+		]);
+	});
+});
+
 describe('buildCueReadinessInputs', () => {
 	const coder = { id: 'a1', name: 'Coder', toolType: 'codex', projectRoot: '/p' } as SessionInfo;
 	const pianola = { ...coder, id: 'pi', name: 'Pianola', isPianola: true } as SessionInfo;
@@ -711,6 +744,13 @@ describe('buildCueReadinessInputs', () => {
 		expect(
 			buildCueReadinessInputs(source({ encoreFeatures: () => ({ pianola: true }) })).sessions
 		).toEqual([coder, pianola]);
+	});
+
+	it('passes the features through, which say whether a provider may run', () => {
+		const encoreFeatures = { acpAgents: true };
+		expect(
+			buildCueReadinessInputs(source({ encoreFeatures: () => encoreFeatures })).encoreFeatures
+		).toEqual(encoreFeatures);
 	});
 
 	it('passes the provider configs through as stored', () => {

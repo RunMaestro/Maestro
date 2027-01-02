@@ -1,5 +1,16 @@
+import { asRecord } from '../../../typeGuards';
 import type { ToolType, AgentError } from '../../../types';
-import type { AgentOutputParser, ParsedEvent } from '../../parsers/agent-output-parser';
+import type {
+	AgentOutputParser,
+	AnnouncedSlashCommand,
+	ParsedEvent,
+} from '../../parsers/agent-output-parser';
+import { BaseOutputParser } from '../../parsers/base-output-parser';
+import type { TurnTerminal } from '../../streaming/turn-outcome';
+
+function isAnnouncedCommand(command: unknown): command is AnnouncedSlashCommand {
+	return typeof command === 'string' || typeof asRecord(command)?.name === 'string';
+}
 
 /** Normalized parser for ACP's translated JSONL, independent of the underlying harness. */
 export class AcpOutputParser implements AgentOutputParser {
@@ -42,6 +53,7 @@ export class AcpOutputParser implements AgentOutputParser {
 					toolCallId: typeof event.toolCallId === 'string' ? event.toolCallId : undefined,
 					toolName: typeof event.toolName === 'string' ? event.toolName : 'tool',
 					toolState: event.state,
+					...(event.changed === true ? { toolStateChanged: true } : {}),
 					raw,
 				};
 			case 'acp.commands':
@@ -49,7 +61,7 @@ export class AcpOutputParser implements AgentOutputParser {
 					type: 'init',
 					sessionId,
 					slashCommands: Array.isArray(event.commands)
-						? event.commands.filter((command): command is string => typeof command === 'string')
+						? event.commands.filter(isAnnouncedCommand)
 						: [],
 					raw,
 				};
@@ -68,6 +80,10 @@ export class AcpOutputParser implements AgentOutputParser {
 							? { inputCacheWriteTokens: usage.inputCacheWriteTokens }
 							: {}),
 						reasoningTokens: typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0,
+						// Only the `acp` provider can speak for an agent whose reports are unknown.
+						...(this.agentId === 'acp' && typeof usage.inputTokens !== 'number'
+							? { tokensReported: false as const }
+							: {}),
 						contextWindow:
 							typeof usage.contextWindow === 'number' ? usage.contextWindow : undefined,
 						contextWindowReported: typeof usage.contextWindow === 'number',
@@ -87,21 +103,34 @@ export class AcpOutputParser implements AgentOutputParser {
 					raw,
 				};
 			}
-			case 'acp.result':
+			case 'acp.result': {
+				// Set for `acp` only. It says how the turn ended, so a turn that stopped early is
+				// still a result and keeps the answer it has.
+				const terminal = event.terminal as TurnTerminal | undefined;
 				return {
 					type:
-						event.stopReason === 'end_turn' || event.stopReason === 'cancelled'
+						terminal || event.stopReason === 'end_turn' || event.stopReason === 'cancelled'
 							? 'result'
 							: 'error',
 					sessionId,
 					text: typeof event.text === 'string' ? event.text : '',
+					...(terminal ? { terminal } : {}),
 					raw,
 				};
+			}
 			case 'acp.error':
 				return {
 					type: 'error',
 					sessionId,
 					text: typeof event.message === 'string' ? event.message : 'ACP transport failed',
+					raw,
+				};
+			// Maestro's own word to the user, such as a conversation that had to start over.
+			case 'acp.notice':
+				return {
+					type: 'warning',
+					sessionId,
+					text: typeof event.text === 'string' ? event.text : '',
 					raw,
 				};
 			case 'acp.system':
@@ -127,7 +156,7 @@ export class AcpOutputParser implements AgentOutputParser {
 	}
 
 	/** Extract dynamically discovered slash commands from an ACP init event. */
-	extractSlashCommands(event: ParsedEvent): string[] | null {
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null {
 		return event.slashCommands ?? null;
 	}
 
@@ -144,5 +173,35 @@ export class AcpOutputParser implements AgentOutputParser {
 	/** Delegate exit-code classification to the fallback parser when present. */
 	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
 		return this.delegate?.detectErrorFromExit(exitCode, stderr, stdout) ?? null;
+	}
+}
+
+/**
+ * The `acp` provider's parser. The events are the same translated JSONL, but no
+ * CLI parser exists to delegate to, so it classifies the agent's errors itself
+ * with the provider's own patterns.
+ */
+export class AcpAgentOutputParser extends BaseOutputParser {
+	readonly agentId = 'acp' as const;
+	protected override readonly exitAgentLabel = 'ACP agent';
+	private readonly events = new AcpOutputParser(this.agentId);
+
+	/** Malformed output is dropped, never shown as answer text. */
+	override parseJsonLine(line: string): ParsedEvent | null {
+		return this.events.parseJsonLine(line);
+	}
+
+	parseJsonObject(raw: unknown): ParsedEvent | null {
+		return this.events.parseJsonObject(raw);
+	}
+
+	/** Only an `acp.error` event is an error: answer and tool text is never scanned. */
+	detectErrorFromParsed(parsed: unknown): AgentError | null {
+		const event = this.events.parseJsonObject(parsed);
+		if ((parsed as { type?: unknown } | null)?.type !== 'acp.error' || !event?.text) return null;
+		return this.classifyErrorText(event.text, {
+			parsedJson: parsed,
+			matchOptions: { minLength: 0 },
+		});
 	}
 }

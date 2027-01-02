@@ -177,6 +177,16 @@ describe('planSessionTurn', () => {
 		expect(planned).toMatchObject({ ok: false, reason: 'no-batch-mode' });
 	});
 
+	it('refuses a provider that has no CLI transport, instead of running its command', async () => {
+		const planned = await planSessionTurn(request({ agentId: 'acp', command: '/bin/agent' }));
+
+		expect(planned).toMatchObject({
+			ok: false,
+			reason: 'no-batch-mode',
+			error: expect.stringContaining('native protocol'),
+		});
+	});
+
 	it('refuses to resume a provider that cannot', async () => {
 		const planned = await planSessionTurn(
 			request({ agentId: 'hermes', resumeSessionId: SESSION_ID })

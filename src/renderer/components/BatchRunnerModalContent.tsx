@@ -260,7 +260,10 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 	} = useAgentModelEffortOptions(
 		discoveryProvider,
 		discoveryContext,
-		{ sessionSshRemoteConfig: discoverySession?.sessionSshRemoteConfig },
+		// An ACP agent's lists need the agent itself. This modal does not narrow Codex's.
+		discoveryProvider === 'acp'
+			? (discoverySession ?? worktreeParentSession)
+			: { sessionSshRemoteConfig: discoverySession?.sessionSshRemoteConfig },
 		// The levels the run's model takes: its own pick, else the agent's model.
 		{ model: runModel || discoverySession?.customModel }
 	);

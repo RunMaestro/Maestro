@@ -36,6 +36,8 @@ export const SessionDetailStatsPanel = React.memo(function SessionDetailStatsPan
 }: SessionDetailStatsPanelProps) {
 	const totalTokens =
 		storedReportedInputTokens(agentId, viewingSession) + viewingSession.outputTokens;
+	// An ACP agent tells none of these figures, and zeros would read as facts.
+	if (viewingSession.messageCount === 0 && viewingSession.sizeBytes === 0) return null;
 	const usagePercent = (totalTokens / FALLBACK_CONTEXT_WINDOW) * 100;
 	const contextColor =
 		usagePercent >= 90

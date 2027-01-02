@@ -446,6 +446,21 @@ describe('useSessionCrud', () => {
 			expect(session.customEffort).toBe('high');
 		});
 
+		it.each([
+			['acp', 'goose'],
+			['claude-code', undefined],
+		])('stores the ACP preset on a new %s agent as %s', async (agentId, expected) => {
+			const { result } = renderHook(() => useSessionCrud(createDeps()));
+			const args: unknown[] = [agentId, '/test/project', 'Agent'];
+			args[25] = 'goose';
+			await act(async () => {
+				await result.current.createNewSession(
+					...(args as Parameters<typeof result.current.createNewSession>)
+				);
+			});
+			expect(useSessionStore.getState().sessions[0].acpPresetId).toBe(expected);
+		});
+
 		it('inherits groupId on the new session when provided (issue #827)', async () => {
 			const deps = createDeps();
 			const { result } = renderHook(() => useSessionCrud(deps));

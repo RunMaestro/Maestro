@@ -10,6 +10,7 @@ import type { DataListenerHandle } from './data-listener';
 import { capabilitySnapshots } from '../agents/capability-snapshot';
 import { noteEffortRejection, parseAgentErrorEffortRejection } from '../../shared/effortRejection';
 import { isLadderEffortValue } from '../../shared/modelTiers';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { captureMessage } from '../utils/sentry';
 
 /**
@@ -92,7 +93,14 @@ export function setupErrorListener(
 		// subsequent successful detect / spawn clears it. When the spawn was
 		// SSH-backed, the AgentError payload carries the remote UUID so the
 		// per-remote pill flips, not the local one.
-		if (agentError.type === 'auth_expired' && agentError.agentId) {
+		//
+		// `acp` is left out: its agents are different programs with their own
+		// sign-ins, so there is no provider-wide status for one of them to flip.
+		if (
+			agentError.type === 'auth_expired' &&
+			agentError.agentId &&
+			!isNativeOnlyProvider(agentError.agentId)
+		) {
 			capabilitySnapshots.markAuthRequired(
 				agentError.agentId,
 				agentError.message,

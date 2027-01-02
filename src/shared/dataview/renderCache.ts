@@ -10,7 +10,7 @@
  * arrive as `dataview:changed`, and a vault's Rebuild Index drops every cached output under that vault.
  */
 
-import { cyrb53 } from './vendor/util/hash';
+import { textFingerprint } from '../textFingerprint';
 
 /** The blocks the cache holds: DQL, Obsidian Tasks, and DataviewJS. */
 export type DataviewRenderKind = 'dataview' | 'tasks' | 'dataviewjs';
@@ -127,12 +127,9 @@ export interface DataviewJsCachedOutput {
 	omittedListPages?: number;
 }
 
-/**
- * A fingerprint of a note's text: two 53-bit cyrb53 hashes and the length. Fast enough to run on every
- * render of a large note, and a collision needs both hashes and the length to agree.
- */
+/** A fingerprint of a note's text, as rendered. */
 export function dataviewContentHash(content: string): string {
-	return `${cyrb53(content).toString(36)}.${cyrb53(content, 0x9e3779b9).toString(36)}.${content.length}`;
+	return textFingerprint(content);
 }
 
 /** Whether a cached value is a {@link DataviewJsCachedOutput}. */

@@ -876,6 +876,71 @@ describe('agentSessions IPC handlers', () => {
 		});
 	});
 
+	describe('a provider whose sessions belong to one agent', () => {
+		const owner = createMockSession({ id: 'acp-1', toolType: 'acp', cwd: '/test' });
+		const page = { messages: [], total: 0, hasMore: false };
+		const storage = {
+			agentId: 'acp',
+			listSessions: vi.fn(),
+			listSessionsPaginated: vi.fn(),
+			readSessionMessages: vi.fn(),
+			searchSessions: vi.fn(),
+			deleteMessagePair: vi.fn(),
+		};
+		const calls: Array<[string, (ownerAgentId?: string) => unknown[]]> = [
+			['list', (ownerAgentId) => ['acp', '/test', undefined, ownerAgentId]],
+			['listPaginated', (ownerAgentId) => ['acp', '/test', { ownerAgentId }]],
+			['read', (ownerAgentId) => ['acp', '/test', 's1', { ownerAgentId }]],
+			['search', (ownerAgentId) => ['acp', '/test', 'hi', 'all', undefined, ownerAgentId]],
+			[
+				'deleteMessagePair',
+				(ownerAgentId) => ['acp', '/test', 's1', 'm1', 'hi', undefined, ownerAgentId],
+			],
+		];
+
+		beforeEach(() => {
+			storage.listSessions.mockResolvedValue([]);
+			storage.listSessionsPaginated.mockResolvedValue({
+				sessions: [],
+				hasMore: false,
+				totalCount: 0,
+				nextCursor: null,
+			});
+			storage.readSessionMessages.mockResolvedValue(page);
+			storage.searchSessions.mockResolvedValue([]);
+			storage.deleteMessagePair.mockResolvedValue({ success: false, error: 'It still has this.' });
+			vi.mocked(getLiveSessions).mockReturnValue([
+				owner,
+				createMockSession({ id: 'claude-1', toolType: 'claude-code' }),
+			] as never);
+			vi.mocked(agentSessionStorage.getSessionStorage).mockImplementation((subject) =>
+				subject === owner ? (storage as unknown as agentSessionStorage.AgentSessionStorage) : null
+			);
+		});
+
+		it.each(calls)('%s asks the storage of the owner', async (channel, argsOf) => {
+			await handlers.get(`agentSessions:${channel}`)!({} as any, ...argsOf('acp-1'));
+			expect(agentSessionStorage.getSessionStorage).toHaveBeenLastCalledWith(owner);
+		});
+
+		it('answers a delete in the words of that storage', async () => {
+			const result = await handlers.get('agentSessions:deleteMessagePair')!(
+				{} as any,
+				...['acp', '/test', 's1', 'm1', 'hi', undefined, 'acp-1']
+			);
+			expect(result).toEqual({ success: false, error: 'It still has this.' });
+		});
+
+		it.each(calls)('%s finds nothing without the right owner', async (channel, argsOf) => {
+			for (const ownerAgentId of [undefined, 'gone', 'claude-1']) {
+				await handlers.get(`agentSessions:${channel}`)!({} as any, ...argsOf(ownerAgentId));
+			}
+			expect(agentSessionStorage.getSessionStorage).not.toHaveBeenCalledWith(
+				expect.objectContaining({ id: expect.anything() })
+			);
+		});
+	});
+
 	describe('agentSessions:getPath', () => {
 		it('should return session path from storage', async () => {
 			const mockStorage = {

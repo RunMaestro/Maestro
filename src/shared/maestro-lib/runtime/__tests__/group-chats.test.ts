@@ -856,6 +856,20 @@ describe('runtime group chats', () => {
 			expect(value(await runtime.groupChats.list())).toEqual([]);
 		});
 
+		it('refuses a moderator that this host has no transport for', async () => {
+			const runtime = await start();
+			const error = errorOf(
+				await runtime.groupChats.create({
+					name: 'Room',
+					participantIds: ['a1'],
+					moderatorProvider: 'acp',
+				})
+			);
+			expect(error.code).toBe('invalid');
+			expect(error.message).toMatch(/native protocol/);
+			expect(value(await runtime.groupChats.list())).toEqual([]);
+		});
+
 		it('refuses a name two agents answer to, so a mention picks out one', async () => {
 			const runtime = await start(ROUND, [
 				agentRecord('a1', 'Review Bot', work),

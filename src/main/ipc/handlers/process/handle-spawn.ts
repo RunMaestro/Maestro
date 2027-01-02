@@ -37,9 +37,17 @@ import {
 	mcpInjectionProblem,
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
+	pluginBridgeServerSpec,
 	type NativeMcpConfigFacts,
 } from '../../../../shared/plugins/mcp-agent-config';
 import { parse as parseToml } from 'smol-toml';
+import { resolveAgentOwnCommand } from '../../../../shared/maestro-lib/launch/agent-binary';
+import {
+	acpSpawnAudience,
+	acpTurnFields,
+	type SavedAcpAgent,
+} from '../../../agents/acp-background-turn';
+import { openAcpMcpServers } from '../../../agents/acp-mcp-servers';
 import { presentDirectories } from '../../../../shared/maestro-lib/launch/cwd';
 import type { InteractiveReplayController } from '../../../agents/claude-interactive-replay';
 import type {
@@ -87,6 +95,7 @@ import {
 	isAgentDormant,
 	isPianolaEnabled,
 } from '../../../../shared/agentVisibility';
+import { providerDisabledReason } from '../../../../shared/providerEncoreGate';
 import { readSupervisorTargets } from '../../../pianola/pianola-store-main';
 import { isWebContentsAvailable } from '../../../utils/safe-send';
 import {
@@ -127,6 +136,7 @@ import {
 	antigravityRunsOnAcp,
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
+	isNativeOnlyProvider,
 	nativeRpcProtocol,
 } from '../../../../shared/maestro-lib/providers/native-control';
 import {
@@ -489,14 +499,14 @@ async function handleProcessSpawnImpl(
 	}
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 	const getStoredSessions = () =>
-		deps.sessionsStore.get('sessions', []) as Array<{
-			id?: string;
-			toolType?: string;
-			projectKnowledge?: unknown;
-			isPianola?: boolean;
-			providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
-			aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
-		}>;
+		deps.sessionsStore.get('sessions', []) as Array<
+			SavedAcpAgent & {
+				projectKnowledge?: unknown;
+				isPianola?: boolean;
+				providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
+				aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
+			}
+		>;
 	const migrationAgentId = config.sessionId.replace(/-ai(?:-.+)?$/, '');
 	const migrationAgent = getStoredSessions().find((s) => s.id === migrationAgentId);
 	// A dormant agent (Pianola with its Encore flag off) never runs: it stays in
@@ -505,6 +515,9 @@ async function handleProcessSpawnImpl(
 	if (isAgentDormant(migrationAgent, encoreFeatures)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
+	// The agent stays listed while its provider's Encore Feature is off, so say why it will not run.
+	const providerOff = providerDisabledReason(config.toolType, encoreFeatures);
+	if (providerOff) return refuseSpawn(providerOff, { withError: true });
 	if (config.toolType !== 'terminal' && migrationHoldsTurns(migrationAgent?.providerMigration)) {
 		throw new Error(
 			'Provider migration is pending; the next turn remains queued until migration settles'
@@ -526,7 +539,12 @@ async function handleProcessSpawnImpl(
 		);
 	}
 	let invalidLocalCustomPath = false;
-	if (config.sessionCustomPath && !config.sessionSshRemoteConfig?.enabled) {
+	if (isNativeOnlyProvider(config.toolType) && !config.sessionSshRemoteConfig?.enabled) {
+		// The agent's own command is the only program there is, found or not.
+		const command = await resolveAgentOwnCommand(config.sessionCustomPath ?? '');
+		signal.throwIfAborted();
+		config = { ...config, command, sessionCustomPath: command || undefined };
+	} else if (config.sessionCustomPath && !config.sessionSshRemoteConfig?.enabled) {
 		const requestedCustomPath = config.sessionCustomPath;
 		const detection = await checkCustomPath(requestedCustomPath);
 		signal.throwIfAborted();
@@ -929,6 +947,10 @@ async function handleProcessSpawnImpl(
 	}
 
 	const callerTabId = config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1];
+	const isChatTabTurn = !!callerTabId && config.sessionId === `${baseSessionId}-ai-${callerTabId}`;
+	// An `acp` agent may hold a conversation only while its process lives, so a chat tab
+	// keeps one. Auto Run, synopsis and forced-parallel turns get a process of their own.
+	const persistentNativeProcess = isNativeOnlyProvider(config.toolType) && isChatTabTurn;
 	if (config.toolType !== 'terminal') {
 		// Kept for a dispatch from a CLI too old to send the run id beside
 		// `--notify-on-complete`: main still hands that result to the run.
@@ -998,37 +1020,54 @@ async function handleProcessSpawnImpl(
 	// Clear inherited/configured delivery paths. Only this host may issue one,
 	// and an SSH process cannot use a local private file or localhost bridge.
 	effectiveCustomEnvVars = { ...effectiveCustomEnvVars, [CALLER_RUN_PROOF_FILE_ENV_VAR]: '' };
-	if (
-		config.toolType !== 'terminal' &&
-		!isSshEnabled &&
-		callerTabId &&
-		config.sessionId === `${baseSessionId}-ai-${callerTabId}` &&
-		callerAgentExists()
-	) {
+	const issueCallerRunProof = (
+		authority: Parameters<typeof hostCallerRuns.issue>[1]
+	): PluginToolRunProofFile | undefined => {
+		if (!isChatTabTurn || isSshEnabled || !callerAgentExists()) return undefined;
 		try {
-			callerRunProof = hostCallerRuns.issue(
+			return hostCallerRuns.issue(
 				{ agentId: baseSessionId, tabId: callerTabId, spawnGeneration: callerSpawnGeneration },
-				{
-					signal,
-					unattended: config.querySource !== 'user',
-					assertActive: () => {
-						if (
-							!callerAgentExists() ||
-							(spawnReturned &&
-								(!callerProcess || processManager.get(config.sessionId) !== callerProcess))
-						)
-							throw new Error('CallerRunUnavailable');
-					},
-				},
+				authority,
 				app.getPath('userData')
 			);
-			effectiveCustomEnvVars[CALLER_RUN_PROOF_FILE_ENV_VAR] = callerRunProof.runTokenFile;
-			signal.addEventListener('abort', cleanupRunProofs, { once: true });
 		} catch (error) {
 			if (!(error instanceof PluginAuthorityError)) throw error;
 			// Unsupported private storage leaves a normal human turn unverified
 			// for admission. Never substitute env IDs or expose a raw path/error.
 			logger.warn('Caller run identity unavailable', LOG_CONTEXT);
+			return undefined;
+		}
+	};
+	// A process that outlives the turn needs a proof that does too. Without one the host
+	// would take its `maestro-cli` calls for a person's. The process owner asks for it at
+	// launch and revokes it when the process ends. Turns of any source share the process,
+	// so none of them counts as attended.
+	const issueProcessCallerProof = persistentNativeProcess
+		? () =>
+				issueCallerRunProof({
+					signal: new AbortController().signal,
+					unattended: true,
+					assertActive: () => {
+						if (!callerAgentExists()) throw new Error('CallerRunUnavailable');
+					},
+				})
+		: undefined;
+	if (config.toolType !== 'terminal' && !persistentNativeProcess) {
+		callerRunProof = issueCallerRunProof({
+			signal,
+			unattended: config.querySource !== 'user',
+			assertActive: () => {
+				if (
+					!callerAgentExists() ||
+					(spawnReturned &&
+						(!callerProcess || processManager.get(config.sessionId) !== callerProcess))
+				)
+					throw new Error('CallerRunUnavailable');
+			},
+		});
+		if (callerRunProof) {
+			effectiveCustomEnvVars[CALLER_RUN_PROOF_FILE_ENV_VAR] = callerRunProof.runTokenFile;
+			signal.addEventListener('abort', cleanupRunProofs, { once: true });
 		}
 	}
 	// MCP plugin tools remain gated separately. Only verified local provider
@@ -1076,23 +1115,13 @@ async function handleProcessSpawnImpl(
 				cleanupRunProofs();
 				throw error;
 			}
-			const mcpSpec = {
-				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', baseSessionId],
-				env: {
-					ELECTRON_RUN_AS_NODE: '1',
-					MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
-					// The agent's MCP client forwards only a sanitized env subset to
-					// the spawned bridge; forward the data-dir overrides the app
-					// itself honors so the bridge resolves the SAME discovery file
-					// (else custom-data-dir / dev installs silently connect nowhere
-					// and advertise zero tools).
-					...(process.env.MAESTRO_USER_DATA
-						? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-						: {}),
-					...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
-				},
-			};
+			const mcpSpec = pluginBridgeServerSpec({
+				execPath: process.execPath,
+				cliScriptPath: resolveMaestroCliScriptPath(),
+				runProofFile: pluginRunProofFile,
+				hostEnv: process.env,
+				tabId: baseSessionId,
+			});
 			// Cheap pure pre-build to learn whether this strategy needs temp
 			// files; only then allocate a unique per-spawn dir (so concurrent
 			// spawns never share/clobber a config) and rebuild with real paths.
@@ -1243,7 +1272,8 @@ async function handleProcessSpawnImpl(
 		);
 	}
 
-	if (harnessControlMode === 'native' && isSshEnabled) {
+	// An ACP agent has no other transport, and its launch below runs it on the remote.
+	if (harnessControlMode === 'native' && isSshEnabled && !isNativeOnlyProvider(config.toolType)) {
 		return refuseSpawn(
 			'Native ACP control is currently local-only. Disable SSH or select the current transport.',
 			{ cleanup: true }
@@ -1522,8 +1552,11 @@ async function handleProcessSpawnImpl(
 		shellToUse,
 		settingsStore,
 		codexTransport,
+		acpArgs: isNativeOnlyProvider(config.toolType) ? nativeAcpArgs : undefined,
 	});
 	signal.throwIfAborted();
+	if (sshWrap.refusal) return refuseSpawn(sshWrap.refusal, { cleanup: true });
+	const { acpSsh } = sshWrap;
 	const sshStdinScript = sshWrap.sshStdinScript;
 	const sshRemoteCommand = sshWrap.sshRemoteCommand;
 	commandToSpawn = sshWrap.commandToSpawn;
@@ -1759,6 +1792,8 @@ async function handleProcessSpawnImpl(
 	const { expectedGrokSpawnSelection: _checkedGrokSelection, ...spawnConfig } = config;
 	if (signal.aborted) throw new Error('Agent run cancelled');
 	if (promptArtifact) delete spawnConfig.appendSystemPrompt;
+	// By prefix too: Auto Run, a synopsis and the Cue assistant run under ids of their own.
+	const acpAgent = findOwningSessionRecord(getStoredSessions(), config.sessionId, baseSessionId);
 	const finalSpawnConfig: ProcessSpawnConfig = {
 		...spawnConfig,
 		// The launch plan's permission decision, host-authoritative:
@@ -1775,7 +1810,8 @@ async function handleProcessSpawnImpl(
 		requiresPty: sshRemoteUsed ? false : agent?.requiresPty,
 		// For SSH, prompt is included in the stdin script, not passed separately
 		// For local execution, pass prompt (with system prompt embedded for non-append-system-prompt agents)
-		prompt: sshRemoteUsed || promptArtifact ? undefined : effectivePrompt,
+		// An ACP agent takes its prompt over the protocol, on a remote as well.
+		prompt: (sshRemoteUsed && !acpSsh) || promptArtifact ? undefined : effectivePrompt,
 		promptArtifact,
 		images: promptArtifact ? undefined : config.images,
 		// Host-authoritative (see above): overrides whatever the caller sent.
@@ -1792,10 +1828,33 @@ async function handleProcessSpawnImpl(
 		imageArgs: promptArtifact ? undefined : agent?.imageArgs, // Function to build image CLI args (for Codex, OpenCode)
 		imagePromptBuilder: promptArtifact ? undefined : agent?.imagePromptBuilder, // Function to embed image refs into prompts (for Copilot)
 		harnessControlMode,
-		nativeAcpArgs,
+		nativeAcpArgs: acpSsh?.args ?? nativeAcpArgs,
+		acpSsh,
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
 		ompWorkbenchWarmRpc,
+		persistentNativeProcess,
+		issueProcessCallerProof,
+		openAcpMcpServers:
+			config.toolType === 'acp'
+				? () =>
+						openAcpMcpServers({
+							onRemote: acpSsh !== undefined,
+							agentId: baseSessionId,
+							agentExists: callerAgentExists(),
+							coworkingEnabled: isEncoreFeatureEnabled(settingsStore, 'coworking'),
+							// Turns of any source share a process that stays open.
+							unattended: persistentNativeProcess || config.querySource !== 'user',
+							processBinding:
+								persistentNativeProcess && callerTabId
+									? {
+											agentId: baseSessionId,
+											tabId: callerTabId,
+											spawnGeneration: callerSpawnGeneration,
+										}
+									: undefined,
+						})
+				: undefined,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {
@@ -1803,6 +1862,18 @@ async function handleProcessSpawnImpl(
 					effort: configResolution.effort ?? config.sessionCustomEffort,
 					permissionMode: effectivePermissionMode,
 				}
+			: {}),
+		...(config.toolType === 'acp'
+			? acpTurnFields({
+					savedAgent: acpAgent,
+					permissionMode: requestedPermissionMode(config),
+					audience: acpSpawnAudience({
+						tabId: callerTabId,
+						querySource: config.querySource,
+						savedAgent: acpAgent,
+					}),
+					sshRemoteId: sshRemoteUsed?.id,
+				})
 			: {}),
 		promptArgs: promptArtifact ? undefined : agent?.promptArgs, // Function to build prompt args (e.g., ['-p', prompt] for OpenCode)
 		promptFileArgs: promptArtifact ? undefined : agent?.promptFileArgs, // Prompt-in-a-file delivery for CLIs that accept it (omp @path)

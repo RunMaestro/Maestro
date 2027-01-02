@@ -73,6 +73,7 @@ export const SHARED_MODULES = new Map([
 	],
 	[normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/host.ts')), 'maestroLibHost'],
 	[normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/store/io.ts')), 'storeIo'],
+	[normalizeFsKey(path.join(rootDir, 'src/shared/acp/capabilities.ts')), 'acpCapabilities'],
 	[normalizeFsKey(path.join(rootDir, 'src/cli/output/formatter.ts')), 'formatter'],
 	[normalizeFsKey(path.join(rootDir, 'src/cli/exit-codes.ts')), 'exitCodes'],
 ]);

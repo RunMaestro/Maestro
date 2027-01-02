@@ -2,6 +2,8 @@ import { useCallback, useMemo, useState } from 'react';
 import { ListChecks, RefreshCw, Search, X } from 'lucide-react';
 import { AGENT_RUN_STATUSES, KNOWN_AGENT_RUN_PROVIDERS } from '../../../shared/agent-run';
 import type { CampaignTask } from '../../../shared/campaign';
+import { enabledProviderIds } from '../../../shared/providerEncoreGate';
+import { useSettingsStore } from '../../stores/settingsStore';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Modal } from '../ui/Modal';
@@ -69,11 +71,14 @@ function AgentRunDashboardBody({
 	} = useAgentRun({ runs: { limit: RUN_LIMIT }, campaigns: { limit: CAMPAIGN_LIMIT } });
 
 	const normalizedSearch = search.trim().toLowerCase();
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const providerOptions = useMemo(() => {
-		const providers = new Set<string>(KNOWN_AGENT_RUN_PROVIDERS);
+		const providers = new Set<string>(
+			enabledProviderIds(KNOWN_AGENT_RUN_PROVIDERS, encoreFeatures)
+		);
 		for (const run of runs) providers.add(run.provider);
 		return ['all', ...Array.from(providers).sort()] as const;
-	}, [runs]);
+	}, [encoreFeatures, runs]);
 
 	const filteredRuns = useMemo(() => {
 		return runs.filter((run) => {

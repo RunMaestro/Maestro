@@ -63,6 +63,22 @@ describe('createTurnEventMapper', () => {
 		]);
 	});
 
+	it('streams an ACP answer as text and its thoughts as thinking', () => {
+		const { out } = run(
+			[
+				{ type: 'text', text: 'hmm', isPartial: true, isReasoning: true },
+				{ type: 'text', text: 'do', isPartial: true },
+				{ type: 'text', text: 'ne', isPartial: true },
+			],
+			{ agentId: 'acp' }
+		);
+		expect(out).toEqual([
+			{ kind: 'thinking', text: 'hmm' },
+			{ kind: 'text', text: 'do' },
+			{ kind: 'text', text: 'ne' },
+		]);
+	});
+
 	it('says labeled Codex commentary as thinking that is also answer text, as the desktop does', () => {
 		const { out } = run(
 			[

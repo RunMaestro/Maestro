@@ -55,8 +55,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: () => providerCustomPath(),
 	readAgentConfig: () => ({}),
 	readSettings: () => settings,
+	readSettingValue: () => undefined,
 }));
 vi.mock('../../../cli/services/system-prompt', () => ({ prepareMaestroSystemPromptCli }));
+const runCueAcpTurn = vi.fn();
+vi.mock('../../../cli/services/cue-acp-run', () => ({ runCueAcpTurn }));
 
 import {
 	AUTO_RUN_NEEDS_HOST,
@@ -553,6 +556,21 @@ describe('waitForStandaloneCueProcesses', () => {
 		await waiting;
 		expect(left).toBe(0);
 		activeProcesses.clear();
+	});
+
+	it('counts an ACP turn as alive until it ends', async () => {
+		const ended = Promise.withResolvers<{ status: 'stopped'; started: boolean }>();
+		runCueAcpTurn.mockReturnValue(ended.promise);
+		executeCuePrompt.mockImplementationOnce((config) => config.runAcpTurn({}));
+		const running = buildStandaloneCueEngineDeps().onCueRun(
+			autoRunRequest({ action: 'prompt', prompt: 'hi', autoRun: undefined })
+		);
+		await vi.waitFor(() => expect(runCueAcpTurn).toHaveBeenCalled(), { interval: 5 });
+
+		expect(await waitForStandaloneCueProcesses(20)).toBe(1);
+		ended.resolve({ status: 'stopped', started: true });
+		await running;
+		expect(await waitForStandaloneCueProcesses(5_000)).toBe(0);
 	});
 
 	it('gives up after the wait and says how many are still alive', async () => {

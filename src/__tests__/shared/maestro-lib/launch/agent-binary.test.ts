@@ -5,11 +5,47 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { resolveAgentBinary } from '../../../../shared/maestro-lib/launch/agent-binary';
+import {
+	findAgentOwnCommand,
+	resolveAgentBinary,
+	resolveAgentOwnCommand,
+} from '../../../../shared/maestro-lib/launch/agent-binary';
+import {
+	checkBinaryExists,
+	checkCustomPath,
+} from '../../../../shared/maestro-lib/launch/path-prober';
+
+vi.mock('../../../../shared/maestro-lib/launch/path-prober', () => ({
+	checkBinaryExists: vi.fn(async () => ({ exists: false })),
+	checkCustomPath: vi.fn(async () => ({ exists: false })),
+}));
 
 const found = (p: string) => vi.fn(async () => ({ exists: true, path: p }));
 const missing = () => vi.fn(async () => ({ exists: false }));
 const detected = (p?: string) => vi.fn(async () => p);
+
+describe('resolveAgentOwnCommand', () => {
+	it('finds a bare name on PATH and a path on disk', async () => {
+		vi.mocked(checkBinaryExists).mockResolvedValueOnce({ exists: true, path: '/bin/gemini' });
+		vi.mocked(checkCustomPath).mockResolvedValueOnce({ exists: true, path: '/Users/me/agent' });
+
+		expect(await resolveAgentOwnCommand(' gemini ')).toBe('/bin/gemini');
+		expect(await resolveAgentOwnCommand('~/agent')).toBe('/Users/me/agent');
+		expect(checkBinaryExists).toHaveBeenCalledExactlyOnceWith('gemini');
+		expect(checkCustomPath).toHaveBeenCalledExactlyOnceWith('~/agent');
+	});
+
+	it('keeps a command it cannot find, so the failure can name it', async () => {
+		expect(await resolveAgentOwnCommand('gemini')).toBe('gemini');
+		expect(await resolveAgentOwnCommand('/gone/gemini')).toBe('/gone/gemini');
+		expect(await resolveAgentOwnCommand('  ')).toBe('');
+	});
+
+	it('can also say that a command is missing, for a check before the first turn', async () => {
+		expect(await findAgentOwnCommand('gemini')).toBeUndefined();
+		expect(await findAgentOwnCommand('/gone/gemini')).toBeUndefined();
+	});
+});
 
 describe('resolveAgentBinary', () => {
 	it("prefers the agent's own custom path over the provider's and the detector's", async () => {

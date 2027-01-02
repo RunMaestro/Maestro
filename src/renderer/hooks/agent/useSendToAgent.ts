@@ -41,6 +41,7 @@ import { estimateTokensFromLogs } from '../../../shared/formatters';
 import type { TransferState, TransferLastRequest } from '../../stores/operationStore';
 import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from '../../services/parkedTranscripts';
 import { logger } from '../../utils/logger';
+import { canStartProvider } from '../../../shared/maestro-lib/providers/native-control';
 
 // Re-export types from the canonical store location
 export type { TransferState } from '../../stores/operationStore';
@@ -258,7 +259,7 @@ export function useSendToAgent(): UseSendToAgentResult {
 			// This is done at the modal level, but we do a final check here
 			try {
 				const agentStatus = await window.maestro.agents.get(targetAgent);
-				if (!agentStatus?.available) {
+				if (!agentStatus || !canStartProvider(agentStatus)) {
 					throw new Error(
 						`${getAgentDisplayName(targetAgent)} is not available. Please install and configure it first.`
 					);

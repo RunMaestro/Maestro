@@ -17,7 +17,7 @@ import Store from 'electron-store';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
-import { noteSentryAgentInventory } from '../../utils/sentry';
+import { captureException, noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { removeSessionCaptures } from '../../process-listeners/context-timeline-log';
 import {
@@ -103,6 +103,7 @@ import {
 	type AgentEnvVarRecords,
 } from '../../../shared/agentEnvVarEdit';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { acpLaunchChanged } from '../../../shared/acp/capabilities';
 import type {
 	ConfirmQueueItem,
 	ReleaseQueueItem,
@@ -2351,6 +2352,22 @@ export function registerPersistenceHandlers(
 					const prev = previousMap.get(session.id);
 					return prev !== undefined && session !== prev && !samePersistedValue(session, prev);
 				});
+				// An `acp` chat tab keeps its process between turns. Close it when its agent is
+				// gone, or when the agent's settings now start a different one.
+				const removedAcpIds = removedIds.filter((id) => previousMap.get(id)?.toolType === 'acp');
+				const relaunchedAcpIds = updatedSessions
+					.filter((session) => acpLaunchChanged(previousMap.get(session.id)!, session))
+					.map((session) => session.id);
+				if (removedAcpIds.length > 0 || relaunchedAcpIds.length > 0) {
+					void import('../../process-manager/spawners/WarmAcpSessionManager')
+						.then(({ warmAcpSessionManager }) =>
+							Promise.all([
+								...removedAcpIds.map((id) => warmAcpSessionManager.closeAgent(id)),
+								...relaunchedAcpIds.map((id) => warmAcpSessionManager.closeIdleOfAgent(id)),
+							])
+						)
+						.catch((error) => void captureException(error, { operation: 'acp:closeProcesses' }));
+				}
 				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
 					added: sessionsToPersist.filter((s) => !previousMap.has(s.id) && !removeSet.has(s.id)),
 					removedIds,

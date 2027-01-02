@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { AdditionalDirectory, ToolType, AgentConfig } from '../../../types';
 import type { CodexTransport } from '../../../../shared/codexTransport';
+import type { AcpPresetId } from '../../../../shared/acp/presets';
 import type { HarnessControlMode } from '../../../../shared/maestro-lib/providers/native-control';
 import type { PromptAttachment } from '../../../utils/promptAttachments';
 import type { WizardError } from '../services/wizardErrorDetection';
@@ -61,6 +62,8 @@ export interface WizardState {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Undefined means current. */
 	harnessControlMode?: HarnessControlMode;
+	/** The known agent an ACP agent was set up from (acp only). */
+	acpPresetId?: AcpPresetId;
 	/**
 	 * Model the WIZARD plans with, for this run only. Undefined means "whatever
 	 * the agent is configured to use". Deliberately not carried onto the created
@@ -115,6 +118,7 @@ export type WizardAction =
 	| { type: 'SET_MAESTRO_P_MODE'; mode: 'interactive' | 'dynamic' }
 	| { type: 'SET_CODEX_TRANSPORT'; transport: CodexTransport }
 	| { type: 'SET_HARNESS_CONTROL_MODE'; mode: HarnessControlMode }
+	| { type: 'SET_ACP_PRESET_ID'; presetId: AcpPresetId | undefined }
 	| { type: 'SET_MAESTRO_P_PATH'; path: string | undefined }
 	| { type: 'SET_PLANNER_MODEL'; model: string | undefined }
 	| {
@@ -162,6 +166,10 @@ export interface SerializableWizardState {
 	wantsTour: boolean;
 	crewCompatible?: boolean;
 	sessionSshRemoteConfig?: WizardSessionSshRemoteConfig;
+	/** The command of a provider with no program of its own. Any other provider is detected again. */
+	customPath?: string;
+	customArgs?: string;
+	acpPresetId?: AcpPresetId;
 }
 
 export interface WizardContextAPI {
@@ -191,6 +199,7 @@ export interface WizardContextAPI {
 	setMaestroPPath: (path: string | undefined) => void;
 	setCodexTransport: (transport: CodexTransport) => void;
 	setHarnessControlMode: (mode: HarnessControlMode) => void;
+	setAcpPresetId: (presetId: AcpPresetId | undefined) => void;
 	setPlannerModel: (model: string | undefined) => void;
 	setSessionSshRemoteConfig: (config: WizardSessionSshRemoteConfig | undefined) => void;
 	setDirectoryPath: (path: string) => void;

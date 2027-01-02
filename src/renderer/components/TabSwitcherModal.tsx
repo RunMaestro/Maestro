@@ -29,6 +29,8 @@ import {
 	calculateDisplayInputTokens,
 	resolveGaugeTokenStats,
 } from '../utils/contextUsage';
+import { reportedUsage } from '../../shared/acp/usage-display';
+import type { CapabilitySubject } from '../../shared/acp/capabilities';
 import { getExtensionColor } from '../utils/extensionColors';
 import { aiTabRowStatus, getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { useWizardActiveTabs } from '../contexts/InlineWizardContext';
@@ -82,6 +84,8 @@ interface TabSwitcherModalProps {
 	activeBrowserTabId?: string | null;
 	projectRoot: string; // The initial project directory (used for Claude session storage)
 	agentId?: string;
+	/** The agent itself, whose capabilities say which usage figures it reports. */
+	agent?: CapabilitySubject;
 	shortcut?: Shortcut;
 	onTabSelect: (tabId: string) => void;
 	/** Handler to select a file tab */
@@ -431,6 +435,7 @@ export function TabSwitcherModal({
 	activeBrowserTabId,
 	projectRoot,
 	agentId = 'claude-code',
+	agent,
 	shortcut,
 	onTabSelect,
 	onFileTabSelect,
@@ -1028,6 +1033,7 @@ export function TabSwitcherModal({
 							const uuidPill = getUuidPill(tab.agentSessionId);
 							const contextPct = getContextPercentage(tab, agentId as ToolType);
 							const cost = tab.usageStats?.totalCostUsd || 0;
+							const reported = reportedUsage(agent ?? agentId, tab.usageStats);
 							const wizardActivity = wizardActivityOf(wizardActiveTabs, tab);
 							const lastActivity = getTabLastActivity(tab);
 
@@ -1093,13 +1099,14 @@ export function TabSwitcherModal({
 											{tab.usageStats && (
 												<>
 													<span>
-														{formatTokensCompact(
-															calculateDisplayInputTokens(tab.usageStats, agentId) +
-																tab.usageStats.outputTokens
-														)}{' '}
-														tokens
+														{reported.tokens
+															? `${formatTokensCompact(
+																	calculateDisplayInputTokens(tab.usageStats, agentId) +
+																		tab.usageStats.outputTokens
+																)} tokens`
+															: 'Tokens not reported'}
 													</span>
-													<span>{formatCost(cost)}</span>
+													<span>{reported.cost ? formatCost(cost) : 'Cost not reported'}</span>
 												</>
 											)}
 											{lastActivity && <span>{formatRelativeTime(lastActivity)}</span>}

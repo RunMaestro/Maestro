@@ -100,7 +100,10 @@ import {
 import { getDefaultShell } from '../../../../main/stores/defaults';
 import { isOpencodeReadOnlyConfig } from '../../../../shared/opencodePermissions';
 import { stripThinkingFromTranscript } from '../../../../main/agents/claude-transcript-sanitizer';
-import { checkCustomPath } from '../../../../shared/maestro-lib/launch/path-prober';
+import {
+	checkBinaryExists,
+	checkCustomPath,
+} from '../../../../shared/maestro-lib/launch/path-prober';
 import { getChildProcesses } from '../../../../main/process-manager/utils/childProcessInfo';
 import { getRemoteChildProcesses } from '../../../../main/utils/remote-process-info';
 import { REMOTE_SHELL_PID_REPORT } from '../../../../main/process-manager/utils/remoteShellPid';
@@ -138,6 +141,7 @@ vi.mock('../../../../main/ssh-reachability', () => ({
 
 vi.mock('../../../../shared/maestro-lib/launch/path-prober', () => ({
 	checkCustomPath: vi.fn(async (customPath: string) => ({ exists: true, path: customPath })),
+	checkBinaryExists: vi.fn(async () => ({ exists: false })),
 }));
 
 // Keep real Grok launch validation while mocking the argument builders.
@@ -300,6 +304,9 @@ vi.mock('../../../../main/utils/ssh-command-builder', () => ({
 }));
 
 // Mock cliDetection to provide a resolved SSH path
+vi.mock('../../../../shared/maestro-lib/launch/ssh-path', () => ({
+	resolveSshPath: async () => 'ssh',
+}));
 vi.mock('../../../../main/utils/cliDetection', () => ({
 	resolveSshPath: vi.fn().mockResolvedValue('ssh'),
 	getExpandedEnv: vi.fn(() => ({ ...process.env })),
@@ -1640,6 +1647,120 @@ describe('process IPC handlers', () => {
 				expect(mockProcessManager.spawn.mock.calls[0][0].customEnvVars?.MAESTRO_AGENT_ID).toBe(
 					'pianola-1'
 				);
+			});
+		});
+
+		it('refuses an ACP agent by feature name while its Encore Feature is off', async () => {
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'acp', requiresPty: false });
+			await expect(
+				invokeSpawn({
+					sessionId: 'acp-1-ai-tab1',
+					toolType: 'acp',
+					cwd: '/home/user',
+					command: 'my-agent',
+					args: [],
+				})
+			).resolves.toMatchObject({
+				success: false,
+				error: expect.stringContaining('ACP Agents is turned off'),
+			});
+			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			[{ exists: true, path: '/usr/local/bin/gemini' }, '/usr/local/bin/gemini'],
+			// Kept, so the failure names what the user typed.
+			[{ exists: false }, 'gemini'],
+		])('runs the command an ACP agent names (%o)', async (found, command) => {
+			vi.mocked(checkBinaryExists).mockResolvedValueOnce(found);
+			mockAgentDetector.getAgent.mockResolvedValue({ id: 'acp', requiresPty: false });
+			mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+			setSessions([{ id: 'acp-1', toolType: 'acp', acpPresetId: 'gemini-cli' }]);
+			setSettings({ encoreFeatures: { acpAgents: true } });
+			await invokeSpawn({
+				sessionId: 'acp-1-ai-tab1',
+				toolType: 'acp',
+				cwd: '/home/user',
+				command: '',
+				args: [],
+				prompt: 'hello',
+				sessionCustomPath: 'gemini',
+			});
+			expect(mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ command, acpPresetId: 'gemini-cli' })
+			);
+		});
+
+		describe('an ACP agent on an SSH remote', () => {
+			const spawnOn = async (remoteId: string, overrides: Record<string, unknown> = {}) => {
+				mockAgentDetector.getAgent.mockResolvedValue({ id: 'acp', requiresPty: false });
+				mockProcessManager.spawn.mockReturnValue({ pid: 4242, success: true });
+				setSessions([{ id: 'acp-1', toolType: 'acp' }]);
+				setSettings({
+					encoreFeatures: { acpAgents: true },
+					sshRemotes: [{ ...DEFAULT_SSH_REMOTE, privateKeyPath: '' }],
+				});
+				return invokeSpawn({
+					sessionId: 'acp-1-ai-tab1',
+					tabId: 'tab1',
+					toolType: 'acp',
+					cwd: '~/project',
+					command: '',
+					args: [],
+					prompt: 'hello',
+					sessionCustomPath: 'gemini',
+					sessionCustomEnvVars: { TOKEN: 'hush' },
+					sessionSshRemoteConfig: { enabled: true, remoteId },
+					...overrides,
+				});
+			};
+
+			it('keeps its prompt for the protocol, and starts the command as typed on the remote', async () => {
+				await spawnOn('remote-1');
+				const config = mockProcessManager.spawn.mock.calls[0][0];
+				expect(config).toMatchObject({
+					command: 'ssh',
+					nativeAcpArgs: config.acpSsh?.args,
+					persistentNativeProcess: true,
+					sshRemoteId: 'remote-1',
+					acpSsh: { agentCommand: 'gemini', cwd: '~/project' },
+				});
+				expect(config.prompt).toContain('hello');
+				expect(config.sshStdinScript).toBeUndefined();
+				expect(config.acpSsh?.stdinPrelude).toContain("TOKEN='hush'");
+				expect(config.acpSsh?.args.join(' ')).not.toContain('hush');
+			});
+
+			it('starts nothing when its remote is gone, and says so', async () => {
+				expect(await spawnOn('gone')).toMatchObject({ success: false, pid: 0 });
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+				const window = deps.getMainWindow() as unknown as {
+					webContents: { send: ReturnType<typeof vi.fn> };
+				};
+				expect(window.webContents.send).toHaveBeenCalledWith(
+					'process:stderr',
+					'acp-1-ai-tab1',
+					expect.stringContaining('no longer exists')
+				);
+			});
+
+			it('stays closed to the native control of every other provider', async () => {
+				mockAgentDetector.getAgent.mockResolvedValue({ id: 'qwen3-coder', requiresPty: false });
+				setSessions([{ id: 'q-1', toolType: 'qwen3-coder', harnessControlMode: 'native' }]);
+				setSettings({ sshRemotes: [DEFAULT_SSH_REMOTE] });
+				await expect(
+					invokeSpawn({
+						sessionId: 'q-1-ai-tab1',
+						toolType: 'qwen3-coder',
+						cwd: '~/project',
+						command: 'qwen',
+						args: [],
+						prompt: 'hello',
+						harnessControlMode: 'native',
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					})
+				).resolves.toMatchObject({ success: false });
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 			});
 		});
 

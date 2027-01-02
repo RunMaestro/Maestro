@@ -10,6 +10,20 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', async (importOrig
 	invokeAsBridge: bridgeRead.invokeAsBridge,
 }));
 
+const storedSettings = vi.hoisted(() => ({
+	value: undefined as Record<string, unknown> | undefined,
+}));
+vi.mock('../../../../main/stores/getters', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/stores/getters')>();
+	return {
+		...actual,
+		getSettingsStore: () =>
+			storedSettings.value
+				? { get: (key: string) => storedSettings.value?.[key] }
+				: actual.getSettingsStore(),
+	};
+});
+
 vi.mock(
 	'../../../../main/plugins/plugin-scan',
 	async () => await import('../../../helpers/pluginScan')
@@ -7553,6 +7567,54 @@ describe('Grok through the web message routes', () => {
 				{ id: 'grok-agent', name: 'Grok', toolType: 'grok', state: 'idle', inputMode: 'ai' },
 			]);
 		handler.setCallbacks(callbacks);
+		storedSettings.value = {};
+	});
+
+	afterEach(() => {
+		storedSettings.value = undefined;
+	});
+
+	it('refuses an ACP agent by feature name until its Encore Feature is on', async () => {
+		const create = {
+			type: 'create_session',
+			name: 'My ACP',
+			toolType: 'acp',
+			cwd: '/home/user/project',
+		};
+		handler.handleMessage(client, create);
+		expect(callbacks.createSession).not.toHaveBeenCalled();
+		expect(replies()[0]).toMatchObject({
+			type: 'error',
+			message: expect.stringContaining('ACP Agents is turned off'),
+		});
+
+		storedSettings.value = { encoreFeatures: { acpAgents: true } };
+		handler.handleMessage(client, create);
+		await vi.waitFor(() => expect(callbacks.createSession).toHaveBeenCalledTimes(1), {
+			interval: 5,
+		});
+	});
+
+	it('passes a known ACP preset on, and refuses an unknown one before anything is created', async () => {
+		storedSettings.value = { encoreFeatures: { acpAgents: true } };
+		const create = {
+			type: 'create_session',
+			name: 'My ACP',
+			toolType: 'acp',
+			cwd: '/home/user/project',
+		};
+		handler.handleMessage(client, { ...create, acpPresetId: 'nope' });
+		expect(callbacks.createSession).not.toHaveBeenCalled();
+		expect(replies()[0]).toMatchObject({
+			type: 'error',
+			message: expect.stringContaining("Unknown ACP preset 'nope'"),
+		});
+
+		handler.handleMessage(client, { ...create, acpPresetId: 'goose' });
+		await vi.waitFor(() => expect(callbacks.createSession).toHaveBeenCalledTimes(1), {
+			interval: 5,
+		});
+		expect(vi.mocked(callbacks.createSession!).mock.calls[0][4]).toEqual({ acpPresetId: 'goose' });
 	});
 
 	it('creates a Grok agent under the stable id with model, effort, profile env, SSH and background intact', async () => {

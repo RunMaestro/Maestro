@@ -40,6 +40,11 @@ interface AdditionalDirectoriesSectionProps {
 	 * (`capabilities.supportsAdditionalDirectories`). Drives the copy only.
 	 */
 	nativelyEnforced?: boolean;
+	/**
+	 * The agent opens a directory whole and cannot hold one to read-only (ACP). Such a grant is
+	 * refused when a turn starts, so a new row begins with both toggles on.
+	 */
+	wholeDirectoryOnly?: boolean;
 }
 
 interface PermissionSquareProps {
@@ -85,6 +90,7 @@ export function AdditionalDirectoriesSection({
 	onChange,
 	sshRemoteId,
 	nativelyEnforced = false,
+	wholeDirectoryOnly = false,
 }: AdditionalDirectoriesSectionProps): React.ReactElement {
 	const updateAt = useCallback(
 		(index: number, patch: Partial<AdditionalDirectory>) => {
@@ -101,10 +107,14 @@ export function AdditionalDirectoriesSection({
 	);
 
 	// New rows default to read-only: the safe grant, and the one users want most
-	// (reference material). Write is a deliberate second click.
+	// (reference material). Write is a deliberate second click, except for an agent
+	// that would refuse the row without it.
 	const addDirectory = useCallback(() => {
-		onChange([...directories, { path: '', read: true, write: false, description: '' }]);
-	}, [directories, onChange]);
+		onChange([
+			...directories,
+			{ path: '', read: true, write: wholeDirectoryOnly, description: '' },
+		]);
+	}, [directories, onChange, wholeDirectoryOnly]);
 
 	const browseAt = useCallback(
 		async (index: number) => {
@@ -130,7 +140,12 @@ export function AdditionalDirectoriesSection({
 				Directories the agent may use beyond its working directory. Toggle{' '}
 				<span className="font-bold">R</span> for read and <span className="font-bold">W</span> for
 				write on each.{' '}
-				{nativelyEnforced ? (
+				{wholeDirectoryOnly ? (
+					<>
+						An ACP agent opens a directory whole, so it cannot keep one read-only. A turn does not
+						start while a row has W off, or when the agent takes no extra directories.
+					</>
+				) : nativelyEnforced ? (
 					<>
 						This provider enforces these grants itself. The read/write split is carried by the
 						agent's instructions.

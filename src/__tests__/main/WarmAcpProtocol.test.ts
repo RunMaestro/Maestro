@@ -2,12 +2,14 @@ import { describe, it, expect, vi } from 'vitest';
 import {
 	buildAntigravityAcpArgs,
 	parseAcpAvailableCommands,
-	parseAcpConfigOptions,
-	parseAcpSessionBootstrap,
 	shouldRecycleWarmAcpLeaseForSelection,
 	WarmAcpSessionManager,
 	type WarmAcpLease,
 } from '../../main/process-manager/spawners/WarmAcpSessionManager';
+import {
+	parseAcpConfigOptions,
+	parseAcpSessionBootstrap,
+} from '../../shared/maestro-lib/harness/acp/session-config';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../shared/maestro-lib/providers/definitions';
 import { getHarnessWorkbenchCapabilities } from '../../shared/ompWorkbench';
 

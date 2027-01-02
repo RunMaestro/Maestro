@@ -319,6 +319,8 @@ Response format:
 }
 ```
 
+For an ACP Agent, a `usage` figure that the agent did not send is `null` (`reportedUsage()` in `src/shared/acp/usage-display.ts`), not `0`.
+
 ### `clean playbooks`
 
 Remove orphaned playbooks for deleted sessions.

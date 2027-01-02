@@ -172,6 +172,12 @@ describe('aiCommand IPC handler', () => {
 		expect(mockGroomContext).not.toHaveBeenCalled();
 	});
 
+	it('asks an ACP Agent, which is never detected', async () => {
+		getAgent.mockResolvedValue({ id: 'acp', available: false });
+		await expect(invokeSuggest({ agentType: 'acp' })).resolves.toMatchObject({ success: true });
+		expect(mockGroomContext).toHaveBeenCalledOnce();
+	});
+
 	it('surfaces a model failure as an error result rather than throwing at the renderer', async () => {
 		mockGroomContext.mockRejectedValue(new Error('agent timed out'));
 

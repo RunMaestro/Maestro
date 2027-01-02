@@ -2,29 +2,65 @@ import * as acp from '@agentclientprotocol/sdk';
 import type {
 	ClientConnection,
 	InitializeResponse,
+	McpServer,
 	SessionNotification,
 } from '@agentclientprotocol/sdk';
-import { acpStdioStream } from './acp-stdio';
 import { logger } from '../../utils/logger';
+import {
+	CALLER_RUN_PROOF_FILE_ENV_VAR,
+	withoutCallerIdentityEnv,
+} from '../../../shared/agentDelegation';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
+import type { TurnExit, TurnHandle } from '../../../shared/maestro-lib/run/start-turn';
 import type { ProcessConfig } from '../types';
 import {
-	acpPermissionOpenRequest,
+	ACP_INITIALIZE_TIMEOUT_MS,
+	ACP_SESSION_TIMEOUT_MS,
+	acpAgentSupport,
+	AcpSetupError,
+	assertAcpProtocolVersion,
+	cancelAcpPrompt,
+	connectAcpClient,
+	initializeAcpAgent,
+	isAcpRefusal,
+	openAcpSession,
+} from '../../../shared/maestro-lib/harness/acp/client';
+import {
 	acpPermissionResponse,
+	askAcpPermission,
+	type AcpPermissionOwner,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
+import {
+	acpDirectoryRoots,
+	acpMcpLocalOnlyNotice,
+	acpMcpRefusedNotice,
+	reachableAcpMcpServers,
+	sameAcpDirectoryRoots,
+} from '../../../shared/maestro-lib/harness/acp/workspace';
+import { AcpLaunchRecord } from '../../../shared/maestro-lib/harness/acp/failure';
+import { stopAcpRemote } from '../../../shared/maestro-lib/harness/acp/ssh-launch';
+import {
+	findAcpEffortOption,
+	findAcpModelOption,
+	parseAcpConfigOptions,
+	parseAcpSessionBootstrap,
+} from '../../../shared/maestro-lib/harness/acp/session-config';
+import type { AcpModeChoice, AcpTabModeChange } from '../../../shared/acp/capabilities';
+import { requestAcpMode } from '../../../shared/maestro-lib/harness/acp/session-mode';
+import { AcpSessionRecord } from '../../../shared/maestro-lib/harness/acp/session-record';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { harnessInteractionBroker } from '../../harness-control/integration';
+import { noteSshExit } from '../../ssh-reachability';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../../shared/maestro-lib/providers/definitions';
 import type {
 	OmpBackgroundJob,
-	OmpLiveConfigOption,
-	OmpLiveModeOption,
-	OmpLiveModelOption,
 	OmpLiveSessionState,
 	OmpSlashCommand,
 	OmpSubagentPreview,
 	OmpTodoTask,
+	OmpWorkbenchRuntimeEvent,
 } from '../../../shared/ompWorkbench';
 import {
 	asNonEmptyString,
@@ -37,22 +73,69 @@ import {
 
 const LOG_CONTEXT = 'WarmAcp';
 
+/** How long an idle `acp` process is kept when the agent can reopen the conversation. */
+export const ACP_IDLE_LIMIT_MS = 30 * 60_000;
+/** The same when it cannot. Closing that process ends the conversation, so it waits a day. */
+export const ACP_IDLE_LIMIT_NO_REOPEN_MS = 24 * 60 * 60_000;
+/** How many `acp` processes may stay open. More run only while that many turns are running. */
+export const ACP_MAX_PROCESSES = 10;
+
 export interface WarmAcpLeaseHandlers extends WarmLeaseHandlersBase {
 	onNotification: (notification: SessionNotification) => void;
+	/** Who answers a permission request of this turn now, and how. Nobody once it was stopped. */
+	permissionOwner: () => AcpPermissionOwner | undefined;
+	/** Filled as a new process starts, so the turn can explain a failure before it has a lease. */
+	launch?: AcpLaunchRecord;
 }
 
 export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	connection: ClientConnection;
+	launch: AcpLaunchRecord;
 	initialized?: InitializeResponse;
 	defaultModelId?: string;
 	defaultEffort?: string;
 	supportsLoadSession: boolean;
+	supportsResumeSession: boolean;
 	supportsImagePrompts: boolean;
+	supportsAdditionalDirectories: boolean;
 	supportsFork: boolean;
 	liveState: OmpLiveSessionState;
+	/** What the open session told outside its answers, across turns. Only an `acp` lease has it. */
+	record?: AcpSessionRecord;
+	/** Started for the OMP Workbench, which shows its events and closes it when switched off. */
+	feedsWorkbench: boolean;
+	/** An `acp` process: it has an idle limit and counts toward {@link ACP_MAX_PROCESSES}. */
+	pooled: boolean;
+	idleSince: number;
+	idleTimer?: ReturnType<typeof setTimeout>;
+	/** What the next turn must tell the user, because it happened as the session opened. */
+	notices: string[];
+	/** The additional directories its session was opened with. */
+	additionalDirectories: readonly string[];
+	/** End the proof that tells the host which agent this process runs for. */
+	revokeCallerProof?: () => void;
+	/** End the access of the MCP servers its session was given. */
+	revokeMcpServers?: () => void;
+}
+
+function canReopen(lease: WarmAcpLease): boolean {
+	return lease.supportsLoadSession || lease.supportsResumeSession;
 }
 
 function leaseIdentity(config: ProcessConfig): string {
+	if (config.acpSsh) return config.acpSsh.identity;
+	if (isNativeOnlyProvider(config.toolType)) {
+		// Only what the process was started with. Permission mode is answered over the
+		// protocol, and which turn is calling is no reason to end a conversation.
+		return canonicalJson({
+			toolType: config.toolType,
+			cwd: config.cwd,
+			command: config.command,
+			nativeAcpArgs: config.nativeAcpArgs ?? [],
+			env: withoutCallerIdentityEnv(config.customEnvVars) ?? {},
+			shellEnv: config.shellEnvVars ?? {},
+		});
+	}
 	return canonicalJson({
 		toolType: config.toolType,
 		cwd: config.cwd,
@@ -66,113 +149,6 @@ function leaseIdentity(config: ProcessConfig): string {
 
 export function parseAcpAvailableCommands(raw: unknown): OmpSlashCommand[] {
 	return parseSlashCommands(raw, { fixedSource: 'acp' });
-}
-
-export function parseAcpSessionBootstrap(
-	raw: unknown,
-	provider: string,
-	supportsFork: boolean
-): OmpLiveSessionState {
-	const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-	const state: OmpLiveSessionState = { provider, supportsFork };
-
-	if (obj.models && typeof obj.models === 'object') {
-		const modelsObj = obj.models as Record<string, unknown>;
-		const currentModelId = asNonEmptyString(modelsObj.currentModelId);
-		if (currentModelId) state.modelId = currentModelId;
-		if (Array.isArray(modelsObj.availableModels)) {
-			const availableModels: OmpLiveModelOption[] = [];
-			for (const entry of modelsObj.availableModels) {
-				if (!entry || typeof entry !== 'object') continue;
-				const m = entry as Record<string, unknown>;
-				const id = asNonEmptyString(m.modelId) ?? asNonEmptyString(m.id);
-				if (!id) continue;
-				availableModels.push({ id, name: asNonEmptyString(m.name) ?? id });
-			}
-			if (availableModels.length > 0) state.availableModels = availableModels;
-		}
-	}
-
-	if (obj.modes && typeof obj.modes === 'object') {
-		const modesObj = obj.modes as Record<string, unknown>;
-		const currentModeId = asNonEmptyString(modesObj.currentModeId);
-		if (currentModeId) state.currentModeId = currentModeId;
-		if (Array.isArray(modesObj.availableModes)) {
-			const availableModes: OmpLiveModeOption[] = [];
-			for (const entry of modesObj.availableModes) {
-				if (!entry || typeof entry !== 'object') continue;
-				const m = entry as Record<string, unknown>;
-				const id = asNonEmptyString(m.id);
-				if (!id) continue;
-				availableModes.push({
-					id,
-					name: asNonEmptyString(m.name) ?? id,
-					description: asNonEmptyString(m.description),
-				});
-			}
-			if (availableModes.length > 0) state.availableModes = availableModes;
-		}
-	}
-
-	if (Array.isArray(obj.configOptions)) {
-		const configOptions = parseAcpConfigOptions(obj.configOptions);
-		if (configOptions.length > 0) {
-			state.configOptions = configOptions;
-			const thoughtOpt = configOptions.find(
-				(o) =>
-					o.category === 'thought_level' ||
-					o.id.includes('effort') ||
-					o.id.includes('thinking') ||
-					o.id.includes('reasoning')
-			);
-			if (thoughtOpt) {
-				state.thinkingLevel = thoughtOpt.currentValue;
-				state.thinkingLevels = thoughtOpt.options.map((o) => o.value);
-			}
-		}
-	}
-
-	return state;
-}
-
-export function parseAcpConfigOptions(raw: unknown): OmpLiveConfigOption[] {
-	if (!Array.isArray(raw)) return [];
-	const out: OmpLiveConfigOption[] = [];
-	for (const entry of raw) {
-		if (!entry || typeof entry !== 'object') continue;
-		const c = entry as Record<string, unknown>;
-		const id = asNonEmptyString(c.id);
-		const currentValue = asNonEmptyString(c.currentValue);
-		if (!id || !currentValue) continue;
-		const optionsRaw = Array.isArray(c.options) ? c.options : [];
-		const options: Array<{ value: string; name: string }> = [];
-		for (const opt of optionsRaw) {
-			if (!opt || typeof opt !== 'object') continue;
-			const o = opt as Record<string, unknown>;
-			if (typeof o.value === 'string') {
-				options.push({ value: o.value, name: asNonEmptyString(o.name) ?? o.value });
-			} else if (Array.isArray(o.options)) {
-				// Grouped ACP config options
-				for (const nested of o.options) {
-					if (!nested || typeof nested !== 'object') continue;
-					const n = nested as Record<string, unknown>;
-					if (typeof n.value === 'string') {
-						options.push({ value: n.value, name: asNonEmptyString(n.name) ?? n.value });
-					}
-				}
-			}
-		}
-		if (options.length > 0) {
-			out.push({
-				id,
-				name: asNonEmptyString(c.name) ?? id,
-				category: asNonEmptyString(c.category),
-				currentValue,
-				options,
-			});
-		}
-	}
-	return out;
 }
 
 export function buildAntigravityAcpArgs(
@@ -275,9 +251,27 @@ export function shouldRecycleWarmAcpLeaseForSelection(
 	return modelClearedWithoutKnownDefault || effortClearedWithoutKnownDefault;
 }
 
+function directoriesChanged(lease: WarmAcpLease, config: ProcessConfig): boolean {
+	const wanted = acpDirectoryRoots(config.sessionAdditionalDirectories);
+	return !sameAcpDirectoryRoots(lease.additionalDirectories, wanted);
+}
+
+/** Why an idle `acp` process cannot take this turn, or undefined when it can. */
+function pooledRecycleReason(existing: WarmAcpLease, config: ProcessConfig): string | undefined {
+	const { exitCode, signalCode } = existing.turn.child;
+	if (exitCode !== null || signalCode !== null) return 'exited';
+	// A tab with no conversation wants a new one, not the one this process still holds.
+	if (!config.agentSessionId && existing.providerSessionId) return 'new-conversation';
+	// ACP takes the directories only as a session opens, so the conversation has to be reopened.
+	if (existing.providerSessionId && canReopen(existing) && directoriesChanged(existing, config)) {
+		return 'directories-changed';
+	}
+	return undefined;
+}
+
 /**
- * Persistent per-tab manager for warm ACP v1 stdio children (`antigravity`,
- * `grok`, `qwen3-coder`, `factory-droid`).
+ * Persistent per-tab manager for warm ACP v1 stdio children: `acp` always, and
+ * `antigravity`, `grok`, `qwen3-coder`, `factory-droid` for the OMP Workbench.
  *
  * Keeps one ACP process warm per tab across turns, translates pre-prompt and
  * in-turn ACP notifications (`available_commands_update`, `plan`,
@@ -308,61 +302,83 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 	): Promise<{ lease: WarmAcpLease; reused: boolean }> {
 		const ownerKey = this.ownerKeyFor(config);
 		const identity = leaseIdentity(config);
+		const pooled = isNativeOnlyProvider(config.toolType);
+		let callerProof: ReturnType<NonNullable<ProcessConfig['issueProcessCallerProof']>>;
+		// A process can start with no proof, for example before its agent is saved. Replace it
+		// once there is a proof to give, unless that would end the conversation.
+		const canNowProveCaller = (existing: WarmAcpLease): boolean => {
+			if (existing.busy || existing.revokeCallerProof || !canReopen(existing)) return false;
+			callerProof = config.issueProcessCallerProof?.();
+			return callerProof !== undefined;
+		};
 		const reused = await this.tryReuseLease(ownerKey, identity, config, handlers, (existing) =>
-			shouldRecycleWarmAcpLeaseForSelection(existing, config)
-				? 'selection-reset-default'
-				: undefined
+			pooled
+				? (pooledRecycleReason(existing, config) ??
+					(canNowProveCaller(existing) ? 'caller-unproven' : undefined))
+				: shouldRecycleWarmAcpLeaseForSelection(existing, config)
+					? 'selection-reset-default'
+					: undefined
 		);
 		if (reused) {
 			return { lease: reused, reused: true };
 		}
+		if (pooled) await this.trimPool(ACP_MAX_PROCESSES - 1);
 
 		const closedResolvers = Promise.withResolvers<void>();
 		const leaseHolder: { current?: WarmAcpLease } = {};
 
-		const turn = this.spawnWarmProcess(
-			config,
-			config.nativeAcpArgs!,
-			ownerKey,
-			`warm-acp-${config.toolType}`,
-			leaseHolder
-		);
-
-		const child = turn.child;
-		if (!child.stdin || !child.stdout) {
-			throw new Error('Warm ACP child requires stdin and stdout');
+		if (pooled) callerProof ??= config.issueProcessCallerProof?.();
+		let turn: TurnHandle;
+		try {
+			turn = this.spawnWarmProcess(
+				callerProof
+					? {
+							...config,
+							customEnvVars: {
+								...config.customEnvVars,
+								[CALLER_RUN_PROOF_FILE_ENV_VAR]: callerProof.runTokenFile,
+							},
+						}
+					: config,
+				config.nativeAcpArgs!,
+				ownerKey,
+				`warm-acp-${config.toolType}`,
+				leaseHolder
+			);
+		} catch (error) {
+			callerProof?.dispose();
+			throw error;
 		}
-		const stream = acpStdioStream(child);
-		const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
+		const launch = handlers.launch ?? new AcpLaunchRecord(config.acpSsh);
+		launch.observe(turn);
 
-		const app = acp
-			.client({ name: 'maestro' })
-			.onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
-				const current = leaseHolder.current;
-				if (!current || current.closed || !current.activeHandlers) {
-					return { outcome: { outcome: 'cancelled' as const } };
-				}
-				if (current.providerSessionId && params.sessionId !== current.providerSessionId) {
-					return { outcome: { outcome: 'cancelled' as const } };
-				}
-				const opened = harnessInteractionBroker.open(
-					acpPermissionOpenRequest(params, {
-						sessionId: current.activeHandlers.sessionId,
-						tabId: current.activeHandlers.tabId,
-						spawnGeneration: current.activeHandlers.spawnGeneration,
-						provider: current.activeHandlers.toolType,
-					})
-				);
-				return acpPermissionResponse(await opened.completion);
-			})
-			.onNotification(acp.methods.client.session.update, ({ params }) => {
-				const current = leaseHolder.current;
-				if (!current || current.closed) return;
-				this.observeNotification(current, params);
-				current.activeHandlers?.onNotification(params);
-			});
-
-		const connection = app.connect(connectionStream);
+		const connection = connectAcpClient(
+			acp,
+			turn.child,
+			'maestro',
+			{
+				onPermission: (request, signal) => {
+					const current = leaseHolder.current;
+					const owner =
+						current && !current.closed ? current.activeHandlers?.permissionOwner() : undefined;
+					return askAcpPermission(
+						harnessInteractionBroker,
+						request,
+						owner,
+						current?.providerSessionId,
+						signal
+					);
+				},
+				onSessionUpdate: (notification) => {
+					const current = leaseHolder.current;
+					if (!current || current.closed) return;
+					current.record?.observe(notification);
+					this.observeNotification(current, notification);
+					current.activeHandlers?.onNotification(notification);
+				},
+			},
+			config.acpSsh
+		);
 
 		const lease: WarmAcpLease = {
 			ownerKey,
@@ -371,8 +387,11 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			identity,
 			turn,
 			connection,
+			launch,
 			supportsLoadSession: false,
+			supportsResumeSession: false,
 			supportsImagePrompts: false,
+			supportsAdditionalDirectories: false,
 			supportsFork: false,
 			busy: true,
 			closed: false,
@@ -381,6 +400,12 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			lastTabId: config.tabId,
 			cwd: config.cwd,
 			liveState: { provider: config.toolType },
+			feedsWorkbench: config.ompWorkbenchWarmRpc === true,
+			pooled,
+			idleSince: Date.now(),
+			notices: [],
+			additionalDirectories: [],
+			revokeCallerProof: callerProof && (() => callerProof?.dispose()),
 			closedPromise: closedResolvers.promise,
 			resolveClosed: closedResolvers.resolve,
 		};
@@ -391,30 +416,36 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			this.handleChildExit(lease, exit);
 		});
 
-		const initialized = await connection.agent.request(acp.methods.agent.initialize, {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: {
-				fs: { readTextFile: false, writeTextFile: false },
-				terminal: false,
-			},
-			clientInfo: { name: 'maestro', version: clientVersion },
-		});
-		if (initialized.protocolVersion !== 1) {
-			await this.closeLease(lease, { reason: 'unsupported-version' });
-			throw new Error(
-				`ACP agent selected unsupported protocol version ${initialized.protocolVersion}`
+		let initialized: InitializeResponse;
+		try {
+			initialized = await initializeAcpAgent(
+				acp,
+				connection,
+				{ name: 'maestro', version: clientVersion },
+				pooled ? ACP_INITIALIZE_TIMEOUT_MS : undefined
 			);
+			launch.initialized = initialized;
+			assertAcpProtocolVersion(initialized);
+		} catch (error) {
+			// The caller gets no lease, so nothing else would stop this process. Read how a
+			// dying one ended first: stopping it would hide that.
+			if (pooled) await launch.awaitExit(error);
+			await this.closeLease(lease, { reason: 'handshake-failed' });
+			throw error;
 		}
 		lease.initialized = initialized;
 		const caps = initialized.agentCapabilities as Record<string, unknown> | undefined;
 		const sessionCaps = (caps?.sessionCapabilities ?? caps?.session_capabilities) as
 			| Record<string, unknown>
 			| undefined;
-		lease.supportsLoadSession = initialized.agentCapabilities?.loadSession === true;
-		lease.supportsImagePrompts = initialized.agentCapabilities?.promptCapabilities?.image === true;
+		const support = acpAgentSupport(initialized);
+		lease.supportsLoadSession = support.loadSession;
+		lease.supportsResumeSession = pooled && support.resumeSession;
+		lease.supportsImagePrompts = support.imagePrompts;
+		lease.supportsAdditionalDirectories = support.additionalDirectories;
 		lease.supportsFork = Boolean(sessionCaps && 'fork' in sessionCaps);
 
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: config.sessionId,
 			tabId: config.tabId,
 			provider: config.toolType,
@@ -426,33 +457,40 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		return { lease, reused: false };
 	}
 
-	async ensureSession(lease: WarmAcpLease, config: ProcessConfig): Promise<string> {
+	async ensureSession(
+		lease: WarmAcpLease,
+		config: ProcessConfig,
+		additionalDirectories: string[] = []
+	): Promise<string> {
 		if (lease.providerSessionId) {
+			if (lease.pooled && directoriesChanged(lease, config)) {
+				throw new AcpSetupError('directories-changed', 'the additional directories changed');
+			}
 			return lease.providerSessionId;
 		}
-		const useLoad = Boolean(config.agentSessionId && lease.supportsLoadSession);
-		const rawSession = useLoad
-			? await lease.connection.agent.request(acp.methods.agent.session.load, {
-					sessionId: config.agentSessionId!,
-					cwd: config.cwd,
-					mcpServers: [],
-				})
-			: await lease.connection.agent.request(acp.methods.agent.session.new, {
-					cwd: config.cwd,
-					mcpServers: [],
-				});
-
-		const sessionObj = (rawSession && typeof rawSession === 'object' ? rawSession : {}) as Record<
-			string,
-			unknown
-		>;
-		const sessionId = asNonEmptyString(sessionObj.sessionId) ?? config.agentSessionId;
-		if (!sessionId) {
-			throw new Error('ACP session did not return a sessionId');
-		}
+		// Before the request: an agent can report its state while it opens the session.
+		if (lease.pooled) lease.record = new AcpSessionRecord(config.agentSessionId);
+		const mcpServers = lease.pooled ? await this.openMcpServers(lease, config) : [];
+		const { sessionId, response, mcpServersRefused } = await openAcpSession(acp, lease.connection, {
+			...lease.launch.workspace(config.cwd, additionalDirectories),
+			resumeSessionId: config.agentSessionId,
+			loadSession: lease.supportsLoadSession,
+			resumeSession: lease.supportsResumeSession,
+			mcpServers,
+			limitMs: lease.pooled ? ACP_SESSION_TIMEOUT_MS : undefined,
+		});
 		lease.providerSessionId = sessionId;
+		lease.additionalDirectories = additionalDirectories;
+		if (mcpServersRefused) {
+			lease.notices.push(acpMcpRefusedNotice(mcpServers, config.acpPresetId));
+		}
+		if (lease.record) {
+			lease.record.mode.onReport = (modeId) => this.reportTabMode(lease, modeId);
+			lease.record.open(sessionId, response);
+			await this.restoreTabMode(lease, lease.record);
+		}
 
-		const bootstrapped = parseAcpSessionBootstrap(rawSession, lease.provider, lease.supportsFork);
+		const bootstrapped = parseAcpSessionBootstrap(response, lease.provider, lease.supportsFork);
 		lease.liveState = { ...lease.liveState, ...bootstrapped };
 		if (bootstrapped.modelId) {
 			lease.defaultModelId ??= bootstrapped.modelId;
@@ -463,7 +501,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			lease.lastEffort = bootstrapped.thinkingLevel;
 		}
 
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -472,7 +510,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			liveState: lease.liveState,
 		});
 		if (bootstrapped.currentModeId) {
-			ompWorkbenchRuntime.emit({
+			this.emitWorkbench(lease, {
 				sessionId: lease.lastSessionId,
 				tabId: lease.lastTabId,
 				provider: lease.provider,
@@ -483,6 +521,123 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 
 		return sessionId;
+	}
+
+	private async openMcpServers(lease: WarmAcpLease, config: ProcessConfig): Promise<McpServer[]> {
+		const grant = await config.openAcpMcpServers?.();
+		if (!grant) return [];
+		lease.revokeMcpServers = () => grant.dispose();
+		if (grant.unreachable?.length) {
+			lease.notices.push(acpMcpLocalOnlyNotice(grant.unreachable, config.acpPresetId));
+		}
+		// The process ended while the servers were made ready, so nothing else would end them.
+		if (lease.closed) this.revokeAccess(lease);
+		return lease.initialized
+			? reachableAcpMcpServers(grant.servers, acpAgentSupport(lease.initialized))
+			: [];
+	}
+
+	/** Hears of the mode of every `acp` tab. Installed once, by the host. */
+	onTabMode?: (change: AcpTabModeChange) => void;
+	/**
+	 * The mode each `acp` tab is to be in when its next process opens the conversation: what
+	 * the user picked while none was running, or what the last process was in. A process that
+	 * closed for being idle must not put a tab that plans back to one that writes.
+	 */
+	private readonly tabModes = new Map<string, string>();
+
+	/**
+	 * The mode of an `acp` tab: what its open session says, or what the next one will be put
+	 * in. `offered` is there only while a session is open.
+	 */
+	getTabMode(tabId: string): { current?: string; offered?: readonly AcpModeChoice[] } {
+		const lease = this.leases.get(tabId);
+		const mode = lease?.providerSessionId ? lease.record?.mode : undefined;
+		return { current: mode?.current ?? this.tabModes.get(tabId), offered: mode?.offered };
+	}
+
+	/** Put an `acp` tab in a mode: now when its session is open, else when it opens. */
+	async setTabMode(agentId: string, tabId: string, modeId: string): Promise<void> {
+		const lease = this.leases.get(tabId);
+		const { record, providerSessionId } = lease ?? {};
+		if (!lease || !record || !providerSessionId) {
+			this.tabModes.set(tabId, modeId);
+			this.onTabMode?.({ agentId, tabId, modeId });
+			return;
+		}
+		if (record.mode.isHeld) {
+			throw new Error('A Read-Only message is running. Change the mode when it ends.');
+		}
+		if (!record.mode.offers(modeId)) {
+			throw new Error(`The agent does not offer the mode "${modeId}".`);
+		}
+		if (!(await this.changeMode(lease, record, modeId))) {
+			throw new Error('The agent did not change its mode.');
+		}
+	}
+
+	private changeMode(
+		lease: WarmAcpLease,
+		record: AcpSessionRecord,
+		modeId: string
+	): Promise<boolean> {
+		return record.mode.change(modeId, () =>
+			requestAcpMode(
+				acp,
+				lease.connection,
+				{
+					sessionId: lease.providerSessionId!,
+					record,
+					limitMs: ACP_SESSION_TIMEOUT_MS,
+				},
+				modeId
+			)
+		);
+	}
+
+	private async restoreTabMode(lease: WarmAcpLease, record: AcpSessionRecord): Promise<void> {
+		const wanted = this.tabModes.get(lease.ownerKey);
+		if (!wanted) return;
+		let done = wanted === record.mode.current;
+		if (!done && record.mode.offers(wanted)) {
+			try {
+				done = await this.changeMode(lease, record, wanted);
+			} catch (error) {
+				if (!isAcpRefusal(error)) throw error;
+			}
+		}
+		this.tabModes.delete(lease.ownerKey);
+		if (!done) {
+			const { current } = record.mode;
+			lease.notices.push(
+				`The agent could not go to the mode "${wanted}" of this tab${current ? `, so it is in "${current}"` : ''}.`
+			);
+		}
+	}
+
+	private reportTabMode({ agentId, ownerKey: tabId }: WarmAcpLease, modeId: string): void {
+		this.onTabMode?.({ agentId, tabId, modeId });
+	}
+
+	/** Remember the mode of a conversation whose process ends, unless Read-Only set it. */
+	private keepTabMode({ ownerKey, record }: WarmAcpLease): void {
+		// Still there when the process ended before it could be put in that mode.
+		if (this.tabModes.has(ownerKey)) return;
+		const modeId = record?.mode.modeBeforeReadOnly ?? record?.mode.current;
+		if (modeId) this.tabModes.set(ownerKey, modeId);
+	}
+
+	override async closeTab(tabId: string): Promise<void> {
+		await super.closeTab(tabId);
+		this.tabModes.delete(tabId);
+	}
+
+	override async closeAgent(agentId: string): Promise<void> {
+		const tabIds = [...this.leases.values()]
+			.filter((lease) => lease.agentId === agentId)
+			.map((lease) => lease.ownerKey);
+		await super.closeAgent(agentId);
+		for (const tabId of tabIds) this.tabModes.delete(tabId);
 	}
 
 	async applyTurnSelection(lease: WarmAcpLease, config: ProcessConfig): Promise<void> {
@@ -507,13 +662,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 		const desiredEffort = config.effort || lease.defaultEffort;
 		if (desiredEffort && desiredEffort !== lease.lastEffort) {
-			const effortOpt = lease.liveState.configOptions?.find(
-				(o) =>
-					o.category === 'thought_level' ||
-					o.id.includes('effort') ||
-					o.id.includes('thinking') ||
-					o.id.includes('reasoning')
-			);
+			const effortOpt = findAcpEffortOption(lease.liveState.configOptions);
 			if (effortOpt) {
 				try {
 					await this.setConfigOption(lease, effortOpt.id, desiredEffort);
@@ -546,7 +695,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		if (kind === 'available_commands_update') {
 			const commands = parseAcpAvailableCommands(update.availableCommands);
 			if (commands.length > 0) {
-				ompWorkbenchRuntime.emit({
+				this.emitWorkbench(lease, {
 					sessionId,
 					tabId,
 					provider: lease.provider,
@@ -562,7 +711,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			const modeId =
 				asNonEmptyString(update.currentModeId) ?? asNonEmptyString(update.modeId) ?? 'default';
 			lease.liveState = { ...lease.liveState, currentModeId: modeId };
-			ompWorkbenchRuntime.emit({
+			this.emitWorkbench(lease, {
 				sessionId,
 				tabId,
 				provider: lease.provider,
@@ -570,7 +719,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 				timestamp: now,
 				mode: modeId,
 			});
-			ompWorkbenchRuntime.emit({
+			this.emitWorkbench(lease, {
 				sessionId,
 				tabId,
 				provider: lease.provider,
@@ -581,14 +730,20 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			return;
 		}
 
+		if (kind === 'session_info_update') {
+			// Left out means unchanged. Null means the agent removed the title.
+			if (update.title !== undefined) {
+				const sessionTitle = asNonEmptyString(update.title);
+				lease.liveState = { ...lease.liveState, sessionTitle };
+			}
+			return;
+		}
+
 		if (kind === 'config_option_update') {
 			const configOptions = parseAcpConfigOptions(update.configOptions);
 			if (configOptions.length > 0) {
-				const modelOpt = configOptions.find((o) => o.category === 'model' || o.id === 'model');
-				const thoughtOpt = configOptions.find(
-					(o) =>
-						o.category === 'thought_level' || o.id.includes('effort') || o.id.includes('thinking')
-				);
+				const modelOpt = findAcpModelOption(configOptions);
+				const thoughtOpt = findAcpEffortOption(configOptions);
 				const patch: OmpLiveSessionState = {
 					configOptions,
 					...(modelOpt ? { modelId: modelOpt.currentValue } : {}),
@@ -600,7 +755,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 						: {}),
 				};
 				lease.liveState = { ...lease.liveState, ...patch };
-				ompWorkbenchRuntime.emit({
+				this.emitWorkbench(lease, {
 					sessionId,
 					tabId,
 					provider: lease.provider,
@@ -631,7 +786,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			}
 			const todoPhases = tasks.length > 0 ? [{ name: 'Plan', tasks }] : [];
 			lease.liveState = { ...lease.liveState, todoPhases };
-			ompWorkbenchRuntime.emit({
+			this.emitWorkbench(lease, {
 				sessionId,
 				tabId,
 				provider: lease.provider,
@@ -673,7 +828,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 					startedAt: now,
 					...(status !== 'running' ? { endedAt: now } : {}),
 				};
-				ompWorkbenchRuntime.emit({
+				this.emitWorkbench(lease, {
 					sessionId,
 					tabId,
 					provider: lease.provider,
@@ -708,7 +863,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 					...(status !== 'running' ? { endedAt: now } : {}),
 					outputTail: extractAcpToolPreview(update),
 				};
-				ompWorkbenchRuntime.emit({
+				this.emitWorkbench(lease, {
 					sessionId,
 					tabId,
 					provider: lease.provider,
@@ -720,14 +875,64 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 	}
 
+	protected override emitWorkbench(lease: WarmAcpLease, event: OmpWorkbenchRuntimeEvent): void {
+		if (lease.feedsWorkbench) super.emitWorkbench(lease, event);
+	}
+
+	override release(lease: WarmAcpLease): void {
+		super.release(lease);
+		if (!lease.pooled || lease.closed) return;
+		clearTimeout(lease.idleTimer);
+		lease.idleSince = Date.now();
+		lease.idleTimer = setTimeout(
+			() => {
+				if (!lease.busy) void this.closeLease(lease, { reason: 'idle' });
+			},
+			canReopen(lease) ? ACP_IDLE_LIMIT_MS : ACP_IDLE_LIMIT_NO_REOPEN_MS
+		);
+		lease.idleTimer.unref?.();
+		void this.trimPool(ACP_MAX_PROCESSES);
+	}
+
+	/**
+	 * Close idle `acp` processes until `max` are left, those that lose no conversation first
+	 * and then the longest idle. A running turn is never closed.
+	 */
+	private async trimPool(max: number): Promise<void> {
+		const pool = [...this.leases.values()].filter((lease) => lease.pooled);
+		const idle = pool
+			.filter((lease) => !lease.busy)
+			.sort((a, b) => Number(canReopen(b)) - Number(canReopen(a)) || a.idleSince - b.idleSince);
+		const extra = idle.slice(0, Math.max(0, pool.length - max));
+		await Promise.all(extra.map((lease) => this.closeLease(lease, { reason: 'pool-full' })));
+	}
+
+	/** Close an agent's idle processes, because its settings now start a different one. */
+	async closeIdleOfAgent(agentId: string): Promise<void> {
+		await this.closeWhere((lease) => lease.agentId === agentId && !lease.busy, 'settings-changed');
+	}
+
+	/** Close every `acp` process, because the ACP Agents feature was switched off. */
+	async closePool(): Promise<void> {
+		await this.closeWhere((lease) => lease.pooled, 'feature-off');
+	}
+
+	/** Close every process of the OMP Workbench, and no other. */
+	async closeWorkbenchSessions(): Promise<void> {
+		await this.closeWhere((lease) => lease.feedsWorkbench, 'workbench-off');
+	}
+
+	private async closeWhere(match: (lease: WarmAcpLease) => boolean, reason: string): Promise<void> {
+		const leases = [...this.leases.values()].filter(match);
+		await Promise.all(leases.map((lease) => this.closeLease(lease, { reason })));
+	}
+
 	protected override canAbortTurn(lease: WarmAcpLease): boolean {
 		return Boolean(lease.providerSessionId);
 	}
 
 	protected override async sendTurnAbort(lease: WarmAcpLease): Promise<void> {
-		await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
-			sessionId: lease.providerSessionId!,
-		});
+		await cancelAcpPrompt(acp, lease.connection, lease.providerSessionId!);
 	}
 
 	async setMode(lease: WarmAcpLease, modeId: string): Promise<unknown> {
@@ -736,8 +941,9 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			sessionId: lease.providerSessionId,
 			modeId,
 		});
+		lease.record?.mode.report(modeId);
 		lease.liveState = { ...lease.liveState, currentModeId: modeId };
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -745,7 +951,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			timestamp: Date.now(),
 			mode: modeId,
 		});
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -768,7 +974,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		}
 		lease.lastModelId = modelId;
 		lease.liveState = { ...lease.liveState, modelId };
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -804,7 +1010,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 				lease.liveState = { ...lease.liveState, configOptions: parsed };
 			}
 		}
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -865,13 +1071,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 			case 'set_thinking_level': {
 				const level = asNonEmptyString(params?.level);
 				if (!level) throw new Error('level is required');
-				const thoughtOpt = lease.liveState.configOptions?.find(
-					(o) =>
-						o.category === 'thought_level' ||
-						o.id.includes('effort') ||
-						o.id.includes('thinking') ||
-						o.id.includes('reasoning')
-				);
+				const thoughtOpt = findAcpEffortOption(lease.liveState.configOptions);
 				if (!thoughtOpt)
 					throw new Error('This ACP agent does not advertise a thinking level option.');
 				return this.setConfigOption(lease, thoughtOpt.id, level);
@@ -880,9 +1080,7 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 				return this.forkSession(lease);
 			case 'abort':
 				if (!lease.providerSessionId) return { ok: true };
-				await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
-					sessionId: lease.providerSessionId,
-				});
+				await cancelAcpPrompt(acp, lease.connection, lease.providerSessionId);
 				ompWorkbenchRuntime.markAllRunningCancelled(lease.lastSessionId);
 				return { ok: true };
 			default:
@@ -917,35 +1115,21 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 					if (postSessionTimeout) clearTimeout(postSessionTimeout);
 				});
 
-				const stream = acpStdioStream(ctx.turn.child);
-				const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
-				const app = acp
-					.client({ name: 'maestro' })
-					.onRequest(acp.methods.client.session.requestPermission, async () => ({
-						outcome: { outcome: 'cancelled' as const },
-					}))
-					.onNotification(acp.methods.client.session.update, ({ params }) => {
-						const upd = params.update as unknown as Record<string, unknown>;
-						if (upd?.sessionUpdate === 'available_commands_update') {
-							const commands = parseAcpAvailableCommands(upd.availableCommands);
-							if (commands.length > 0) {
-								ctx.finish(commands);
-							}
-						}
-					});
-				const connection = app.connect(connectionStream);
+				const connection = connectAcpClient(acp, ctx.turn.child, 'maestro', {
+					onPermission: async () =>
+						acpPermissionResponse({ outcome: 'cancelled', reason: 'cancelled' }),
+					onSessionUpdate: ({ update }) => {
+						if (update.sessionUpdate !== 'available_commands_update') return;
+						const commands = parseAcpAvailableCommands(update.availableCommands);
+						if (commands.length > 0) ctx.finish(commands);
+					},
+				});
 
 				const initOk = await Promise.race([
-					connection.agent
-						.request(acp.methods.agent.initialize, {
-							protocolVersion: acp.PROTOCOL_VERSION,
-							clientCapabilities: {
-								fs: { readTextFile: false, writeTextFile: false },
-								terminal: false,
-							},
-							clientInfo: { name: 'maestro', version: options.clientVersion ?? '0.0.0' },
-						})
-						.then(() => true),
+					initializeAcpAgent(acp, connection, {
+						name: 'maestro',
+						version: options.clientVersion ?? '0.0.0',
+					}).then(() => true),
 					ctx.deadlinePromise.then(() => false),
 				]);
 				if (!initOk || ctx.isTimedOut()) return [];
@@ -990,7 +1174,52 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		});
 	}
 
+	protected override onChildExited(lease: WarmAcpLease): void {
+		clearTimeout(lease.idleTimer);
+		this.keepTabMode(lease);
+		this.revokeAccess(lease);
+	}
+
+	/** Each proof is revoked before its file is deleted, so a failed delete must not stop a close. */
+	private revokeAccess(lease: WarmAcpLease): void {
+		for (const revoke of [lease.revokeCallerProof, lease.revokeMcpServers]) {
+			try {
+				revoke?.();
+			} catch (error) {
+				logger.warn('[WarmAcpSessionManager] could not remove a proof file', LOG_CONTEXT, {
+					error: String(error),
+				});
+			}
+		}
+	}
+
+	/** The turn reports the end of a process it uses. Nobody else sees an idle one lose its remote. */
+	protected override handleChildExit(lease: WarmAcpLease, exit: TurnExit): void {
+		const { ssh, remoteLost } = lease.launch;
+		if (ssh && remoteLost && !lease.closed) {
+			if (!lease.activeHandlers) noteSshExit(ssh.remote.id, exit.exitCode);
+			stopAcpRemote(lease.launch, lease.lastSessionId);
+		}
+		super.handleChildExit(lease, exit);
+	}
+
+	/**
+	 * The SDK writes in later microtasks. Ending stdin at once would drop what was just sent:
+	 * `session/close`, and the answer to a permission request that the agent waits for.
+	 */
+	protected override endInput(
+		lease: WarmAcpLease,
+		options?: { sync?: boolean; shutdown?: boolean }
+	): void {
+		if (options?.sync || options?.shutdown) super.endInput(lease);
+		else setImmediate(() => super.endInput(lease));
+	}
+
 	protected override onLeaseClosing(lease: WarmAcpLease): void {
+		stopAcpRemote(lease.launch, lease.lastSessionId);
+		clearTimeout(lease.idleTimer);
+		this.keepTabMode(lease);
+		this.revokeAccess(lease);
 		if (lease.providerSessionId) {
 			void (lease.connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(
 				'session/close',

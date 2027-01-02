@@ -14,6 +14,7 @@ import {
 	resolveAgentOrFail,
 } from '../services/session-command';
 import { formatSuccess, formatWarning } from '../output/formatter';
+import { readEncoreFlags } from '../utils/encore-gate';
 import { resolveCliPath } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { normalizeAdditionalDirectories } from '../../shared/additionalDirectories';
@@ -39,7 +40,7 @@ export async function duplicateAgent(
 	const source = getSessionById(sourceId);
 	if (!source) failCommand(`Agent not found: ${agentRef}`, json);
 
-	const blocker = duplicateAgentBlocker(source);
+	const blocker = duplicateAgentBlocker(source, readEncoreFlags);
 	if (blocker) failCommand(blocker, json);
 
 	let groupId: string | undefined;
@@ -102,6 +103,7 @@ export async function duplicateAgent(
 		codexTransport: input.codexTransport,
 		// Duplicate in the New Agent dialog keeps the source's Control Mode.
 		harnessControlMode: input.harnessControlMode,
+		acpPresetId: input.acpPresetId,
 	};
 
 	// Only the bridge call sits inside the try, so a failCommand exit below is

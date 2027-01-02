@@ -11,7 +11,7 @@
  * dialog shows (the binary, the lookup command, PATH, the error).
  */
 
-import { AGENT_DEFINITIONS } from './definitions';
+import { AGENT_DEFINITIONS, hasOwnBinary } from './definitions';
 import { getAgentCapabilities } from './capabilities';
 import { capabilitySnapshots } from './capability-snapshot';
 import type { AgentDetector } from './detector';
@@ -32,6 +32,9 @@ import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import type { SshRemoteConfig } from '../../shared/types';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
+import { enabledProviders } from '../../shared/providerEncoreGate';
+import { findAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
+import { shellEscapeRemotePath } from '../utils/shell-escape';
 
 const LOG_CONTEXT = '[AgentDetector]';
 
@@ -73,6 +76,8 @@ export interface ProviderDetectionDeps {
 	getAgentDetector: () => AgentDetector | null | undefined;
 	/** The SSH remote with this id, or undefined when none is configured. */
 	getSshRemote: (sshRemoteId: string) => SshRemoteConfig | null | undefined;
+	/** The stored `encoreFeatures`, read on every call: a provider whose feature is off is not listed. */
+	getEncoreFeatures: () => unknown;
 }
 
 export interface ProviderRefreshResult {
@@ -185,6 +190,38 @@ function classifyRemoteBinaryProbe(
 	};
 }
 
+/**
+ * Whether the command an agent names itself (`acp`) can be found where the agent runs: this
+ * machine, or its SSH remote. Null means nobody knows: no command, or a remote that did not
+ * answer. A caller must not report null as missing.
+ */
+export async function checkAgentCommand(
+	command: string,
+	sshRemote?: SshRemoteConfig
+): Promise<boolean | null> {
+	const wanted = command.trim();
+	if (!wanted) return null;
+	if (!sshRemote) return (await findAgentOwnCommand(wanted)) !== undefined;
+
+	const TIMEOUT_MS = 10000;
+	try {
+		// `command` reaches the remote shell as written, so the name is escaped here. `args`
+		// would quote a leading `~`, which the turn's own launch expands.
+		const sshCommand = await buildSshCommand(sshRemote, {
+			command: `command -v ${shellEscapeRemotePath(wanted)}`,
+			args: [],
+		});
+		const result = await execSshProbe(sshRemote, sshCommand, TIMEOUT_MS, 'timed out');
+		if (!classifyRemoteBinaryProbe(sshRemote, result).completed) return null;
+		return result.exitCode === 0;
+	} catch (error) {
+		// The timeout above, which says nothing about the command.
+		const message = error instanceof Error ? error.message : String(error);
+		logger.warn(`Command check on "${sshRemote.host}" failed: ${message}`, LOG_CONTEXT);
+		return null;
+	}
+}
+
 interface SingleAgentRemoteDetectionResult {
 	agent: Record<string, unknown>;
 	connectionSucceeded: boolean;
@@ -203,6 +240,21 @@ export async function detectSingleAgentRemote(
 		priorConnectionError?: string;
 	} = {}
 ): Promise<SingleAgentRemoteDetectionResult> {
+	// A provider with no program of its own runs the command the user typed, so
+	// there is no name to look up and no install state to record.
+	if (!hasOwnBinary(agentDef)) {
+		return {
+			agent: {
+				...agentDef,
+				available: false,
+				path: undefined,
+				capabilities: getAgentCapabilities(agentDef.id),
+				error: options.priorConnectionError,
+			},
+			connectionSucceeded: false,
+			connectionError: options.priorConnectionError,
+		};
+	}
 	const SSH_TIMEOUT_MS = 10000;
 	// Build SSH command to check for the binary using POSIX 'command -v'.
 	// Preferred over 'which' because it's a shell builtin (no PATH lookup needed),
@@ -340,11 +392,14 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 	const shellQuoteIfNeeded = (token: string): string =>
 		/^[A-Za-z0-9._/+:-]+$/.test(token) ? token : `'${token.replace(/'/g, "'\\''")}'`;
 
-	const probeScript = AGENT_DEFINITIONS.map((agentDef) => {
-		const quotedId = shellQuoteIfNeeded(agentDef.id);
-		const quotedBin = shellQuoteIfNeeded(agentDef.binaryName);
-		return `p=$(command -v ${quotedBin} 2>/dev/null) && printf '%s\\t%s\\n' ${quotedId} "$p" || printf '%s\\t\\n' ${quotedId}`;
-	}).join('; ');
+	// A provider with no program of its own has no name to look up on the remote.
+	const probeScript = AGENT_DEFINITIONS.filter(hasOwnBinary)
+		.map((agentDef) => {
+			const quotedId = shellQuoteIfNeeded(agentDef.id);
+			const quotedBin = shellQuoteIfNeeded(agentDef.binaryName);
+			return `p=$(command -v ${quotedBin} 2>/dev/null) && printf '%s\\t%s\\n' ${quotedId} "$p" || printf '%s\\t\\n' ${quotedId}`;
+		})
+		.join('; ');
 
 	let connectionSucceeded = false;
 	let connectionError: string | undefined;
@@ -393,8 +448,9 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 	}
 
 	const agents = AGENT_DEFINITIONS.map((agentDef) => {
+		const keepsSnapshot = agentDef.id !== 'terminal' && hasOwnBinary(agentDef);
 		if (thrownError) {
-			if (agentDef.id !== 'terminal') {
+			if (keepsSnapshot) {
 				capabilitySnapshots.markFailed(agentDef.id, thrownError, sshRemote.id);
 			}
 			return {
@@ -416,7 +472,7 @@ export async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<an
 
 		// Mirror remote detection into the snapshot store, keyed by the
 		// stable SSH remote UUID so each host has its own readiness pill.
-		if (agentDef.id !== 'terminal') {
+		if (keepsSnapshot) {
 			const existing = capabilitySnapshots.get(agentDef.id, sshRemote.id);
 			if (available) {
 				if (existing?.status === 'auth_required') {
@@ -524,7 +580,7 @@ async function detectProvidersOnRemote(deps: ProviderDetectionDeps, sshRemoteId:
 		);
 		return {
 			sshConfig: null,
-			agents: AGENT_DEFINITIONS.map((agentDef) =>
+			agents: enabledProviders(AGENT_DEFINITIONS, deps.getEncoreFeatures()).map((agentDef) =>
 				stripAgentFunctions(
 					{
 						...agentDef,
@@ -539,8 +595,9 @@ async function detectProvidersOnRemote(deps: ProviderDetectionDeps, sshRemoteId:
 		};
 	}
 	logger.info(`Detecting agents on remote host: ${sshConfig.host}`, LOG_CONTEXT);
-	const agents = await shareRemoteScan(JSON.stringify(sshConfig), () =>
-		detectAgentsRemote(sshConfig)
+	const agents = enabledProviders<any>(
+		await shareRemoteScan(JSON.stringify(sshConfig), () => detectAgentsRemote(sshConfig)),
+		deps.getEncoreFeatures()
 	);
 	logger.info(
 		`Detected ${agents.filter((a: any) => a.available).length} agents on remote`,
@@ -602,7 +659,7 @@ export async function detectProviders(
 	// Local detection
 	const agentDetector = requireDependency(deps.getAgentDetector, 'Agent detector');
 	logger.info('Detecting available agents', LOG_CONTEXT);
-	const agents = await agentDetector.detectAgents();
+	const agents = enabledProviders(await agentDetector.detectAgents(), deps.getEncoreFeatures());
 	logger.info(`Detected ${agents.length} agents`, LOG_CONTEXT, {
 		agents: agents.map((a) => a.id),
 	});
@@ -632,7 +689,7 @@ export async function refreshProviders(
 	const homeDir = process.env.HOME || '';
 
 	// Detect all agents fresh
-	const agents = await agentDetector.detectAgents();
+	const agents = enabledProviders(await agentDetector.detectAgents(), deps.getEncoreFeatures());
 
 	// If a specific agent was requested, return detailed debug info
 	if (agentId) {

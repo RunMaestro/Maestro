@@ -1,4 +1,8 @@
 import type { AgentConfig } from '../../../../../types';
+import {
+	canStartProvider,
+	isNativeOnlyProvider,
+} from '../../../../../../shared/maestro-lib/providers/native-control';
 import { filterToAvailableProviders } from '../../../../../utils/providerAvailability';
 import type { AgentTile } from '../types';
 
@@ -14,7 +18,22 @@ export function findDetectedAgent(
 }
 
 export function isAgentAvailable(detectedAgents: AgentConfig[], agentId: string): boolean {
-	return findDetectedAgent(detectedAgents, agentId)?.available ?? false;
+	const agent = findDetectedAgent(detectedAgents, agentId);
+	return !!agent && canStartProvider(agent);
+}
+
+/**
+ * Whether picking this provider must first ask which command it runs. The wizard's one
+ * `customPath` belongs to the selected provider, so another provider's path is no answer.
+ */
+export function needsAgentCommand(
+	agentId: string,
+	selectedAgentId: string | null,
+	customPath: string
+): boolean {
+	return (
+		isNativeOnlyProvider(agentId) && !(agentId === selectedAgentId && customPath.trim() !== '')
+	);
 }
 
 export function countSelectableAgentTiles(

@@ -7,10 +7,10 @@ vi.mock('../../../renderer/hooks/agent/useAgentCapabilities', async () => {
 	const actual = await vi.importActual('../../../renderer/hooks/agent/useAgentCapabilities');
 	return {
 		...actual,
-		hasCapabilityCached: vi.fn((agentId: string, capability: string) => {
+		hasCapabilityCached: vi.fn((agent: { toolType: string }, capability: string) => {
 			// Default batch mode agents: claude-code, codex, opencode, factory-droid
 			if (capability === 'supportsBatchMode') {
-				return ['claude-code', 'codex', 'opencode', 'factory-droid'].includes(agentId);
+				return ['claude-code', 'codex', 'opencode', 'factory-droid'].includes(agent.toolType);
 			}
 			return false;
 		}),

@@ -3,6 +3,7 @@
  */
 
 import type { AgentMcpInstaller } from './types';
+import { acpInstaller } from './acp';
 import { claudeCodeInstaller } from './claude-code';
 import { codexInstaller } from './codex';
 import { opencodeInstaller } from './opencode';
@@ -15,6 +16,7 @@ const INSTALLERS: Record<string, AgentMcpInstaller> = {
 	[opencodeInstaller.agentId]: opencodeInstaller,
 	[factoryDroidInstaller.agentId]: factoryDroidInstaller,
 	[grokInstaller.agentId]: grokInstaller,
+	[acpInstaller.agentId]: acpInstaller,
 };
 
 /** All agent ids the coworking installer supports. Drives the Settings UI rows. */

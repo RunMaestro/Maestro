@@ -323,6 +323,8 @@ describe('agents IPC handlers', () => {
 				'agents:reprobe',
 				'agents:getMaestroPDetectedPath',
 				'agents:getRemoteMaestroPAvailable',
+				'agents:checkCommand',
+				'agents:checkAcpConnection',
 				'agents:getClaudeUsageSnapshots',
 				'agents:getClaudeUsageAccountKeys',
 				'agents:getKnownAuthDirs',
@@ -555,6 +557,31 @@ describe('agents IPC handlers', () => {
 			expect(await invoke('agents:detect')).toEqual([]);
 		});
 
+		it('does not probe the ACP provider, which has no program of its own', async () => {
+			const markProbing = vi.spyOn(capabilitySnapshots, 'markProbing');
+			expect(await invoke('agents:reprobe', 'acp')).toBeNull();
+			expect(markProbing).not.toHaveBeenCalled();
+			expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
+			markProbing.mockRestore();
+		});
+
+		it('lists the ACP agent only while its Encore Feature is on', async () => {
+			mockAgentDetector.detectAgents.mockResolvedValue([
+				{ id: 'acp', name: 'ACP Agent', binaryName: '', available: false },
+				{ id: 'codex', name: 'Codex', binaryName: 'codex', available: true },
+			]);
+			const ids = async () => (await invoke('agents:detect')).map((a: any) => a.id);
+			expect(await ids()).toEqual(['codex']);
+
+			registerWith({
+				settingsStore: {
+					get: (key: string) => (key === 'encoreFeatures' ? { acpAgents: true } : undefined),
+					set: vi.fn(),
+				} as any,
+			});
+			expect(await ids()).toEqual(['acp', 'codex']);
+		});
+
 		it('should strip every arg-builder function so the payload survives IPC', async () => {
 			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
@@ -645,9 +672,11 @@ describe('agents IPC handlers', () => {
 			});
 
 			it("uses POSIX 'command -v' (not 'which') in a single batched sh probe for all agents", async () => {
-				const batchedStdout = agentCapabilities.AGENT_DEFINITIONS.map(
-					(a) => `${a.id}\t/home/dev/.local/bin/${a.binaryName}`
-				).join('\n');
+				// A provider with no program of its own has nothing to look for on the remote.
+				const probed = agentCapabilities.AGENT_DEFINITIONS.filter((a) => a.binaryName);
+				const batchedStdout = probed
+					.map((a) => `${a.id}\t/home/dev/.local/bin/${a.binaryName}`)
+					.join('\n');
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,
 					stdout: `${batchedStdout}\n`,
@@ -666,7 +695,7 @@ describe('agents IPC handlers', () => {
 				expect(agentProbe.args[0]).toBe('-c');
 				const probeScript = agentProbe.args[1];
 				expect(probeScript).not.toContain('which ');
-				for (const agentDef of agentCapabilities.AGENT_DEFINITIONS) {
+				for (const agentDef of probed) {
 					expect(probeScript).toContain(`command -v ${agentDef.binaryName}`);
 				}
 			});
@@ -2380,6 +2409,35 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			}
 		);
+	});
+
+	describe('agents:checkCommand', () => {
+		beforeEach(() => {
+			vi.mocked(getSshRemoteById).mockImplementation((id) =>
+				id === 'remote-1' ? (makeSshRemote() as any) : undefined
+			);
+		});
+
+		it.each([
+			[0, true],
+			[1, false],
+		])('asks the remote the agent runs on (exit %s)', async (exitCode, expected) => {
+			vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode, stdout: '', stderr: '' });
+			expect(await invoke('agents:checkCommand', 'goose', 'remote-1')).toBe(expected);
+			expect(buildSshCommand).toHaveBeenCalledWith(expect.objectContaining({ id: 'remote-1' }), {
+				command: expect.stringContaining('goose'),
+				args: [],
+			});
+		});
+
+		it('has no answer for an unknown remote, and never looks on this machine instead', async () => {
+			expect(await invoke('agents:checkCommand', 'node', 'gone')).toBeNull();
+			expect(buildSshCommand).not.toHaveBeenCalled();
+		});
+
+		it('has no answer for a value that is not a command', async () => {
+			expect(await invoke('agents:checkCommand', { command: 'node' })).toBeNull();
+		});
 	});
 
 	describe('agents:getModels', () => {

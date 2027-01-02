@@ -1,5 +1,6 @@
 import { Check, Settings, X } from 'lucide-react';
 import { isBetaAgent } from '../../../../../../shared/agentMetadata';
+import { isNativeOnlyProvider } from '../../../../../../shared/maestro-lib/providers/native-control';
 import { contrastForegroundOn } from '../../../../../../shared/colorContrast';
 import type { Theme } from '../../../../../types';
 import type { AgentTile } from '../types';
@@ -12,6 +13,8 @@ interface AgentTileButtonProps {
 	isDetected: boolean;
 	isSelected: boolean;
 	isFocused: boolean;
+	/** Selected, but the provider still has no command to run. */
+	needsCommand: boolean;
 	onTileClick: (tile: AgentTile, index: number) => void;
 	onOpenConfig: (agentId: string) => void;
 	onFocusTile: (index: number) => void;
@@ -25,12 +28,20 @@ export function AgentTileButton({
 	isDetected,
 	isSelected,
 	isFocused,
+	needsCommand,
 	onTileClick,
 	onOpenConfig,
 	onFocusTile,
 	setTileRef,
 }: AgentTileButtonProps): JSX.Element {
 	const canSelect = tile.supported && isDetected;
+	// It runs the command the user names, so "Installed" would be a guess.
+	const showInstallState = tile.supported && !isNativeOnlyProvider(tile.id);
+	const supportedText = isDetected
+		? needsCommand
+			? 'Needs a command'
+			: tile.description
+		: 'Not installed';
 
 	// The Customize action is a sibling of the tile, not a child: a disabled
 	// <button> swallows clicks and focus for everything inside it, which left an
@@ -82,7 +93,7 @@ export function AgentTileButton({
 					</div>
 				)}
 
-				{tile.supported && !isSelected && (
+				{showInstallState && !isSelected && (
 					<div
 						className="absolute top-2 right-2 w-5 h-5 rounded-full flex items-center justify-center"
 						style={{
@@ -118,7 +129,7 @@ export function AgentTileButton({
 				</h4>
 
 				<p className="text-xs text-center" style={{ color: theme.colors.textDim }}>
-					{tile.supported ? (isDetected ? tile.description : 'Not installed') : 'Coming soon'}
+					{tile.supported ? supportedText : 'Coming soon'}
 				</p>
 
 				{!tile.supported && (

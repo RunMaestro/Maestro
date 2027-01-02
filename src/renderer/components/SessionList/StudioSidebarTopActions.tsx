@@ -25,7 +25,8 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
-import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { usePickableProviderIds } from '../../hooks/agent/usePickableProviderIds';
 import { getParentDir, truncatePath } from '../../../shared/formatters';
 import { pickDirectory } from '../../services/pathPicker';
 import { createQuickConversation } from '../../services/studioProviderSwitch';
@@ -112,8 +113,9 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		);
 	}, [projects, query]);
 
+	const pickableIds = usePickableProviderIds();
 	const installedClis = useMemo(() => {
-		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
+		const pickableSet = new Set<string>(pickableIds);
 		const list = availableAgents
 			.filter(
 				(a) =>
@@ -126,7 +128,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		if (list.length > 0) return list;
 		if (agentsDetected) return [];
 		return savedDefaultCli ? [savedDefaultCli] : (['claude-code'] as ToolType[]);
-	}, [availableAgents, agentsDetected, savedDefaultCli]);
+	}, [availableAgents, agentsDetected, pickableIds, savedDefaultCli]);
 
 	const effectiveDefaultCli = useMemo(
 		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents, agentsDetected),

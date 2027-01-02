@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { ClaudeSession } from './useSessionViewer';
 import { logger } from '../../utils/logger';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 
 /**
  * Dependencies for the useSessionPagination hook.
@@ -30,6 +31,8 @@ export interface UseSessionPaginationReturn {
 	sessions: ClaudeSession[];
 	/** Whether initial loading is in progress */
 	loading: boolean;
+	/** Why the list could not be loaded, or null. It is empty then, but not for lack of sessions. */
+	loadError: string | null;
 	/** Whether there are more sessions to load */
 	hasMoreSessions: boolean;
 	/** Whether additional sessions are currently being loaded */
@@ -85,6 +88,7 @@ export function useSessionPagination({
 	// Session list state
 	const [sessions, setSessions] = useState<ClaudeSession[]>([]);
 	const [loading, setLoading] = useState(true);
+	const [loadError, setLoadError] = useState<string | null>(null);
 
 	// Pagination state
 	const [hasMoreSessions, setHasMoreSessions] = useState(false);
@@ -107,6 +111,8 @@ export function useSessionPagination({
 		setHasMoreSessions(false);
 		setTotalSessionCount(0);
 		nextCursorRef.current = null;
+		setLoading(true);
+		setLoadError(null);
 
 		const loadSessions = async () => {
 			if (!projectPath) {
@@ -184,6 +190,7 @@ export function useSessionPagination({
 				}
 			} catch (error) {
 				logger.error('Failed to load sessions:', undefined, error);
+				setLoadError(ipcErrorMessage(error));
 			} finally {
 				setLoading(false);
 			}
@@ -289,6 +296,7 @@ export function useSessionPagination({
 	return {
 		sessions,
 		loading,
+		loadError,
 		hasMoreSessions,
 		isLoadingMoreSessions,
 		totalSessionCount,

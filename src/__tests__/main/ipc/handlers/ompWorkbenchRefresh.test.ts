@@ -81,6 +81,7 @@ vi.mock('../../../../main/process-manager/spawners/WarmAcpSessionManager', () =>
 		closeTab: vi.fn().mockResolvedValue(undefined),
 		closeAgent: vi.fn().mockResolvedValue(undefined),
 		closeAll: vi.fn().mockResolvedValue(undefined),
+		closeWorkbenchSessions: vi.fn().mockResolvedValue(undefined),
 	},
 }));
 

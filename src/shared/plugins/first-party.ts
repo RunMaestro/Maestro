@@ -49,7 +49,8 @@ export type FirstPartyEncoreFlag =
 	| 'promptLinks'
 	| 'crew'
 	| 'studio'
-	| 'ompWorkbench';
+	| 'ompWorkbench'
+	| 'acpAgents';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1864,6 +1865,66 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	},
 };
 
+/** ACP Agents is host-owned like OpenCode Server: the agent process is spawned by
+ * the process manager from the command on the agent, with the user's own
+ * authority, never through the plugin broker. `process:spawn` is therefore not
+ * declared (its scope is an exact allowlist, and the command is the user's), and
+ * the risk is stated in the usage notes instead. */
+export const ACP_AGENTS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: 'com.maestro.acp-agents',
+	name: 'ACP Agents',
+	description:
+		'Add any coding agent that speaks the Agent Client Protocol (ACP). You supply the command that starts it, and it runs with your own permissions.',
+	firstParty: true,
+	category: 'agents',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the ACP Agents Encore flag before an ACP agent may be offered or run.',
+		},
+	],
+	settingsNamespace: 'acpAgents',
+	encoreFlag: 'acpAgents',
+	releaseDate: '2026-12-27',
+	// The process belongs to the agent's turn, not to the flag. Disable = flag
+	// off, and the next turn of an existing ACP agent is refused.
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'The Agent Client Protocol (ACP) is an open standard for talking to a coding agent over its standard input and output. An agent that supports it can run in Maestro without a provider built for it.',
+			'You supply the command that starts the agent, such as `opencode acp`. Maestro starts it and asks it what it supports. Image input, session resume, model choice, and usage data appear only when the agent reports them.',
+			'When Maestro has its own provider for an agent, such as Claude Code or Codex, use that provider. It supports more features.',
+		],
+		access: [
+			{
+				label: 'Create an ACP agent',
+				shortcutId: 'newInstance',
+				menu: 'New Agent, with ACP Agent as the provider',
+			},
+		],
+		steps: [
+			{
+				title: 'Install the agent and sign in',
+				body: 'Maestro does not download or install ACP agents. Install the one you want, then sign in with its own command.',
+			},
+			{
+				title: 'Create an agent with the ACP Agent provider',
+				body: 'Enter the executable and its launch arguments. The arguments must start the agent in ACP mode, for example `acp` or `--acp`.',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn ACP Agents on', command: 'maestro-cli encore enable acp-agents' },
+			{ label: 'Turn ACP Agents off', command: 'maestro-cli encore disable acp-agents' },
+		],
+		notes: [
+			'The command runs with your own permissions. It can read and change every file that you can, and Maestro does not sandbox it. Use only a command you trust.',
+			'Maestro shows the permission requests that the agent sends. It cannot stop an action that the agent takes without asking.',
+			'Turning this off keeps your ACP agents in the Left Bar, but they do not run until you turn it on again.',
+		],
+		docsSlug: 'acp-agents',
+	},
+};
+
 /**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
@@ -1888,6 +1949,7 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	CREW_FIRST_PARTY_PLUGIN,
 	STUDIO_FIRST_PARTY_PLUGIN,
 	OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
+	ACP_AGENTS_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1918,4 +1980,5 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	crew: CREW_FIRST_PARTY_PLUGIN,
 	studio: STUDIO_FIRST_PARTY_PLUGIN,
 	ompWorkbench: OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
+	acpAgents: ACP_AGENTS_FIRST_PARTY_PLUGIN,
 };

@@ -1402,6 +1402,9 @@ app
 		const { capabilitySnapshots, createSnapshotBroadcaster } =
 			require('./agents/capability-snapshot') as typeof import('./agents/capability-snapshot');
 		capabilitySnapshots.init(agentCapabilitiesStore, createSnapshotBroadcaster(safeSend));
+		(
+			require('./agents/acp-capabilities') as typeof import('./agents/acp-capabilities')
+		).installAcpRecordSource();
 
 		// A forced model discovery pushes the fresh list to every open model picker.
 		const { setModelsRefreshedBroadcaster } =
@@ -1523,6 +1526,7 @@ app
 		processManager = new ProcessManagerCtor(() => isEncoreFeatureEnabled(store, 'opencodeServer'), {
 			appVersion: app.getVersion(),
 			isCoworkingEnabled: () => isEncoreFeatureEnabled(store, 'coworking'),
+			getEncoreFeatures: () => store.get('encoreFeatures'),
 		});
 		processManager.setRestartCommittedCheck(() => quitHandler?.isRestartCommitted() ?? false);
 		// Durable SSH turns the last run left running at quit: their tabs are busy
@@ -2072,6 +2076,12 @@ app
 				getAgentConfigValues: (toolType) => getAgentConfigForAgent(toolType),
 				onLog: cueRunLog,
 				getConductorProfile: () => (store.get('conductorProfile', '') as string) || undefined,
+				getEncoreFeatures: () => store.get('encoreFeatures'),
+				runAcpTurn: async (run) => {
+					if (!processManager) throw new Error('The process manager is not ready.');
+					const { runAcpBackgroundTurn } = await import('./agents/acp-background-run');
+					return runAcpBackgroundTurn(processManager, run);
+				},
 				onNotify: (params) => executeCueNotify({ ...params, mainWindow }),
 				onCliTabFallback: ({ subscriptionName, agentId, newTabId }) => {
 					emitCueNotifyToast(mainWindow, {
@@ -2812,6 +2822,15 @@ app
 					)?.opencodeServerManager.shutdown();
 				},
 			},
+			// ACP Agents: the processes its chat tabs keep open between turns.
+			acpAgents: {
+				reconcile: () => {},
+				stopAll: () => {
+					void getLoadedMainModule<
+						typeof import('./process-manager/spawners/WarmAcpSessionManager')
+					>('./process-manager/spawners/WarmAcpSessionManager')?.warmAcpSessionManager.closePool();
+				},
+			},
 			// Community plugins: dynamically loads `./plugins/bootstrap-plugins` on
 			// first enable; off, neither loads modules nor tears down uninitialized state.
 			plugins: {
@@ -3003,7 +3022,10 @@ app
 							import('./process-manager/spawners/OmpRpcSessionManager'),
 							import('./process-manager/spawners/WarmAcpSessionManager'),
 						]);
-						await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+						await Promise.all([
+							ompRpcSessionManager.closeAll(),
+							warmAcpSessionManager.closeWorkbenchSessions(),
+						]);
 					}
 					return wrappedFirstPartySetEnabled(event, flag, enabled);
 				}

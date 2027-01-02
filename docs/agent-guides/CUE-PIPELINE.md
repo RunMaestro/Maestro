@@ -706,6 +706,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Everything an agent is doing or has waiting (main process):** `collectAgentWork(agentId, sources)` in `src/main/cue/cue-agent-work.ts`, over `listAgentAiProcesses()` in `src/main/utils/agent-busy.ts`
 - **Coalescing a burst of repeated Cue reports (queue overflow, per-event log lines):** `createCueDropCoalescer()` in `src/main/cue/cue-drop-coalescer.ts`
+- **What a Cue run of an `acp` agent sends:** `buildCueAcpTurn()` in `src/main/cue/cue-acp-turn.ts`
 
 #### Auto Run, Cue, Group Chat, Director's Notes
 

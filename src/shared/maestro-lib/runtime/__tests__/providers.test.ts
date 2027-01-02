@@ -89,8 +89,28 @@ describe('provider lister', () => {
 		const spy = probe();
 		const list = createProviderLister({ readCustomPaths: () => ({}), probe: spy });
 		const [a, b] = await Promise.all([list(), list()]);
-		expect(spy.mock.calls.length).toBe(a.length);
+		// Every visible provider is probed once, the ACP agent the list leaves out included.
+		expect(spy.mock.calls.length).toBe(a.length + 1);
 		expect(a).toEqual(b);
+	});
+
+	it('lists the ACP agent as soon as its Encore Feature is on, without a new probe', async () => {
+		let encoreFeatures: unknown = {};
+		const spy = probe();
+		const list = createProviderLister({
+			readCustomPaths: () => ({}),
+			readEncoreFeatures: () => encoreFeatures,
+			probe: spy,
+		});
+		expect((await list()).map((info) => info.id)).not.toContain('acp');
+		const calls = spy.mock.calls.length;
+
+		encoreFeatures = { acpAgents: true };
+		expect((await list()).find((info) => info.id === 'acp')).toMatchObject({
+			available: false,
+			unavailableReason: 'ACP Agent has no program of its own. Set the command on the agent.',
+		});
+		expect(spy.mock.calls.length).toBe(calls);
 	});
 
 	it('hands out copies, so a caller cannot edit the cache', async () => {

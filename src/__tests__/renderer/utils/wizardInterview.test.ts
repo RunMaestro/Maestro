@@ -111,7 +111,7 @@ describe('wizard interviews', () => {
 	);
 
 	it('covers both kinds of provider', () => {
-		expect(new Set(cases(false).map(([id]) => id))).toEqual(new Set(['hermes']));
+		expect(new Set(cases(false).map(([id]) => id))).toEqual(new Set(['acp', 'hermes']));
 		expect(cases(true).length + cases(false).length).toBe(providers.length * 2);
 	});
 });

@@ -26,6 +26,7 @@ import * as path from 'path';
 
 import { liftedSendRefusal } from '../agents/lift-pointer';
 import type { GroupChatMessage } from '../../group-chat-types';
+import { cliTransportRefusal } from '../providers/native-control';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
 import { errorText } from '../../serializeError';
 import type { AgentRepository } from '../agents/repository';
@@ -558,6 +559,9 @@ export function createRuntimeGroupChats(options: RuntimeGroupChatsOptions): Runt
 					plan.error
 				);
 			}
+
+			const refusal = cliTransportRefusal(plan.moderatorProvider);
+			if (refusal) return fail(method, 'invalid', refusal);
 
 			let chat: GroupChat;
 			try {

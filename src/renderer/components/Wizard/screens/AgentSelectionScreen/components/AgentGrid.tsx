@@ -38,6 +38,7 @@ interface AgentGridProps {
 	providerLocationLabel: string;
 	showAllProviders: boolean;
 	tileRefs: RefObject<(HTMLButtonElement | null)[]>;
+	needsCommand: (agentId: string) => boolean;
 	onTileClick: (tile: AgentTile, index: number) => void;
 	onOpenConfig: (agentId: string) => void;
 	onShowAllProvidersChange: (showAll: boolean) => void;
@@ -75,6 +76,7 @@ export function AgentGrid({
 	providerLocationLabel,
 	showAllProviders,
 	tileRefs,
+	needsCommand,
 	onTileClick,
 	onOpenConfig,
 	onShowAllProvidersChange,
@@ -157,6 +159,7 @@ export function AgentGrid({
 			isDetected={isAgentAvailable(detectedAgents, tile.id)}
 			isSelected={selectedAgent === tile.id}
 			isFocused={focusedTileIndex === index && !isNameFieldFocused}
+			needsCommand={selectedAgent === tile.id && needsCommand(tile.id)}
 			onTileClick={onTileClick}
 			onOpenConfig={onOpenConfig}
 			onFocusTile={(tileIndex) => {

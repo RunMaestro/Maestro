@@ -53,6 +53,8 @@ export const SessionListStatsBar = React.memo(function SessionListStatsBar({
 }: SessionListStatsBarProps) {
 	if (loading || sessionsCount === 0) return null;
 
+	// An ACP agent tells neither.
+	const sizesKnown = !stats.isComplete || stats.totalMessages > 0 || stats.totalSize > 0;
 	const pulse = !stats.isComplete ? 'animate-pulse' : '';
 
 	return (
@@ -67,18 +69,28 @@ export const SessionListStatsBar = React.memo(function SessionListStatsBar({
 					{stats.totalSessions === 1 ? 'session' : 'sessions'}
 				</span>
 			</div>
-			<div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-				<MessageSquare className="w-4 h-4" style={{ color: theme.colors.success }} />
-				<span className={`text-xs font-medium ${pulse}`} style={{ color: theme.colors.textDim }}>
-					{stats.totalMessages.toLocaleString()} messages
-				</span>
-			</div>
-			<div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-				<Database className="w-4 h-4" style={{ color: theme.colors.warning }} />
-				<span className={`text-xs font-medium ${pulse}`} style={{ color: theme.colors.textDim }}>
-					{formatSize(stats.totalSize)}
-				</span>
-			</div>
+			{sizesKnown && (
+				<>
+					<div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+						<MessageSquare className="w-4 h-4" style={{ color: theme.colors.success }} />
+						<span
+							className={`text-xs font-medium ${pulse}`}
+							style={{ color: theme.colors.textDim }}
+						>
+							{stats.totalMessages.toLocaleString()} messages
+						</span>
+					</div>
+					<div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+						<Database className="w-4 h-4" style={{ color: theme.colors.warning }} />
+						<span
+							className={`text-xs font-medium ${pulse}`}
+							style={{ color: theme.colors.textDim }}
+						>
+							{formatSize(stats.totalSize)}
+						</span>
+					</div>
+				</>
+			)}
 			{(stats.totalCost > 0 || !stats.isComplete) && (
 				<div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
 					<DollarSign className="w-4 h-4" style={{ color: theme.colors.success }} />

@@ -16,6 +16,12 @@ import type { ToolType, ProcessConfig } from '../types';
 import type { InlineWizardMessage } from '../hooks/batch/inlineWizard/types';
 import type { ExistingDocument as BaseExistingDocument } from '../utils/existingDocsDetector';
 import { logger } from '../utils/logger';
+import {
+	wizardHasOwnCommand,
+	wizardProviderLabel,
+	wizardTurnAccess,
+	wizardTurnNamesAccess,
+} from '../utils/wizardTurn';
 import { CLAUDE_WIZARD_INTERVIEW_ARGS } from '../utils/claudeWizard';
 import { wizardInterviewSpawnFields } from '../utils/wizardInterview';
 import {
@@ -734,7 +740,7 @@ export async function sendWizardMessage(
 		if (
 			!agent &&
 			!isRemoteSession &&
-			!(session.agentType === 'grok' && session.sessionCustomPath)
+			!wizardHasOwnCommand(session.agentType, session.sessionCustomPath)
 		) {
 			return {
 				success: false,
@@ -745,7 +751,7 @@ export async function sendWizardMessage(
 			agent &&
 			!agent.available &&
 			!isRemoteSession &&
-			!(session.agentType === 'grok' && session.sessionCustomPath)
+			!wizardHasOwnCommand(session.agentType, session.sessionCustomPath)
 		) {
 			return {
 				success: false,
@@ -888,8 +894,9 @@ export async function sendWizardMessage(
 				if (id !== session.sessionId) return;
 				turnFailed = true;
 				if (error.type === 'session_not_found') sessionLost = true;
-				if (session.agentType === 'grok') {
-					providerError ??= error.message || 'Grok wizard turn failed.';
+				if (wizardTurnNamesAccess(session.agentType)) {
+					providerError ??=
+						error.message || `${wizardProviderLabel(session.agentType)} wizard turn failed.`;
 				}
 			});
 
@@ -1012,7 +1019,7 @@ export async function sendWizardMessage(
 						} else {
 							resolve({
 								success: false,
-								error: `Agent exited with code ${code}`,
+								error: providerError || `Agent exited with code ${code}`,
 								rawOutput: outputBuffer,
 								agentSessionId: agentSessionId || undefined,
 							});
@@ -1049,9 +1056,7 @@ export async function sendWizardMessage(
 					prompt,
 					...(resumeSessionId ? { agentSessionId: resumeSessionId } : {}),
 					...wizardInterviewSpawnFields(agent),
-					...(session.agentType === 'grok'
-						? { permissionMode: 'readonly', readOnlyMode: true }
-						: {}),
+					...wizardTurnAccess(session.agentType, 'discovery'),
 					// Images the user attached to this message. The composer staged them
 					// and the history shows them; without this they never reached the
 					// provider. The main process delivers them locally and over SSH.
@@ -1069,10 +1074,15 @@ export async function sendWizardMessage(
 					...getClaudeTokenSourceFields(session.sessionClaudeTokenSource),
 				} as ProcessConfig)
 				.then((spawnResult) => {
-					if (session.agentType === 'grok' && !spawnResult.success) {
+					if (wizardTurnNamesAccess(session.agentType) && !spawnResult.success) {
 						cleanupListeners();
 						clearTimeout(timeoutId);
-						resolve({ success: false, error: providerError || 'Grok wizard launch was refused.' });
+						resolve({
+							success: false,
+							error:
+								providerError ||
+								`${wizardProviderLabel(session.agentType)} wizard launch was refused.`,
+						});
 						return;
 					}
 					callbacks?.onReceiving?.();

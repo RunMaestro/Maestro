@@ -29,8 +29,11 @@ import {
 import { formatError, formatSuccess } from '../output/formatter';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { enabledProviderIds, providerDisabledReason } from '../../shared/providerEncoreGate';
+import { readEncoreFlags } from '../utils/encore-gate';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { acpPresetRefusal, parseAcpPreset } from '../utils/acpPreset';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
@@ -82,6 +85,7 @@ interface UpdateAgentOptions {
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
+	acpPreset?: string;
 	env?: string[];
 	clearEnv?: boolean;
 	model?: string;
@@ -115,6 +119,14 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 
 	strField(options.nudge, 'nudgeMessage');
 	strField(options.newSessionMessage, 'newSessionMessage');
+	// First, so that a path or arguments given here win over the preset's. The arguments of the
+	// command before it go even when the preset has none.
+	if (options.acpPreset !== undefined) {
+		const preset = parseAcpPreset(options.acpPreset);
+		patch.acpPresetId = preset.acpPresetId;
+		strField(preset.customPath, 'customPath');
+		strField(preset.customArgs, 'customArgs');
+	}
 	strField(options.customPath, 'customPath');
 	strField(options.customArgs, 'customArgs');
 	strField(options.model, 'customModel');
@@ -279,6 +291,7 @@ const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	maestroPMode: 'maestroPMode',
 	codexTransport: 'codexTransport',
 	harnessControlMode: 'harnessControlMode',
+	acpPresetId: 'acpPresetId',
 	bookmarked: 'bookmarked',
 	cyberAccessProgram: 'cyberAccessProgram',
 };
@@ -341,9 +354,11 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
 			return failCommand(
-				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
+				`Invalid provider "${options.provider}". Must be one of: ${enabledProviderIds([...VALID_PROVIDER_TYPES], readEncoreFlags).join(', ')}`,
 				options.json
 			);
+		const providerOff = providerDisabledReason(requested, readEncoreFlags);
+		if (providerOff) return failCommand(providerOff, options.json);
 		provider = requested;
 	}
 
@@ -383,6 +398,10 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 					: undefined;
 			if (controlModeRefused) {
 				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
+			}
+			const presetRefused = acpPresetRefusal(configPatch ?? {}, agent.toolType);
+			if (presetRefused) {
+				throw new PeerResolveError('host-failed', presetRefused, ExitCode.GeneralError, peer);
 			}
 			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
 			if (!ran.ok) throw hostCallError(peer, ran.error);
@@ -461,6 +480,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		codexTransport: 'Codex transport',
 		archived: 'Archived',
 		harnessControlMode: 'Control mode',
+		acpPresetId: 'ACP preset',
 	};
 	for (const [key, value] of Object.entries(config)) {
 		// Derived marker, not something the caller typed - it is implied by
@@ -564,6 +584,10 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
 		if (refused) return failCommand(refused, options.json);
 	}
+	if (configPatch && currentToolType !== undefined) {
+		const refused = acpPresetRefusal(configPatch, currentToolType);
+		if (refused) return failCommand(refused, options.json);
+	}
 	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.
 	if (
 		options.cyberAccessProgram !== undefined &&
@@ -582,9 +606,11 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
 			return failCommand(
-				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
+				`Invalid provider "${options.provider}". Must be one of: ${enabledProviderIds([...VALID_PROVIDER_TYPES], readEncoreFlags).join(', ')}`,
 				options.json
 			);
+		const providerOff = providerDisabledReason(requested, readEncoreFlags);
+		if (providerOff) return failCommand(providerOff, options.json);
 		providerType = requested;
 	}
 	if (

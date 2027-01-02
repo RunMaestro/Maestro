@@ -45,6 +45,7 @@ vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
 			setState: (next: Partial<typeof storeState>) => Object.assign(storeState, next),
 		}),
 		selectSessionById: vi.fn((id: string) => mockSelectSessionByIdImpl(id)),
+		getSessionById: (id: string) => mockSelectSessionByIdImpl(id)(storeState),
 		mapSessionTab: actual.mapSessionTab,
 		updateSessionWith: (sessionId: string, updater: (session: Session) => Session) => {
 			const mapUpdater = (prev: Session[]) =>
@@ -989,6 +990,15 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 			expect('codexTransport' in defaults).toBe(false);
 		});
 
+		it('stores a known ACP preset on an ACP agent only', async () => {
+			const acp = await create('acp', { acpPresetId: 'goose' });
+			expect(acp.acpPresetId).toBe('goose');
+
+			ack.mockClear();
+			const codex = await create('codex', { acpPresetId: 'goose' });
+			expect('acpPresetId' in codex).toBe(false);
+		});
+
 		it('stores native Control Mode, and leaves current unset, like createNewSession()', async () => {
 			const native = await create('hermes', { harnessControlMode: 'native' });
 			expect(native.harnessControlMode).toBe('native');
@@ -1521,6 +1531,35 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(ack).toHaveBeenCalledWith('ch', {
 				success: false,
 				error: "Invalid value for field 'codexTransport'",
+			});
+		});
+	});
+
+	describe('maestro:remoteUpdateSessionConfig acpPresetId', () => {
+		it('writes a known preset on an ACP agent', async () => {
+			const sessions = [createMockSession({ id: 'session-1', toolType: 'acp' })];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { acpPresetId: 'goose' });
+			await flush();
+
+			expect(applyUpdate(setSessions, sessions)[0].acpPresetId).toBe('goose');
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it.each([
+			['acp', 'nope', "Unknown ACP preset 'nope'"],
+			['codex', 'goose', 'An ACP preset only applies to ACP agents'],
+		] as const)('refuses on %s the preset %s and writes nothing', async (toolType, id, error) => {
+			const { setSessions } = setup([createMockSession({ id: 'session-1', toolType })]);
+
+			dispatchPatch('session-1', { acpPresetId: id, customModel: 'x' });
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: expect.stringContaining(error),
 			});
 		});
 	});

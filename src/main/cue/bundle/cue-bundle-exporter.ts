@@ -661,6 +661,7 @@ function buildAgentSettings(
 	}
 	if (session.codexTransport) settings.codexTransport = session.codexTransport;
 	if (session.harnessControlMode === 'native') settings.harnessControlMode = 'native';
+	if (session.acpPresetId) settings.acpPresetId = session.acpPresetId;
 	if (typeof record.fileTreeAutoRefreshInterval === 'number') {
 		settings.fileTreeAutoRefreshInterval = record.fileTreeAutoRefreshInterval;
 	}

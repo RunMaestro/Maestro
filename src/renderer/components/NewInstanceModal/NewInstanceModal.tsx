@@ -50,7 +50,12 @@ import {
 } from '../../utils/providerAvailability';
 import { logger } from '../../utils/logger';
 import type { CodexTransport } from '../../../shared/codexTransport';
-import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	canStartProvider,
+	isNativeOnlyProvider,
+	type HarnessControlMode,
+} from '../../../shared/maestro-lib/providers/native-control';
+import { acpPresetIdFor, type AcpPresetId } from '../../../shared/acp/presets';
 import { getEffortConfigKey, readEffortFromConfig } from '../../utils/agentEffort';
 import { gitService } from '../../services/git';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
@@ -159,6 +164,8 @@ export function NewInstanceModal({
 	const [cyberAccessProgramByAgent, setCyberAccessProgramByAgent] = useState<
 		Record<string, CodexCyberAccessProgram | ''>
 	>({});
+	// The known agent an ACP draft was set up from. ACP is one provider, so one value is enough.
+	const [acpPresetId, setAcpPresetId] = useState<AcpPresetId | undefined>(undefined);
 	const [agentConfigs, setAgentConfigs] = useState<Record<string, Record<string, any>>>({});
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -402,6 +409,7 @@ export function NewInstanceModal({
 				setMaestroPPathByAgent({});
 				setRetryAvailabilityByAgent({});
 				setRetryTokenByAgent({});
+				setAcpPresetId(undefined);
 				if (!selectedSshRemoteId) setAgentSshRemoteConfigs({});
 			}
 
@@ -539,6 +547,7 @@ export function NewInstanceModal({
 					...prev,
 					[toolType]: source?.cyberAccessProgram ?? '',
 				}));
+				setAcpPresetId(duplicate.acpPresetId);
 
 				// SSH comes from the source's resolved config: a legacy session may only
 				// have an observed SSH ID, and an enabled config whose remote is
@@ -963,14 +972,20 @@ export function NewInstanceModal({
 			harnessControlModeByAgent[selectedAgent] === 'native' ? 'native' : undefined;
 		const cyberAccessProgram: CodexCyberAccessProgram | undefined =
 			cyberAccessProgramByAgent[selectedAgent] || undefined;
-		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?, CodexCyberAccessProgram?] =
-			cyberAccessProgram !== undefined
-				? [nativeControl, permissionMode, cyberAccessProgram]
-				: permissionMode !== undefined
-					? [nativeControl, permissionMode]
-					: nativeControl
-						? [nativeControl]
-						: [];
+		const trailingArgs: [
+			HarnessControlMode?,
+			AITab['permissionMode']?,
+			CodexCyberAccessProgram?,
+			AcpPresetId?,
+		] = [
+			nativeControl,
+			permissionMode,
+			cyberAccessProgram,
+			acpPresetIdFor(selectedAgent, acpPresetId),
+		];
+		while (trailingArgs.length > 0 && trailingArgs[trailingArgs.length - 1] === undefined) {
+			trailingArgs.pop();
+		}
 		onCreate(
 			selectedAgent,
 			effectiveWorkingDir,
@@ -1042,6 +1057,7 @@ export function NewInstanceModal({
 			delete next[selectedAgent];
 			return next;
 		});
+		setAcpPresetId(undefined);
 		setAgentSshRemoteConfigs((prev) => {
 			const newConfigs = { ...prev };
 			delete newConfigs[selectedAgent];
@@ -1065,6 +1081,7 @@ export function NewInstanceModal({
 		agentConfigs,
 		agentSshRemoteConfigs,
 		cyberAccessProgramByAgent,
+		acpPresetId,
 		onCreate,
 		onClose,
 		expandTilde,
@@ -1096,6 +1113,7 @@ export function NewInstanceModal({
 		setMaestroPPathByAgent({});
 		setRetryAvailabilityByAgent({});
 		setRetryTokenByAgent({});
+		setAcpPresetId(undefined);
 		setAgentSshRemoteConfigs({});
 		setSshConnectionError(null);
 		setGitRepoStatus('unknown');
@@ -1327,7 +1345,7 @@ export function NewInstanceModal({
 		() =>
 			filterToAvailableProviders(
 				sortedAgents,
-				(agent) => SUPPORTED_AGENTS.includes(agent.id) && !!agent.available,
+				(agent) => SUPPORTED_AGENTS.includes(agent.id) && canStartProvider(agent),
 				showAllProviders,
 				(agent) => agent.id === selectedAgent
 			),
@@ -1340,7 +1358,7 @@ export function NewInstanceModal({
 		const supported = sortedAgents.filter((agent) => SUPPORTED_AGENTS.includes(agent.id));
 		return {
 			total: supported.length,
-			available: supported.filter((agent) => agent.available).length,
+			available: supported.filter(canStartProvider).length,
 		};
 	}, [sortedAgents]);
 
@@ -1975,6 +1993,9 @@ export function NewInstanceModal({
 								setCyberAccessProgramByAgent((prev) => ({ ...prev, [agentId]: value }))
 							}
 							codexModelAccess={codexModelAccess}
+							acpPresetId={acpPresetId}
+							onAcpPresetChange={setAcpPresetId}
+							commandRemoteId={browseRemoteId}
 						/>
 
 						{expandedAgent === 'grok' && (
@@ -2119,6 +2140,7 @@ export function NewInstanceModal({
 								!!agents.find((a) => a.id === selectedAgent)?.capabilities
 									?.supportsAdditionalDirectories
 							}
+							wholeDirectoryOnly={isNativeOnlyProvider(selectedAgent)}
 						/>
 
 						{/* SSH Remote Execution - Top Level.

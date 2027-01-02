@@ -333,6 +333,27 @@ export function AgentLogo({
 				</svg>
 			);
 
+		case 'acp':
+			// The protocol has no product mark, so this draws what it is: a plug in
+			// its socket.
+			return (
+				<svg
+					className={LOGO_SIZE_CLASS}
+					viewBox="0 0 48 48"
+					fill="none"
+					xmlns="http://www.w3.org/2000/svg"
+					style={{ opacity }}
+				>
+					<path
+						d="M15 16h18v8a9 9 0 0 1-18 0v-8z"
+						stroke={color}
+						strokeWidth="3"
+						strokeLinejoin="round"
+					/>
+					<path d="M20 6v10M28 6v10M24 33v9" stroke={color} strokeWidth="3" strokeLinecap="round" />
+				</svg>
+			);
+
 		default:
 			// Marked so a test can prove a pickable provider draws a real mark rather
 			// than landing here. Asserting "an svg rendered" would not: this fallback

@@ -954,9 +954,11 @@ describe('Agent Completeness', () => {
 		// Providers that hold no credentials of their own, so `null` from
 		// getAgentLoginCommand is the correct answer rather than a missing entry.
 		// Pi and Oh My Pi are harnesses over a provider the user configures
-		// elsewhere; Hermes ships no login flow. Adding an id here is a deliberate
-		// claim that the agent cannot be logged in to, not a way to silence a gap.
-		const CREDENTIALLESS_AGENTS = new Set(['hermes', 'pi', 'omp']);
+		// elsewhere; Hermes ships no login flow; an ACP agent is whatever command the
+		// user typed, so its sign-in belongs to that command. Adding an id here is a
+		// deliberate claim that the agent cannot be logged in to, not a way to
+		// silence a gap.
+		const CREDENTIALLESS_AGENTS = new Set(['hermes', 'pi', 'omp', 'acp']);
 
 		it('every pickable agent can be re-authenticated from the UI', () => {
 			// A provider offered in a picker whose auth expires needs a way back in.

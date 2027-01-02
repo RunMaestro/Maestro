@@ -37,6 +37,10 @@ describe('ENCORE_FEATURE_DEFAULTS', () => {
 	it('ships Prompt Links off: a link that runs a prompt must be asked for', () => {
 		expect(ENCORE_FEATURE_DEFAULTS.promptLinks).toBe(false);
 	});
+
+	it('ships ACP Agents off: it runs a command the user supplies', () => {
+		expect(ENCORE_FEATURE_DEFAULTS.acpAgents).toBe(false);
+	});
 });
 
 describe('resolveEncoreFeatures', () => {

@@ -113,6 +113,8 @@ const AGENT_INSTALL_INFO: Record<AgentId, AgentInstallInfo | null> = {
 	pi: null,
 	omp: null,
 	grok: null,
+	// Never an entry: the user supplies the command, and each preset holds its own hint.
+	acp: null,
 };
 
 /**

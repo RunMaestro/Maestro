@@ -95,6 +95,7 @@ import {
 	validateGroupUpdate,
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
+import { acpPresetIdFor, acpPresetProblem } from '../../../shared/acp/presets';
 import { isCodexTransport } from '../../../shared/codexTransport';
 import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
@@ -309,6 +310,8 @@ function pickCreateSessionExtras(
 	if (config.harnessControlMode === 'native') {
 		extras.harnessControlMode = 'native';
 	}
+	const acpPresetId = acpPresetIdFor(toolType, config.acpPresetId);
+	if (acpPresetId) extras.acpPresetId = acpPresetId;
 	// Codex only, and only a real program (the CLI validates, but this is the
 	// write; anything else stays unset).
 	if (toolType === 'codex' && isCodexCyberAccessProgram(config.cyberAccessProgram)) {
@@ -333,6 +336,8 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'maestroPPath',
 	'codexTransport',
 	'harnessControlMode',
+	// Checked in the handler (`acpPresetProblem()`).
+	'acpPresetId',
 	'bookmarked',
 	'sessionKind',
 	'remoteBrowserTunnel',
@@ -1887,6 +1892,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			const runProblem = runSettingsProblem(patchObj, session.toolType);
 			if (runProblem) {
 				reply.fail(runProblem);
+				return;
+			}
+			const presetProblem = acpPresetProblem(patchObj.acpPresetId, session.toolType);
+			if (presetProblem) {
+				reply.fail(presetProblem);
 				return;
 			}
 			const updated: Partial<Session> = {};

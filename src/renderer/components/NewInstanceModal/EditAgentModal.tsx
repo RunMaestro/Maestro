@@ -3,6 +3,7 @@ import type { TranslationPlan } from '../../../shared/maestro-lib/translation/ty
 import { getDeclaredTranslationDirection } from '../../../shared/maestro-lib/translation/support';
 import { providerOverridesFor } from '../../../shared/maestro-lib/agents/providerSwap';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { hasCapabilityCached } from '../../hooks/agent/useAgentCapabilities';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Info, Copy, Check, X, Folder } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -56,6 +57,7 @@ import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
 import { hostedPointer, isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { usePickableProviderIds } from '../../hooks/agent/usePickableProviderIds';
 import { sessionNoun } from '../../utils/sessionNoun';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
@@ -75,7 +77,11 @@ import {
 	resolveCodexTransport,
 	type CodexTransport,
 } from '../../../shared/codexTransport';
-import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { AcpPresetId } from '../../../shared/acp/presets';
+import {
+	isNativeOnlyProvider,
+	type HarnessControlMode,
+} from '../../../shared/maestro-lib/providers/native-control';
 import {
 	extractCodexCyberAccessFromArgs,
 	type CodexCyberAccessProgram,
@@ -172,6 +178,7 @@ export function EditAgentModal({
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
+	const [acpPresetId, setAcpPresetId] = useState<AcpPresetId | undefined>(undefined);
 	// Browser tabs through the machine the agent runs on. Unset until the user touches the switch.
 	const [browserTunnelDraft, setBrowserTunnelDraft] = useState<boolean>();
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
@@ -222,6 +229,12 @@ export function EditAgentModal({
 	const providerChanged = session ? selectedToolType !== session.toolType : false;
 	/** Live store entry for this agent; the form's session prop is an opening snapshot. */
 	const liveSession = useSessionStore(selectSessionById(session?.id ?? ''));
+	/** Two agents of one provider can differ (ACP), so ask the agent too, not only its provider. */
+	const nativeDirectoryGrants =
+		!!agent?.capabilities?.supportsAdditionalDirectories ||
+		(!!session &&
+			!providerChanged &&
+			hasCapabilityCached(session, 'supportsAdditionalDirectories'));
 	const [migrationPlan, setMigrationPlan] = useState<TranslationPlan | null>(null);
 	const [migrationError, setMigrationError] = useState('');
 	const [migrationLoading, setMigrationLoading] = useState(false);
@@ -251,17 +264,22 @@ export function EditAgentModal({
 		),
 		[theme]
 	);
-	const providerOptions = useMemo(
-		() =>
-			SUPPORTED_AGENTS.map((provider) => ({
-				value: provider,
-				label: getAgentDisplayName(provider),
-				rightContent: getDeclaredTranslationDirection(session?.toolType ?? '', provider)
-					? carryOverBadge
-					: undefined,
-			})),
-		[session?.toolType, carryOverBadge]
-	);
+	const pickableIds = usePickableProviderIds();
+	const providerOptions = useMemo(() => {
+		// An agent keeps its own provider in the list while that provider's Encore Feature is off.
+		const current = SUPPORTED_AGENTS.find((id) => id === session?.toolType);
+		const listed: readonly string[] =
+			current && !(pickableIds as string[]).includes(current)
+				? [current, ...pickableIds]
+				: pickableIds;
+		return listed.map((provider) => ({
+			value: provider,
+			label: getAgentDisplayName(provider),
+			rightContent: getDeclaredTranslationDirection(session?.toolType ?? '', provider)
+				? carryOverBadge
+				: undefined,
+		}));
+	}, [session?.toolType, pickableIds, carryOverBadge]);
 	const currentMigration = (liveSession ?? session)?.providerMigration;
 	const migrationState =
 		currentMigration?.operationId === migrationPlan?.id
@@ -515,6 +533,7 @@ export function EditAgentModal({
 					: undefined
 		);
 		setHarnessControlMode(session.harnessControlMode === 'native' ? 'native' : 'current');
+		setAcpPresetId(overrides.acpPresetId);
 
 		return () => {
 			stale = true;
@@ -935,6 +954,7 @@ export function EditAgentModal({
 			}
 			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
 			if (!browserTunnel) saveArguments[29] = false;
+			if (acpPresetId) saveArguments[30] = acpPresetId;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			// Last, with its own message: everything else is saved by now.
@@ -981,6 +1001,7 @@ export function EditAgentModal({
 		harnessControlMode,
 		cyberAccessProgram,
 		browserTunnel,
+		acpPresetId,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -1362,7 +1383,8 @@ export function EditAgentModal({
 					directories={additionalDirectories}
 					onChange={setAdditionalDirectories}
 					sshRemoteId={pickerRemoteId}
-					nativelyEnforced={!!agent?.capabilities?.supportsAdditionalDirectories}
+					nativelyEnforced={nativeDirectoryGrants}
+					wholeDirectoryOnly={isNativeOnlyProvider(selectedToolType)}
 				/>
 
 				{/* New Session Message */}
@@ -1544,6 +1566,8 @@ export function EditAgentModal({
 							cyberAccessProgram={cyberAccessProgram}
 							onCyberAccessProgramChange={setCyberAccessProgram}
 							codexModelAccess={codexModelAccess}
+							acpPresetId={acpPresetId}
+							onAcpPresetChange={setAcpPresetId}
 						/>
 					</div>
 				)}

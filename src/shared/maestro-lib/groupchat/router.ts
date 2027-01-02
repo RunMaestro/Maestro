@@ -97,6 +97,7 @@ import type {
 	GroupChatTurnEnd,
 	GroupChatTurnRunner,
 } from './types';
+import { canStartProvider } from '../providers/native-control';
 
 export type { GroupChatSessionInfo } from './types';
 
@@ -132,11 +133,11 @@ type SshRemoteRef = { enabled?: boolean; workingDirOverride?: string } | null | 
  * this machine: an agent that runs over SSH executes the remote's binary, so a
  * provider that is not installed locally must not block it (#1895).
  */
-export function canSpawnGroupChatAgent<T extends { available: boolean }>(
+export function canSpawnGroupChatAgent<T extends { id: string; available: boolean }>(
 	agent: T | null | undefined,
 	sshRemoteConfig: SshRemoteRef
 ): agent is T {
-	return !!agent && (agent.available || !!sshRemoteConfig?.enabled);
+	return !!agent && (canStartProvider(agent) || !!sshRemoteConfig?.enabled);
 }
 
 /**
@@ -3173,7 +3174,7 @@ ${readOnly ? 'READ-ONLY MODE is active. You and all participants can only inspec
 							events.participantState(groupChatId, participantName, 'idle');
 							await recordGroupChatHistory(groupChatId, {
 								timestamp: Date.now(),
-								summary: `Failed to start ${participantName}.`,
+								summary: `Failed to start ${participantName}: ${error instanceof Error ? error.message : String(error)}`,
 								participantName,
 								participantColor: participant.color || '#808080',
 								type: 'error',
@@ -4501,9 +4502,12 @@ ${taskBlock}`;
 					if (!providerId) return;
 				}
 				if (!windowReported) {
-					// Preserve other providers' existing group-chat fallback, without inventing a Grok window.
+					// Preserve other providers' existing group-chat fallback, without inventing a
+					// window for Grok or an ACP agent.
 					effectiveWindow =
-						providerId === 'grok' ? getContextWindowForAgent(providerId) : FALLBACK_CONTEXT_WINDOW;
+						providerId === 'grok' || providerId === 'acp'
+							? getContextWindowForAgent(providerId)
+							: FALLBACK_CONTEXT_WINDOW;
 				}
 				const occupancy = resolveGaugeTokenStats(usage);
 				// The provider decides whether cached input is on top of the input or inside it.

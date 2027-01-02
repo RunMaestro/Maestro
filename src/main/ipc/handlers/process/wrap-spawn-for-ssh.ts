@@ -11,6 +11,10 @@ import { buildSshCommandWithStdin } from '../../../utils/ssh-command-builder';
 import { DEFAULT_QUERY_SOURCE, QUERY_SOURCE_ENV_VAR } from '../../../../shared/querySource';
 import { buildStreamJsonMessage } from '../../../process-manager/utils/streamJsonBuilder';
 import type { SshRemoteConfig } from '../../../../shared/types';
+import {
+	planAcpSshLaunch,
+	type AcpSshLaunch,
+} from '../../../../shared/maestro-lib/harness/acp/ssh-launch';
 import type { CodexTransport } from '../../../../shared/codexTransport';
 import { wantsCodexAppServer } from '../../../codex-app-server/invocation';
 import {
@@ -50,6 +54,8 @@ export interface SshSpawnWrapInput {
 	settingsStore: Store<MaestroSettings>;
 	/** Resolved Codex transport for this turn; `app-server` adds an app-server launch. */
 	codexTransport?: CodexTransport;
+	/** Arguments of an agent that runs only over ACP. It speaks on stdin, so it takes no script. */
+	acpArgs?: string[];
 }
 
 export interface SshSpawnWrapResult {
@@ -68,6 +74,10 @@ export interface SshSpawnWrapResult {
 	 * steering relay; `undefined` for every other turn.
 	 */
 	remoteSteering: RemoteSteeringChannel | undefined;
+	/** The launch of an `acp` turn. */
+	acpSsh?: AcpSshLaunch;
+	/** Why nothing may be started. */
+	refusal?: string;
 }
 
 /**
@@ -128,6 +138,32 @@ export async function wrapSpawnForSsh(input: SshSpawnWrapInput): Promise<SshSpaw
 			sshEnabled: config.sessionSshRemoteConfig?.enabled,
 			willUseSsh: config.toolType !== 'terminal' && config.sessionSshRemoteConfig?.enabled,
 		});
+	}
+	if (input.acpArgs && config.sessionSshRemoteConfig?.enabled) {
+		const plan = await planAcpSshLaunch(
+			{
+				command: config.sessionCustomPath ?? '',
+				args: input.acpArgs,
+				cwd: config.cwd,
+				envVars: { ...globalShellEnvVars, ...effectiveCustomEnvVars },
+				querySource: config.querySource,
+			},
+			config.sessionSshRemoteConfig,
+			createSshRemoteStoreAdapter(settingsStore)
+		);
+		return {
+			commandToSpawn: plan.ok ? plan.launch.command : '',
+			argsToSpawn: plan.ok ? plan.launch.args : [],
+			sshRemoteUsed: plan.ok ? plan.launch.remote : null,
+			sshRemoteCommand: plan.ok ? plan.launch.remoteCommandLine : undefined,
+			customEnvVarsToPass: undefined,
+			sshStdinScript: undefined,
+			useShell: false,
+			shellToUse: undefined,
+			codexAppServerSsh: undefined,
+			remoteSteering: undefined,
+			...(plan.ok ? { acpSsh: plan.launch } : { refusal: plan.error }),
+		};
 	}
 	if (config.toolType !== 'terminal' && config.sessionSshRemoteConfig?.enabled) {
 		// Session-level SSH config provided - resolve and use it

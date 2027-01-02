@@ -1302,7 +1302,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		if (!record) return fail(method, 'not-found', `No agent ${agentId}.`);
 		// A provider that cannot read images never gets offered them on a desktop (the composer's
 		// attach button is off), so a send that carries some is refused here, never run without them.
-		if (input.images?.length && !agentIdCanReadImages(record.toolType)) {
+		if (input.images?.length && !agentIdCanReadImages(record)) {
 			return fail(
 				method,
 				'unsupported',
@@ -1565,7 +1565,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				let images: string[] | undefined;
 				let imageBytes = 0;
 				if (edit.images !== undefined) {
-					if (edit.images.length > 0 && !agentIdCanReadImages(record.toolType)) {
+					if (edit.images.length > 0 && !agentIdCanReadImages(record)) {
 						return fail(
 							'turns.queue.edit',
 							'unsupported',

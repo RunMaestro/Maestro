@@ -67,6 +67,10 @@ export interface GroupTokenTotals {
 	 * started recording" rather than present a total as if it covered them all.
 	 */
 	pricedQueries: number;
+	/** False when no member had a cost figure, so `costUsd` is not a reading. */
+	costReported: boolean;
+	/** False when no member had token counts, so the token totals are not a reading. */
+	tokensReported: boolean;
 }
 
 /** Everything one group tile needs. */
@@ -106,6 +110,8 @@ const EMPTY_TOKENS: GroupTokenTotals = {
 	cacheCreationTokens: 0,
 	costUsd: 0,
 	pricedQueries: 0,
+	costReported: false,
+	tokensReported: false,
 };
 
 /** Total tokens across every bucket. Cache reads are included - they are real
@@ -208,6 +214,8 @@ export function rollUpGroup(
 			tokens.cacheCreationTokens += resolved.cacheCreationTokens;
 			tokens.costUsd += resolved.costUsd;
 			tokens.pricedQueries += usage.pricedQueries;
+			if (resolved.costReported) tokens.costReported = true;
+			if (resolved.tokensReported) tokens.tokensReported = true;
 		}
 	}
 

@@ -83,7 +83,7 @@ vi.mock('../../../renderer/hooks/agent/useAgentCapabilities', async () => {
 	return {
 		...actual,
 		hasCapabilityCached: vi.fn(
-			(_agentId: string, capability: string) => capability === 'supportsBatchMode'
+			(_agent: unknown, capability: string) => capability === 'supportsBatchMode'
 		),
 	};
 });

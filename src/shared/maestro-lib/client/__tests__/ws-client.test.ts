@@ -343,6 +343,17 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('sends the ACP preset the caller chose', async () => {
+			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
+			await client.agents.create({
+				name: 'A',
+				provider: 'acp',
+				cwd: '/x',
+				acpPresetId: 'goose',
+			});
+			expect(bridge.sent('create_session')[0]).toMatchObject({ acpPresetId: 'goose' });
+		});
+
 		it('sends the Control Mode the caller chose', async () => {
 			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
 			await client.agents.create({

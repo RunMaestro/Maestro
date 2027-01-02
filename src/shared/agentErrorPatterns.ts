@@ -1347,6 +1347,44 @@ const PI_ERROR_PATTERNS: AgentErrorPatterns = {
 	],
 };
 
+/**
+ * Any agent that speaks the Agent Client Protocol. The vendor is unknown, so the
+ * messages name no product. "Authentication required" is the message of the
+ * protocol's own `auth_required` error (code -32000).
+ */
+const ACP_ERROR_PATTERNS: AgentErrorPatterns = {
+	auth_expired: [
+		{
+			pattern:
+				/authentication required|auth_required|invalid api key|authentication failed|unauthorized|not authenticated/i,
+			message:
+				'The ACP agent is not signed in. Sign in with its own command, then send the message again.',
+			recoverable: true,
+		},
+	],
+	rate_limited: [
+		{
+			pattern: /rate limit|too many requests|\b429\b|quota exceeded/i,
+			message: 'The ACP agent reported a rate limit. Please wait and try again.',
+			recoverable: true,
+		},
+	],
+	token_exhaustion: [
+		{
+			pattern: /context.*(exceeded|too long)|maximum.*tokens|prompt.*too long/i,
+			message: 'The ACP agent reached its context limit. Start a new session.',
+			recoverable: true,
+		},
+	],
+	network_error: [
+		{
+			pattern: /connection (failed|refused|reset)|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND/i,
+			message: 'The ACP agent could not reach its model provider. Check your network connection.',
+			recoverable: true,
+		},
+	],
+};
+
 const QWEN_ERROR_PATTERNS: AgentErrorPatterns = {
 	auth_expired: [
 		{
@@ -1806,6 +1844,7 @@ const patternRegistry = new Map<ToolType, AgentErrorPatterns>([
 	['omp', OMP_ERROR_PATTERNS],
 	['grok', GROK_ERROR_PATTERNS],
 	['antigravity', ANTIGRAVITY_ERROR_PATTERNS],
+	['acp', ACP_ERROR_PATTERNS],
 ]);
 
 /**

@@ -888,6 +888,7 @@ export type SteerBlockedReason =
 	| 'tab-not-working'
 	| 'not-claude'
 	| 'grok-no-input-op'
+	| 'acp-no-input-op'
 	| 'codex-exec'
 	| 'antigravity-transport'
 	| 'api-token-source'
@@ -1021,6 +1022,9 @@ export function remoteMaestroPCannotSteer(
  * answers every Grok steer from). Checked first so every Grok agent names the
  * provider gap, the one that holds wherever it runs.
  *
+ * An ACP Agent (`acp`) is never steerable either, whatever command it runs: version 1
+ * of the protocol has no operation that adds input to a running prompt.
+ *
  * Where the agent runs does not change the answer: a Claude TUI turn on an SSH
  * remote steers through the remote's own maestro-p (see `sendRemoteSteeringRequest`
  * in src/main/process-manager/steering-client.ts), so local, SSH and hosted agents
@@ -1090,6 +1094,7 @@ export function getSteerEligibility(
 		// port that grows a steering operation must change this in the same change.
 		return { canSteer: false, blockedReason: 'grok-no-input-op' };
 	}
+	if (session.toolType === 'acp') return { canSteer: false, blockedReason: 'acp-no-input-op' };
 	const claudeTuiActive =
 		session.toolType === 'claude-code' && session.claudeInteractive?.mode === 'interactive';
 	const nativeSteering =
@@ -1228,6 +1233,7 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'not-claude': 'This provider cannot take a message while a turn is running.',
 	'grok-no-input-op':
 		'Grok offers no way to add a message to a running turn, on either of its transports.',
+	'acp-no-input-op': 'The Agent Client Protocol has no way to add a message to a running turn.',
 	'codex-exec':
 		'This Codex agent runs on the exec transport. Set Codex Transport to app server to steer it.',
 	'antigravity-transport':

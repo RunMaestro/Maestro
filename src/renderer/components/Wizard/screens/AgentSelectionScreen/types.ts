@@ -43,6 +43,9 @@ export interface AgentSelectionKeyboardArgs {
 	setIsNameFieldFocused: (focused: boolean) => void;
 	setFocusedTileIndex: (index: number) => void;
 	setSelectedAgent: (agentId: string) => void;
+	/** True for a provider that must be given a command before it can be used. */
+	needsCommand: (agentId: string) => boolean;
+	onOpenConfig: (agentId: string) => void;
 	canProceedToNext: () => boolean;
 	nextStep: () => void;
 }

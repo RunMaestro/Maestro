@@ -8,12 +8,13 @@
  * can absorb them), and the hook stops once the transcript is exhausted.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useTranscriptBackfill } from '../../../../renderer/hooks/agent/useTranscriptBackfill';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
+import { setAcpRecordSource, type AcpCapabilityRecord } from '../../../../shared/acp/capabilities';
 import type { AITab, Session } from '../../../../renderer/types';
 
 const read = vi.fn();
@@ -81,6 +82,8 @@ beforeEach(() => {
 });
 
 describe('useTranscriptBackfill', () => {
+	afterEach(() => setAcpRecordSource(undefined));
+
 	it('prepends older history above what the tab already shows', async () => {
 		// Tab holds the newest 2 of a 10-message transcript.
 		const visible = [message(8), message(9)].map((m) => ({
@@ -158,6 +161,28 @@ describe('useTranscriptBackfill', () => {
 		await waitFor(() => expect(result.current.isLoading).toBe(false));
 
 		expect(onPrepend).toHaveBeenCalledWith(4);
+	});
+
+	it('names the agent in a read of an ACP conversation, which only that agent has', async () => {
+		const tab = makeTab({ logs: [] });
+		const session = createMockSession({
+			id: 'acp-1',
+			toolType: 'acp',
+			customPath: 'my-agent',
+			projectRoot: '/repo',
+			activeTabId: tab.id,
+			aiTabs: [tab],
+		});
+		useSessionStore.setState({ sessions: [session] } as never);
+		const negotiated = { supportsSessionStorage: true };
+		setAcpRecordSource(() => ({ negotiated }) as unknown as AcpCapabilityRecord);
+		read.mockResolvedValue(page(4, 4));
+
+		const { result } = renderHook(() => useTranscriptBackfill(session, tab));
+		act(() => result.current.loadEarlier());
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(read.mock.calls[0][3]).toMatchObject({ ownerAgentId: 'acp-1' });
 	});
 
 	it('reads from the configured SSH remote before the agent has spawned', async () => {

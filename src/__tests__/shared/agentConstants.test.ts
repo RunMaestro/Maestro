@@ -9,6 +9,7 @@ import {
 	COMBINED_CONTEXT_AGENTS,
 	getContextWindowForAgent,
 	resilienceEnabled,
+	streamsTokenDeltaText,
 } from '../../shared/agentConstants';
 import type { AgentCapabilitiesSnapshot } from '../../shared/agentCapabilities';
 import { AGENT_IDS } from '../../shared/agentIds';
@@ -43,15 +44,20 @@ describe('agentConstants', () => {
 			expect(getContextWindowForAgent('grok')).toBe(0);
 		});
 
+		it('keeps the ACP agent unknown: any model can be behind the command', () => {
+			expect(DEFAULT_CONTEXT_WINDOWS['acp']).toBe(0);
+			expect(getContextWindowForAgent('acp')).toBe(0);
+		});
+
 		it('should only contain valid agent IDs', () => {
 			for (const key of Object.keys(DEFAULT_CONTEXT_WINDOWS)) {
 				expect(AGENT_IDS).toContain(key);
 			}
 		});
 
-		it('should have positive defaults except for terminal and unknown Grok context', () => {
+		it('should have positive defaults except for terminal and the unknown Grok and ACP contexts', () => {
 			for (const [key, value] of Object.entries(DEFAULT_CONTEXT_WINDOWS)) {
-				if (key === 'terminal' || key === 'grok') {
+				if (key === 'terminal' || key === 'grok' || key === 'acp') {
 					expect(value).toBe(0);
 				} else {
 					expect(value).toBeGreaterThan(0);

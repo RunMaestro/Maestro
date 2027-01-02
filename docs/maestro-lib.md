@@ -54,8 +54,9 @@ What each provider supports in maestro-lib `0.8.0`:
 | `grok`          | Grok CLI        | yes         | yes    | yes       |
 | `antigravity`   | Antigravity CLI | yes         | yes    | yes       |
 | `hermes`        | Hermes          | no          | no     | no        |
+| `acp`           | ACP Agent       | no          | no     | no        |
 
-Hermes is refused with `no-parser`. To list providers at run time, use `getVisibleAgentDefinitions()` and `getAgentCapabilities(id)`.
+Hermes is refused with `no-parser`. ACP Agent is refused with `no-batch-mode`, because it has no CLI turn. To list providers at run time, use `getVisibleAgentDefinitions()` and `getAgentCapabilities(id)`.
 
 ## Install
 

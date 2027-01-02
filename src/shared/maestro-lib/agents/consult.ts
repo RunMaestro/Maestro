@@ -44,6 +44,7 @@ import { withEffortSupport } from '../launch/opencode-effort';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
 import { buildCrossAgentPrompt } from './consult-prompt';
+import { canStartProvider } from '../providers/native-control';
 
 const LOG_CONTEXT = '[CrossAgentConsult]';
 
@@ -527,7 +528,7 @@ export function createConsultService() {
 		}
 
 		const agent = await opts.resolveAgent(target.toolType);
-		if (!agent || !agent.available) {
+		if (!agent || !canStartProvider(agent)) {
 			emitError(`${getAgentDisplayName(target.toolType)} is not available.`);
 			return;
 		}

@@ -41,6 +41,9 @@ vi.mock('../../../cli/output/formatter', () => ({
 	formatWarning: vi.fn((msg) => `Warning: ${msg}`),
 }));
 
+const readAcpAgentReport = vi.hoisted(() => vi.fn((): unknown => null));
+vi.mock('../../../cli/services/acp-capabilities', () => ({ readAcpAgentReport }));
+
 // The host of an agent that moved: what it answers, or a throw for one that cannot be reached.
 const hostClient = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
@@ -475,6 +478,21 @@ describe('show-agent command', () => {
 		});
 
 		it.each([
+			[{ toolType: 'acp', acpPresetId: 'goose' }, 'goose'],
+			// An ACP agent on a custom command has no preset.
+			[{ toolType: 'acp', customPath: '/opt/agent' }, null],
+		])('should report the ACP preset of %o as %s', (fields, expected) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(fields as never));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.acpPresetId).toBe(expected);
+		});
+
+		it.each([
 			[{ toolType: 'hermes', harnessControlMode: 'native' }, 'native'],
 			[{ toolType: 'claude-code' }, 'current'],
 			// A provider without native control reads null, even with a stale stored value.
@@ -530,6 +548,56 @@ describe('show-agent command', () => {
 
 			const parsed = spies.getJsonOutput();
 			expect(parsed.worktreeBasePath).toBeNull();
+		});
+	});
+
+	it('reports null totals, not zeros, for an ACP agent that sent no usage', () => {
+		vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'acp' }));
+		vi.mocked(readGroups).mockReturnValue([]);
+		const usageStats = {
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		vi.mocked(readHistory).mockReturnValue([mockHistoryEntry({ usageStats })]);
+		showAgent('agent-123', { json: true });
+		const { stats, recentHistory } = JSON.parse(consoleSpy.mock.calls[0][0]);
+		expect(stats).toMatchObject({
+			historyEntries: 1,
+			totalInputTokens: null,
+			totalOutputTokens: null,
+			totalCost: null,
+		});
+		expect(recentHistory[0]).not.toHaveProperty('cost');
+	});
+
+	describe('what an ACP agent can do', () => {
+		const shown = (overrides: Partial<SessionInfo>) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(overrides));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+			showAgent('agent-123', { json: true });
+			return JSON.parse(consoleSpy.mock.calls[0][0]);
+		};
+
+		it('shows what was read, and when', () => {
+			const report = {
+				capabilities: { supported: ['supportsResume'], unsupported: [], unknown: [] },
+				models: ['m1'],
+				modes: [],
+				readAt: 1_700_000_000_000,
+			};
+			readAcpAgentReport.mockReturnValueOnce(report);
+			expect(shown({ toolType: 'acp', customPath: 'goose' }).acp).toEqual(report);
+		});
+
+		it('is null before the first connection, and absent for every other provider', () => {
+			expect(shown({ toolType: 'acp' }).acp).toBeNull();
+			consoleSpy.mockClear();
+			expect(shown({ toolType: 'codex' })).not.toHaveProperty('acp');
 		});
 	});
 

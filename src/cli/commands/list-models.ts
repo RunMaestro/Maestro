@@ -8,10 +8,14 @@
 
 import { withMaestroClient } from '../services/maestro-client';
 import { failCommand } from '../services/session-command';
+import { resolveAgentId } from '../services/storage';
+import { revealHiddenCharacters } from '../../shared/stringUtils';
 
 interface ListModelsOptions {
 	refresh?: boolean;
 	sshRemote?: string;
+	/** The agent whose models to list. An ACP Agent's models are its own, so it needs one. */
+	agent?: string;
 	json?: boolean;
 }
 
@@ -24,6 +28,7 @@ export async function listModels(provider: string, options: ListModelsOptions): 
 		models?: string[];
 	};
 	try {
+		const agentSessionId = options.agent ? resolveAgentId(options.agent) : undefined;
 		result = await withMaestroClient((client) =>
 			client.sendCommand(
 				{
@@ -31,6 +36,7 @@ export async function listModels(provider: string, options: ListModelsOptions): 
 					agentId: provider,
 					refresh: options.refresh === true,
 					...(options.sshRemote ? { sshRemoteId: options.sshRemote } : {}),
+					...(agentSessionId ? { agentSessionId } : {}),
 				},
 				'list_agent_models_result'
 			)
@@ -59,5 +65,5 @@ export async function listModels(provider: string, options: ListModelsOptions): 
 		return;
 	}
 	// One model per line so the output greps and pipes cleanly.
-	for (const model of models) console.log(model);
+	for (const model of models) console.log(revealHiddenCharacters(model).text);
 }

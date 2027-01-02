@@ -245,6 +245,9 @@ export function createMockMaestro() {
 		// Tab lifecycle notifications (renderer -> main); fire-and-forget
 		tabs: {
 			notifyAiTabClosed: vi.fn(),
+			getAcpMode: vi.fn().mockResolvedValue({ modes: [], current: null }),
+			setAcpMode: vi.fn().mockResolvedValue({ modes: [], current: null }),
+			onAcpModeChanged: vi.fn(() => () => {}),
 		},
 		agents: {
 			detect: vi.fn().mockResolvedValue([]),
@@ -294,6 +297,10 @@ export function createMockMaestro() {
 			getAllCapabilities: vi.fn().mockResolvedValue({}),
 			getMaestroPDetectedPath: vi.fn().mockResolvedValue(null),
 			getRemoteMaestroPAvailable: vi.fn().mockResolvedValue(null),
+			checkCommand: vi.fn().mockResolvedValue(null),
+			checkAcpConnection: vi
+				.fn()
+				.mockResolvedValue({ ok: false, error: { type: 'unknown', message: 'Not mocked' } }),
 			getClaudeUsageSnapshots: vi.fn().mockResolvedValue({}),
 			getClaudeUsageAccountKeys: vi.fn().mockResolvedValue([]),
 			getCodexUsageSnapshots: vi.fn().mockResolvedValue({}),

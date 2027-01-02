@@ -56,6 +56,7 @@ import { useInputKeyDown } from './useInputKeyDown';
 import {
 	canModeratorReadImages,
 	flashModeratorCannotReadImages,
+	refuseAcpAgentImage,
 } from '../../components/ChatComposer';
 import {
 	useCrossAgentDispatch,
@@ -843,6 +844,9 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 					flashModeratorCannotReadImages();
 					return;
 				}
+			} else if (refuseAcpAgentImage(activeSession)) {
+				e.preventDefault();
+				return;
 			}
 
 			for (let i = 0; i < items.length; i++) {
@@ -1206,22 +1210,24 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 				? undefined
 				: (activeSession?.projectRoot ?? activeSession?.fullPath);
 
-			let roomModeratorRefusedImages = false;
+			let imagesRefused = false;
 			if (isGroupChatActive) {
 				const chat = useGroupChatStore.getState().groupChats.find((c) => c.id === groupChatId);
 				if (!canModeratorReadImages(chat?.moderatorAgentId)) {
 					const hasAnyImage = Array.from(files).some((file) => file.type.startsWith('image/'));
 					if (hasAnyImage) {
-						roomModeratorRefusedImages = true;
+						imagesRefused = true;
 						flashModeratorCannotReadImages();
 					}
 				}
+			} else if (Array.from(files).some((file) => file.type.startsWith('image/'))) {
+				imagesRefused = refuseAcpAgentImage(activeSession);
 			}
 
 			for (let i = 0; i < files.length; i++) {
 				const file = files[i];
 				if (file.type.startsWith('image/')) {
-					if (roomModeratorRefusedImages) {
+					if (imagesRefused) {
 						continue;
 					}
 					const reader = new FileReader();

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildNativeAcpBaseArgs,
+	canStartProvider,
+	cliTransportRefusal,
 	isHarnessControlMode,
 	resolveHarnessControlMode,
 	supportsAcpNativeControl,
@@ -21,6 +23,12 @@ describe('native control selection', () => {
 		expect(supportsAcpNativeControl('factory-droid')).toBe(true);
 		expect(isHarnessControlMode('native')).toBe(true);
 		expect(isHarnessControlMode('app-server')).toBe(false);
+	});
+
+	it('can start a provider that was detected, or one whose command belongs to each agent', () => {
+		expect(canStartProvider({ id: 'codex', available: true })).toBe(true);
+		expect(canStartProvider({ id: 'codex', available: false })).toBe(false);
+		expect(canStartProvider({ id: 'acp', available: false })).toBe(true);
 	});
 
 	it('builds provider-specific native launches without headless prompt flags', () => {
@@ -76,5 +84,30 @@ describe('native control selection', () => {
 				'agent-a-batch-123'
 			)
 		).toBe('native');
+	});
+
+	it.each([undefined, 'current', 'native', 'nonsense'])(
+		'runs the ACP agent natively whatever was saved (%s)',
+		(harnessControlMode) => {
+			expect(resolveHarnessControlMode({ toolType: 'acp', harnessControlMode })).toBe('native');
+			const sessionsStore = { get: () => [{ id: 'agent-a', harnessControlMode }] };
+			expect(
+				resolveHarnessControlSpawnMode({ toolType: 'acp' }, 'agent-a', sessionsStore as never)
+			).toBe('native');
+		}
+	);
+
+	it('adds no launch argument to an ACP agent in any permission mode', () => {
+		const acp = AGENT_DEFINITIONS.find((definition) => definition.id === 'acp')!;
+		for (const mode of ['full', 'standard', 'readonly'] as const) {
+			expect(buildNativeAcpBaseArgs(acp, mode)).toEqual([]);
+		}
+	});
+
+	it('refuses a CLI transport only for the provider that has none', () => {
+		expect(cliTransportRefusal('acp')).toContain('ACP Agent runs only over its native protocol');
+		for (const { id } of AGENT_DEFINITIONS.filter((definition) => definition.id !== 'acp')) {
+			expect(cliTransportRefusal(id)).toBeUndefined();
+		}
 	});
 });

@@ -34,6 +34,11 @@ import {
 	type ClaudeSpawnDecision,
 } from '../agents/resolveClaudeSpawnMode';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
+import { planAcpBackgroundTurn } from '../agents/acp-background-turn';
+import {
+	canStartProvider,
+	isNativeOnlyProvider,
+} from '../../shared/maestro-lib/providers/native-control';
 import { getSshRemoteConfig, type SshRemoteSettingsStore } from './ssh-remote-resolver';
 import { getClaudeTokenMode, type ClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
 import type { ProcessConfig, ProcessManagerEvents } from '../process-manager/types';
@@ -76,7 +81,16 @@ export class GroomingAgentError extends Error {
 /** The spawn config a grooming turn hands the process manager. */
 export interface GroomingSpawnConfig extends Pick<
 	ProcessConfig,
-	'promptArtifact' | 'agentSessionId'
+	| 'promptArtifact'
+	| 'agentSessionId'
+	| 'harnessControlMode'
+	| 'nativeAcpArgs'
+	| 'acpPresetId'
+	| 'acpTurnAudience'
+	| 'permissionMode'
+	| 'onAcpSession'
+	| 'modelId'
+	| 'effort'
 > {
 	sessionId: string;
 	toolType: string;
@@ -103,6 +117,13 @@ export interface GroomingSpawnConfig extends Pick<
 	shellEnvVars?: Record<string, string>;
 }
 
+/** `error` is the process manager's reason for a refused spawn, written for the user. */
+interface GroomingSpawnResult {
+	pid: number;
+	success?: boolean;
+	error?: string;
+}
+
 /**
  * The final reply inside an `agent-error` raised from a flagged `result` envelope,
  * or undefined for any other error. Read from the envelope, not from the error's
@@ -123,7 +144,7 @@ function flaggedReplyOf(error: unknown): string | undefined {
  * This is compatible with both ProcessManager and GenericProcessManager.
  */
 export interface GroomingProcessManager {
-	spawn(config: GroomingSpawnConfig): { pid: number; success?: boolean } | null;
+	spawn(config: GroomingSpawnConfig): GroomingSpawnResult | null;
 	on(event: string, handler: (...args: unknown[]) => void): void;
 	off(event: string, handler: (...args: unknown[]) => void): void;
 	kill(sessionId: string): void;
@@ -506,7 +527,7 @@ async function groomContextOnce(
 	// on the remote host reads as unavailable here but runs fine there.
 	const agent = await agentDetector.getAgent(agentType);
 	signal.throwIfAborted();
-	if (!agent || (!agent.available && !sessionSshRemoteConfig?.enabled)) {
+	if (!agent || (!canStartProvider(agent) && !sessionSshRemoteConfig?.enabled)) {
 		throw new Error(`Agent ${agentType} is not available`);
 	}
 	const canDisableTools = !!agent.noToolsArgs?.length;
@@ -547,6 +568,13 @@ async function groomContextOnce(
 	if (ephemeralFork && !agentSessionId && !agent.noPersistenceArgs?.length) {
 		throw new Error(
 			`${agentType} cannot run a turn without saving a session, so it cannot answer a side question`
+		);
+	}
+
+	const nativeOnly = isNativeOnlyProvider(agentType);
+	if (nativeOnly && agentSessionId) {
+		throw new Error(
+			`${agent.name} runs a background turn in a session of its own, so it cannot read an earlier conversation. Nothing was run.`
 		);
 	}
 
@@ -660,6 +688,25 @@ async function groomContextOnce(
 		spawnPrompt = undefined;
 	}
 	const deliveryArgs = spawnArgs;
+	let acpTurn: ProcessConfig | undefined;
+	if (nativeOnly) {
+		const planned = await planAcpBackgroundTurn({
+			sessionId: groomerSessionId,
+			cwd: effectiveCwd,
+			prompt,
+			ownerAgentId: options.ownerAgentId,
+			command: sessionCustomPath,
+			args: resolvedArgs,
+			customEnvVars: resolvedEnvVars,
+			modelId: configResolution.modelId ?? modelId,
+			effort: configResolution.effort,
+			permissionMode: readOnlyMode ? 'readonly' : 'standard',
+			audience: 'maestro',
+			sshRemoteConfig: sessionSshRemoteConfig,
+		});
+		if (!planned.ok) throw new Error(planned.error);
+		acpTurn = planned.config;
+	}
 
 	// Claude token source: an agent set to TUI runs this turn through maestro-p,
 	// the same as its chat turns. Same resolve-then-apply sequence as
@@ -971,33 +1018,35 @@ async function groomContextOnce(
 		const useStdinForPrompt = !fileDelivery && isWindows() && !sshRemoteUsed;
 
 		// Spawn the process in batch mode
-		let spawnResult: { pid: number; success?: boolean } | null;
+		let spawnResult: GroomingSpawnResult | null;
 		try {
-			spawnResult = processManager.spawn({
-				sessionId: groomerSessionId,
-				toolType: agentType,
-				cwd: spawnCwd,
-				command: spawnCommand,
-				args: spawnArgs,
-				prompt: spawnPrompt, // Triggers batch mode (no PTY); undefined for SSH
-				...(fileDelivery ? { promptArtifact: fileDelivery.artifact } : {}),
-				...(spawnAgentSessionId ? { agentSessionId: spawnAgentSessionId } : {}),
-				// For agents using flag-based prompt (e.g., OpenCode -p). Harmless for
-				// SSH: the wrapper already applied them and `spawnPrompt` is undefined.
-				promptArgs: agent.promptArgs,
-				noPromptSeparator: agent.noPromptSeparator,
-				sendPromptViaStdinRaw: useStdinForPrompt,
-				// SSH remote execution (undefined for local spawns)
-				sshStdinScript,
-				sshRemoteCommand,
-				sshRemoteId: sshRemoteUsed?.id,
-				sshRemoteHost: sshRemoteUsed?.host,
-				// Pass resolved env vars (merged from agent defaults + agent config + session overrides)
-				customEnvVars: spawnEnvVars,
-				// Global Shell Configuration vars. Local only: an SSH spawn already
-				// carries them in the wrapped remote env above.
-				shellEnvVars: sshRemoteUsed ? undefined : globalShellEnvVars,
-			});
+			spawnResult = processManager.spawn(
+				acpTurn ?? {
+					sessionId: groomerSessionId,
+					toolType: agentType,
+					cwd: spawnCwd,
+					command: spawnCommand,
+					args: spawnArgs,
+					prompt: spawnPrompt, // Triggers batch mode (no PTY); undefined for SSH
+					...(fileDelivery ? { promptArtifact: fileDelivery.artifact } : {}),
+					...(spawnAgentSessionId ? { agentSessionId: spawnAgentSessionId } : {}),
+					// For agents using flag-based prompt (e.g., OpenCode -p). Harmless for
+					// SSH: the wrapper already applied them and `spawnPrompt` is undefined.
+					promptArgs: agent.promptArgs,
+					noPromptSeparator: agent.noPromptSeparator,
+					sendPromptViaStdinRaw: useStdinForPrompt,
+					// SSH remote execution (undefined for local spawns)
+					sshStdinScript,
+					sshRemoteCommand,
+					sshRemoteId: sshRemoteUsed?.id,
+					sshRemoteHost: sshRemoteUsed?.host,
+					// Pass resolved env vars (merged from agent defaults + agent config + session overrides)
+					customEnvVars: spawnEnvVars,
+					// Global Shell Configuration vars. Local only: an SSH spawn already
+					// carries them in the wrapped remote env above.
+					shellEnvVars: sshRemoteUsed ? undefined : globalShellEnvVars,
+				}
+			);
 		} catch (error) {
 			cleanup();
 			resolved = true;
@@ -1013,7 +1062,12 @@ async function groomContextOnce(
 		if (!spawnResult || spawnResult.pid <= 0 || spawnResult.success === false) {
 			cleanup();
 			resolved = true;
-			reject(new Error(`Failed to spawn grooming process for ${agentType}`));
+			reject(
+				new Error(
+					`Failed to spawn grooming process for ${agentType}` +
+						(spawnResult?.error ? `: ${spawnResult.error}` : '')
+				)
+			);
 			return;
 		}
 

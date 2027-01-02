@@ -9,6 +9,7 @@
 import type { AgentDetector } from '../agents';
 import type { ToolType } from '../../shared/types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { canStartProvider } from '../../shared/maestro-lib/providers/native-control';
 import {
 	isAutoSynopsisProvider,
 	pickFirstAvailableProvider,
@@ -65,7 +66,7 @@ export async function resolveSynopsisProvider(
 	}
 
 	const agent = await agentDetector.getAgent(requested);
-	if (!agent || !agent.available) {
+	if (!agent || !canStartProvider(agent)) {
 		return { error: explicitProviderUnavailable(requested) };
 	}
 	return { provider: requested, auto: false };

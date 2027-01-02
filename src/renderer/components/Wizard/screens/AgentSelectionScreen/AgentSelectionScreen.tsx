@@ -24,12 +24,14 @@ import type {
 	AgentTile,
 } from './types';
 import { providerLocationLabel } from '../../../../utils/providerAvailability';
+import { usePickableProviderIds } from '../../../../hooks/agent/usePickableProviderIds';
 import { AGENT_TILES } from './utils/agentTiles';
 import { AGENT_GRID_FALLBACK_COLUMNS } from './utils/agentGridLayout';
 import {
 	buildConfiguringAgent,
 	countSelectableAgentTiles,
-	findDetectedAgent,
+	isAgentAvailable,
+	needsAgentCommand,
 	selectVisibleAgentTiles,
 } from './utils/agentAvailability';
 
@@ -47,6 +49,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		setMaestroPPath,
 		setCodexTransport,
 		setHarnessControlMode,
+		setAcpPresetId,
 		setSessionSshRemoteConfig: setWizardSessionSshRemoteConfig,
 		nextStep,
 		canProceedToNext,
@@ -72,8 +75,13 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
 	const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const pickableIds = usePickableProviderIds();
+	const agentTiles = useMemo(
+		() => AGENT_TILES.filter((tile) => (pickableIds as string[]).includes(tile.id)),
+		[pickableIds]
+	);
 	// Mirrors `visibleTiles` (computed below) so filter changes retain provider identity.
-	const visibleTilesRef = useRef<AgentTile[]>(AGENT_TILES);
+	const visibleTilesRef = useRef<AgentTile[]>(agentTiles);
 
 	const refs = useMemo<AgentSelectionRefs>(
 		() => ({
@@ -125,14 +133,14 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 	// the moment the unavailable ones are filtered out.
 	const visibleTiles = useMemo(
 		() =>
-			selectVisibleAgentTiles(AGENT_TILES, detectedAgents, showAllProviders, state.selectedAgent),
-		[detectedAgents, showAllProviders, state.selectedAgent]
+			selectVisibleAgentTiles(agentTiles, detectedAgents, showAllProviders, state.selectedAgent),
+		[agentTiles, detectedAgents, showAllProviders, state.selectedAgent]
 	);
 	visibleTilesRef.current = visibleTiles;
 
 	const availableProviderCount = useMemo(
-		() => countSelectableAgentTiles(AGENT_TILES, detectedAgents),
-		[detectedAgents]
+		() => countSelectableAgentTiles(agentTiles, detectedAgents),
+		[agentTiles, detectedAgents]
 	);
 
 	// The counts describe whichever machine detection probed, so name that machine.
@@ -202,6 +210,12 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		announce,
 	});
 
+	const needsCommand = useCallback(
+		(agentId: string) => needsAgentCommand(agentId, state.selectedAgent, customPath),
+		[state.selectedAgent, customPath]
+	);
+	const { handleOpenConfig } = configPanel;
+
 	const handleKeyDown = useAgentSelectionKeyboard({
 		tiles: visibleTiles,
 		tileColumns,
@@ -213,6 +227,8 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 		setIsNameFieldFocused,
 		setFocusedTileIndex,
 		setSelectedAgent: selectAgent,
+		needsCommand,
+		onOpenConfig: handleOpenConfig,
 		canProceedToNext,
 		nextStep,
 	});
@@ -228,7 +244,7 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 			setShowAllProviders(next);
 
 			const nextTiles = selectVisibleAgentTiles(
-				AGENT_TILES,
+				agentTiles,
 				detectedAgents,
 				next,
 				state.selectedAgent
@@ -242,19 +258,22 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					: `Showing ${nextTiles.length} available providers`
 			);
 		},
-		[announce, detectedAgents, focusedTileIndex, state.selectedAgent]
+		[agentTiles, announce, detectedAgents, focusedTileIndex, state.selectedAgent]
 	);
 
 	const handleTileClick = useCallback(
 		(tile: (typeof AGENT_TILES)[number], index: number) => {
-			const detected = findDetectedAgent(detectedAgents, tile.id);
-			if (tile.supported && detected?.available) {
-				selectAgent(tile.id);
-				setFocusedTileIndex(index);
-				announce(`${tile.name} selected`);
+			if (!tile.supported || !isAgentAvailable(detectedAgents, tile.id)) return;
+			setFocusedTileIndex(index);
+			// Opening the settings selects the provider too, once they have loaded.
+			if (needsCommand(tile.id)) {
+				void handleOpenConfig(tile.id);
+				return;
 			}
+			selectAgent(tile.id);
+			announce(`${tile.name} selected`);
 		},
-		[announce, detectedAgents, selectAgent]
+		[announce, detectedAgents, handleOpenConfig, needsCommand, selectAgent]
 	);
 
 	const handleContinue = useCallback(() => {
@@ -325,6 +344,8 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					onCodexTransportChange={setCodexTransport}
 					harnessControlMode={state.harnessControlMode}
 					onHarnessControlModeChange={setHarnessControlMode}
+					acpPresetId={state.acpPresetId}
+					onAcpPresetChange={setAcpPresetId}
 				/>
 			</>
 		);
@@ -369,13 +390,14 @@ export function AgentSelectionScreen({ theme }: AgentSelectionScreenProps): JSX.
 					selectedAgent={state.selectedAgent}
 					focusedTileIndex={focusedTileIndex}
 					isNameFieldFocused={isNameFieldFocused}
-					totalProviderCount={AGENT_TILES.length}
+					totalProviderCount={agentTiles.length}
 					availableProviderCount={availableProviderCount}
 					providerLocationLabel={locationLabel}
 					showAllProviders={showAllProviders}
 					tileRefs={tileRefs}
+					needsCommand={needsCommand}
 					onTileClick={handleTileClick}
-					onOpenConfig={configPanel.handleOpenConfig}
+					onOpenConfig={handleOpenConfig}
 					onShowAllProvidersChange={handleShowAllProvidersChange}
 					onColumnsChange={setTileColumns}
 					setFocusedTileIndex={setFocusedTileIndex}

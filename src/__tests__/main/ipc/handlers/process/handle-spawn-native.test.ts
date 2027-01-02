@@ -8,6 +8,9 @@ import {
 	handleProcessSpawn,
 	cancelPendingDesktopSpawns,
 } from '../../../../../main/ipc/handlers/process/handle-spawn';
+import { ACP_PRESETS } from '../../../../../shared/acp/presets';
+import { getAcpCapabilityRecord } from '../../../../../main/agents/acp-capabilities';
+import { capabilitySnapshots } from '../../../../../main/agents/capability-snapshot';
 import type { SpawnProcessConfig } from '../../../../../main/ipc/handlers/process/spawn-types';
 import type { ProcessConfig } from '../../../../../main/process-manager/types';
 import { getAgentCapabilities } from '../../../../../shared/maestro-lib/providers/capabilities';
@@ -37,6 +40,7 @@ async function spawnNativeWithResult(
 		opencodeServer?: boolean;
 		shellEnvVars?: Record<string, string>;
 		storedAgent?: boolean;
+		storedFields?: Record<string, unknown>;
 		spawnError?: boolean;
 		spawnRefused?: boolean;
 		cancelPreflight?: boolean;
@@ -75,6 +79,7 @@ async function spawnNativeWithResult(
 					codexTransport: 'app-server',
 					harnessControlMode: 'current',
 					aiTabs: [{ id: 'tab-1' }],
+					...options.storedFields,
 				},
 			]
 		: [];
@@ -111,7 +116,9 @@ async function spawnNativeWithResult(
 		} as never,
 		settingsStore: {
 			get: (key: string, fallback: unknown) => {
-				if (key === 'encoreFeatures') return { opencodeServer: options.opencodeServer === true };
+				if (key === 'encoreFeatures') {
+					return { opencodeServer: options.opencodeServer === true, acpAgents: true };
+				}
 				if (key === 'shellEnvVars') return options.shellEnvVars ?? fallback;
 				return fallback;
 			},
@@ -135,6 +142,8 @@ async function spawnNativeWithResult(
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+const ACP_COMMAND = { command: '', sessionCustomPath: '/usr/local/bin/gemini' };
 
 describe('host caller identity spawn wiring with plugins off', () => {
 	it('issues before spawn, pins the actual process and disposes only at its own exit', async () => {
@@ -195,6 +204,126 @@ describe('host caller identity spawn wiring with plugins off', () => {
 		);
 		expect(issue).not.toHaveBeenCalled();
 		expect(attempt.config?.customEnvVars?.[CALLER_RUN_PROOF_FILE_ENV_VAR]).toBe('');
+	});
+
+	it('keeps the process of an acp chat tab and gives it a proof that outlives the turn', async () => {
+		const dispose = vi.fn();
+		const issue = vi.spyOn(hostCallerRuns, 'issue').mockImplementation((_binding, authority) => ({
+			runTokenFile: '/private/process-proof',
+			signal: authority.signal,
+			assertActive: authority.assertActive,
+			dispose,
+		}));
+		const { config, events } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true }
+		);
+		expect(config?.persistentNativeProcess).toBe(true);
+		expect(config?.ompWorkbenchWarmRpc).not.toBe(true);
+		expect(issue).not.toHaveBeenCalled();
+
+		expect(config?.issueProcessCallerProof?.()).toMatchObject({
+			runTokenFile: '/private/process-proof',
+		});
+		const [binding, authority] = issue.mock.calls[0];
+		expect(binding).toMatchObject({ agentId: 'agent-1', tabId: 'tab-1' });
+		expect(authority.unattended).toBe(true);
+		events.emit('exit', 'agent-1-ai-tab-1');
+		expect(dispose).not.toHaveBeenCalled();
+		expect(() => authority.assertActive()).not.toThrow();
+	});
+
+	it('records what an acp session shows under the saved settings of its agent', async () => {
+		capabilitySnapshots.__resetForTests();
+		const saved = { customPath: '/usr/local/bin/gemini', customArgs: '--acp' };
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true, storedFields: saved }
+		);
+		config?.onAcpSession?.({ agentCapabilities: { loadSession: true } }, { commands: true });
+
+		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
+			supportsResume: true,
+			supportsSlashCommands: true,
+			supportsCostTracking: false,
+		});
+	});
+
+	it('hands the model and effort of the tab to an acp turn', async () => {
+		const config = await spawnNative('acp', {
+			...ACP_COMMAND,
+			sessionCustomModel: 'smart',
+			sessionCustomEffort: 'high',
+		});
+		expect(config).toMatchObject({ modelId: 'smart', effort: 'high' });
+	});
+
+	it.each([
+		['a chat turn', {}, 'user'],
+		['an automated turn', { querySource: 'auto' }, 'background'],
+		['a batch turn', { sessionId: 'agent-1-batch-1700000000000', tabId: undefined }, 'background'],
+		['a synopsis', { sessionId: 'agent-1-synopsis-1700000000000', tabId: undefined }, 'background'],
+	] as const)('runs %s with the preset of its agent', async (_label, turn, audience) => {
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			{ ...ACP_COMMAND, ...turn },
+			{},
+			{ storedAgent: true, storedFields: { acpPresetId: ACP_PRESETS[0].id } }
+		);
+		expect(config).toMatchObject({
+			acpPresetId: ACP_PRESETS[0].id,
+			acpTurnAudience: audience,
+		});
+	});
+
+	it("runs a wizard turn, which no agent owns, as Maestro's own", async () => {
+		const { config } = await spawnNativeWithResult('acp', {
+			...ACP_COMMAND,
+			sessionId: 'inline-wizard-1700000000000-abc123',
+			tabId: undefined,
+			permissionMode: 'readonly',
+		});
+		expect(config).toMatchObject({ acpTurnAudience: 'maestro', permissionMode: 'readonly' });
+		expect(config?.onAcpSession).toBeUndefined();
+	});
+
+	it('offers Read-Only once a session has the mode its preset names', async () => {
+		capabilitySnapshots.__resetForTests();
+		const preset = ACP_PRESETS.find((candidate) => candidate.readOnlyModeId)!;
+		const saved = { customPath: '/usr/local/bin/agent', acpPresetId: preset.id };
+		const { config } = await spawnNativeWithResult(
+			'acp',
+			ACP_COMMAND,
+			{},
+			{ storedAgent: true, storedFields: saved }
+		);
+		config?.onAcpSession?.(
+			{},
+			{ usage: true, modes: [{ id: preset.readOnlyModeId!, name: 'Read Only' }] }
+		);
+
+		expect(getAcpCapabilityRecord(saved)?.negotiated).toMatchObject({
+			supportsUsageStats: true,
+			supportsReadOnlyMode: true,
+		});
+	});
+
+	it.each([
+		['an Auto Run turn', 'acp', 'agent-1-batch-1700000000000'],
+		['a forced-parallel turn', 'acp', 'agent-1-ai-tab-1-fp-1700000000000'],
+		['another provider', 'qwen3-coder', 'agent-1-ai-tab-1'],
+	] as const)('gives %s a process of its own', async (_label, toolType, sessionId) => {
+		const { config } = await spawnNativeWithResult(toolType, {
+			...(toolType === 'acp' ? ACP_COMMAND : {}),
+			sessionId,
+		});
+		expect(config).toBeDefined();
+		expect(config?.persistentNativeProcess).not.toBe(true);
+		expect(config?.issueProcessCallerProof).toBeUndefined();
 	});
 });
 

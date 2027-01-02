@@ -16,7 +16,7 @@ import {
 	__resetGrokContextSelectionForTests,
 } from '../../../renderer/utils/contextUsage';
 import type { UsageStats } from '../../../shared/types';
-import { useAgentStore } from '../../../renderer/stores/agentStore';
+import { useCapabilitySnapshotStore } from '../../../renderer/stores/capabilitySnapshotStore';
 import { REMOTE_ACCOUNT_HOME_DIR, resolveAgentAccountKey } from '../../../shared/providerProfiles';
 import { buildSnapshotKey } from '../../../shared/agentCapabilities';
 import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
@@ -904,7 +904,7 @@ describe('Grok context percentage from an account-scoped snapshot', () => {
 		vi.mocked(window.maestro.agents.getCustomEnvVars).mockResolvedValue(null);
 		vi.mocked(window.maestro.agents.getConfig).mockResolvedValue({});
 		accountKey = resolveAgentAccountKey('grok', undefined, '/home/testuser')!;
-		useAgentStore.setState({
+		useCapabilitySnapshotStore.setState({
 			capabilitySnapshots: {
 				grok: {
 					status: 'ok',
@@ -917,7 +917,7 @@ describe('Grok context percentage from an account-scoped snapshot', () => {
 
 	afterEach(() => {
 		__resetGrokContextSelectionForTests();
-		useAgentStore.setState({ capabilitySnapshots: {} });
+		useCapabilitySnapshotStore.setState({ capabilitySnapshots: {} });
 	});
 
 	it('computes a percentage once the selection names the cached model and account', async () => {
@@ -953,7 +953,7 @@ describe('Grok context percentage from an account-scoped snapshot', () => {
 			// Each machine's account catalog lands on that machine's snapshot: the
 			// local one under this home, a remote's under the remote home key that
 			// probeRemoteGrokContextWindows records.
-			useAgentStore.setState({
+			useCapabilitySnapshotStore.setState({
 				capabilitySnapshots: {
 					grok: {
 						status: 'ok',

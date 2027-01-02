@@ -47,6 +47,7 @@ import type {
 	TurnSettlement,
 } from '../../../../main/process-manager/types';
 import { RECORDINGS, type TurnRecording } from './fixtures';
+import { isNativeOnlyProvider } from '../../../../shared/maestro-lib/providers/native-control';
 import { DOCUMENTED_ANSWER, DOCUMENTED_RECORDINGS, DOCUMENTED_SESSION_IDS } from './documented';
 import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
 import {
@@ -751,9 +752,12 @@ describe('documented-format turns (providers with no captured turn yet)', () => 
 
 	it('covers every provider the pickers offer that has an output parser', () => {
 		// Claude Code, OpenCode, Antigravity and Codex have captured turns. Hermes has no parser.
+		// A native-only provider writes no CLI stream to record.
 		const captured = ['claude-code', 'opencode', 'antigravity', 'codex', 'hermes'];
 		const documented = Object.values(DOCUMENTED_RECORDINGS).map((recording) => recording.toolType);
-		const expected = PICKABLE_AGENT_IDS.filter((agentId) => !captured.includes(agentId));
+		const expected = PICKABLE_AGENT_IDS.filter(
+			(agentId) => !captured.includes(agentId) && !isNativeOnlyProvider(agentId)
+		);
 
 		expect([...documented].sort()).toEqual([...expected].sort());
 	});

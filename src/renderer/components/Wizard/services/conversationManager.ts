@@ -40,6 +40,12 @@ import {
 } from '../../../utils/wizardContinuation';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../../../utils/grokWizard';
 import {
+	wizardHasOwnCommand,
+	wizardProviderLabel,
+	wizardTurnAccess,
+	wizardTurnNamesAccess,
+} from '../../../utils/wizardTurn';
+import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../../../shared/claudeTokenMode';
@@ -369,7 +375,7 @@ class ConversationManager {
 			if (
 				!isRemoteSession &&
 				!agent.available &&
-				!(session.agentType === 'grok' && session.sessionCustomPath?.trim())
+				!wizardHasOwnCommand(session.agentType, session.sessionCustomPath)
 			) {
 				const error = `${getAgentDisplayName(session.agentType)} is not available locally. Install it or configure its executable path, then refresh detection.`;
 				wizardDebugLogger.log('error', 'Agent not available locally', {
@@ -628,8 +634,9 @@ class ConversationManager {
 				}
 				turnFailed = true;
 				if (error.type === 'session_not_found') sessionLost = true;
-				if (session.agentType === 'grok') {
-					providerError ??= error.message || 'Grok wizard turn failed.';
+				if (wizardTurnNamesAccess(session.agentType)) {
+					providerError ??=
+						error.message || `${wizardProviderLabel(session.agentType)} wizard turn failed.`;
 				}
 			});
 
@@ -787,6 +794,13 @@ class ConversationManager {
 								response: parsedResponse,
 								rawOutput: session?.outputBuffer,
 							});
+						} else if (providerError) {
+							// The provider said why itself, so there is nothing to guess.
+							resolve({
+								success: false,
+								error: providerError,
+								rawOutput: session.outputBuffer,
+							});
 						} else {
 							// Check for provider errors in the output
 							const rawOutput = session?.outputBuffer || '';
@@ -936,9 +950,7 @@ class ConversationManager {
 					sessionCustomArgs: session.sessionCustomArgs,
 					sessionCustomEnvVars: session.sessionCustomEnvVars,
 					sessionCustomEffort: session.sessionCustomEffort,
-					...(session.agentType === 'grok'
-						? { permissionMode: 'readonly', readOnlyMode: true }
-						: {}),
+					...wizardTurnAccess(session.agentType, 'discovery'),
 					// Pass SSH configuration for remote execution
 					sessionSshRemoteConfig: session.sshRemoteConfig,
 					// The wizard's process id names no agent, so the folders granted on the
@@ -954,8 +966,13 @@ class ConversationManager {
 						return window.maestro.process.kill(session.sessionId);
 					}
 					if (settled || this.session !== session) return;
-					if (session.agentType === 'grok' && spawnResult?.success !== true) {
-						resolve({ success: false, error: providerError || 'Grok wizard launch was refused.' });
+					if (wizardTurnNamesAccess(session.agentType) && spawnResult?.success !== true) {
+						resolve({
+							success: false,
+							error:
+								providerError ||
+								`${wizardProviderLabel(session.agentType)} wizard launch was refused.`,
+						});
 						return;
 					}
 					// The main process can refuse a spawn without throwing (an unusable

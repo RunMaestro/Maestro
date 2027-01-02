@@ -182,6 +182,42 @@ describe('planGroupChatStart', () => {
 		});
 	});
 
+	it('moderates with the command of the first acp participant that runs on this machine', () => {
+		const acp = { toolType: 'acp', customArgs: '--acp', customEnvVars: { A: '1' } };
+		const acpAgents = [
+			{
+				...acp,
+				id: 'r',
+				name: 'Remote',
+				customPath: '/r',
+				sessionSshRemoteConfig: { enabled: true },
+			},
+			{ ...acp, id: 'h', name: 'Hosted', customPath: '/h', liftedTo: {} },
+			{ ...acp, id: 'l', name: 'Local', customPath: '/l' },
+		];
+		expect(planGroupChatStart(['r', 'h', 'l'], acpAgents)).toMatchObject({
+			ok: true,
+			moderatorProvider: 'acp',
+			moderatorConfig: { customPath: '/l', customArgs: '--acp', customEnvVars: { A: '1' } },
+		});
+		expect(planGroupChatStart(['r', 'h'], acpAgents)).not.toHaveProperty('moderatorConfig');
+		// A moderator on a remote takes the command of the participant that runs there.
+		const there = {
+			...acp,
+			id: 't',
+			name: 'There',
+			customPath: '/t',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+		};
+		expect(
+			planGroupChatStart(['r', 'l', 't'], [...acpAgents, there], undefined, 'box')
+		).toMatchObject({ moderatorConfig: { customPath: '/t' } });
+		expect(planGroupChatStart(['l'], acpAgents, undefined, 'box')).not.toHaveProperty(
+			'moderatorConfig'
+		);
+		expect(planGroupChatStart(['l'], acpAgents, 'codex')).not.toHaveProperty('moderatorConfig');
+	});
+
 	it('does not count a terminal as a namesake', () => {
 		const withTerminalTwin = [
 			{ id: 'a1', name: 'Alpha', toolType: 'claude-code' },

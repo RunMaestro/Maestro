@@ -13,6 +13,8 @@
 import { IProcessManager } from './group-chat-moderator';
 import type { SshRemoteSettingsStore } from '../utils/ssh-remote-resolver';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
+import { planAcpBackgroundTurn } from '../agents/acp-background-turn';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { getWindowsSpawnConfig } from './group-chat-config';
 import { beginGroupChatTurn } from './group-chat-turn-metrics';
 import type { AgentConfig } from '../agents/definitions';
@@ -217,6 +219,33 @@ export async function spawnGroupChatAgent(
 						index === textIndex ? { type: 'text', text: delivered.prompt! } : block
 					)
 				: [{ type: 'text', text: delivered.prompt }, ...promptBlocks];
+	}
+
+	if (isNativeOnlyProvider(config.agentId)) {
+		const planned = await planAcpBackgroundTurn({
+			sessionId: config.sessionId,
+			cwd: config.cwd,
+			prompt: delivered.prompt,
+			ownerAgentId: config.ownerAgentId,
+			// The file a local agent resolves to is not on the remote.
+			command: config.sshRemoteConfig?.enabled ? config.remoteCommand : config.command,
+			args: delivered.args,
+			customEnvVars: config.customEnvVars,
+			modelId: config.nativeTurn?.modelId,
+			effort: config.nativeTurn?.effort,
+			permissionMode: config.readOnlyMode ? 'readonly' : 'full',
+			// The moderator is Maestro's own turn. A participant or a consult answers as an
+			// agent of the user, so its Read-Only must hold.
+			audience: config.launchFeature ? 'background' : 'maestro',
+			sshRemoteConfig: config.sshRemoteConfig,
+		});
+		if (!planned.ok) throw new Error(planned.error);
+		beginGroupChatTurn(config.sessionId, {
+			toolType: config.agentId,
+			customModel: planned.config.modelId,
+		});
+		config.beforeSpawn?.();
+		return processManager.spawn(planned.config);
 	}
 
 	const prepared = await prepareGroupChatSpawn(

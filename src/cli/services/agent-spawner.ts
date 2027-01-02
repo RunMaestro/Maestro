@@ -69,8 +69,12 @@ import { TurnCapture, usageReportingFor } from '../../shared/maestro-lib/run/tur
 import { replaceUsageStats } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import { resolveCliTurnResult, interruptedResult, spawnFailureResult } from './turn-result';
-import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
-import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
+import { getAgentCustomPath, readAgentConfig, readSettingValue, readSshRemotes } from './storage';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
+import {
+	resolveAgentBinary,
+	resolveAgentOwnCommand,
+} from '../../shared/maestro-lib/launch/agent-binary';
 import { generateUUID } from '../../shared/uuid';
 import type { QuerySource } from '../../shared/querySource';
 import { isWindows } from '../../shared/platformDetection';
@@ -96,6 +100,7 @@ import {
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
 } from '../../shared/plugins/mcp-agent-config';
+import { hostPluginBridge } from './plugin-bridge';
 import type { AgentSendProgressEvent } from '../../shared/plugins/rpc-protocol';
 import { buildCliWakaTimeHeartbeat } from './wakatime';
 import {
@@ -112,6 +117,7 @@ import {
 	type ClaudeSpawnCoreDeps,
 } from '../../shared/maestro-lib/launch/interactive-mode';
 import {
+	isNativeOnlyProvider,
 	resolveHarnessControlMode,
 	type HarnessControlMode,
 } from '../../shared/maestro-lib/providers/native-control';
@@ -445,24 +451,9 @@ function localPluginMcp(
 	overrides: SpawnOverrides
 ): { args: string[]; env: Record<string, string> } {
 	const cap = MCP_CONFIG_BY_AGENT[toolType];
-	if (!cap?.verified || !overrides.pluginRunProofFile || !overrides.mcpCliScriptPath)
-		return { args: [], env: {} };
-	const injection = buildMcpInjection(
-		cap,
-		{
-			command: process.execPath,
-			args: [overrides.mcpCliScriptPath, 'mcp', 'serve'],
-			env: {
-				ELECTRON_RUN_AS_NODE: '1',
-				MAESTRO_PLUGIN_RUN_TOKEN_FILE: overrides.pluginRunProofFile,
-				...(process.env.MAESTRO_USER_DATA
-					? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-					: {}),
-				...(process.env.XDG_CONFIG_HOME ? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } : {}),
-			},
-		},
-		{ tmpDir: os.tmpdir(), join: path.join }
-	);
+	const bridge = hostPluginBridge(overrides);
+	if (!cap?.verified || !bridge) return { args: [], env: {} };
+	const injection = buildMcpInjection(cap, bridge, { tmpDir: os.tmpdir(), join: path.join });
 	if (injection.files.length) return { args: [], env: {} };
 	return { args: injection.globalArgs, env: injection.env };
 }
@@ -865,7 +856,7 @@ export interface AgentResult {
 	/**
 	 * The classified provider failure (auth, rate limit, quota, context, model,
 	 * network) behind a failed turn, so the Auto Run engine can pause on it and
-	 * tell a limit from a crash. Set only for Grok today (`grokCliFailure`).
+	 * tell a limit from a crash. Set for Grok (`grokCliFailure`) and for an `acp` agent.
 	 */
 	agentError?: AgentError;
 	/**
@@ -903,7 +894,7 @@ export async function detectAgent(toolType: ToolType): Promise<DetectResult> {
 	}
 
 	const def = getAgentDefinition(toolType);
-	const defaultCommand = def?.binaryName || toolType;
+	const defaultCommand = def ? def.binaryName : toolType;
 
 	// 1. Check for custom path in settings
 	const customPath = getAgentCustomPath(toolType);
@@ -942,7 +933,7 @@ export function getAgentCommand(toolType: ToolType): string {
 	const cached = cachedPaths.get(toolType);
 	if (cached) return cached;
 	const def = getAgentDefinition(toolType);
-	return def?.binaryName || toolType;
+	return def ? def.binaryName : toolType;
 }
 
 /**
@@ -985,6 +976,7 @@ async function resolveSessionAgentCommand(
 	toolType: ToolType,
 	sessionCustomPath: string
 ): Promise<string> {
+	if (isNativeOnlyProvider(toolType)) return resolveAgentOwnCommand(sessionCustomPath);
 	const fallback = () => resolveLocalAgentCommand(toolType);
 	const resolved = await resolveAgentBinary({
 		sessionCustomPath,
@@ -1953,6 +1945,8 @@ export interface SpawnAgentOptions {
 	 * back. Ignored when `agentCommand` is set.
 	 */
 	sessionCustomPath?: string;
+	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
+	acpPresetId?: string;
 	/**
 	 * Secret names the agent declared (`SessionInfo.requiredSecrets`, from bundle
 	 * import). Resolved from systemd credentials, `/run/secrets` or the
@@ -2037,6 +2031,8 @@ export async function spawnAgent(
 	agentSessionId?: string,
 	options?: SpawnAgentOptions
 ): Promise<AgentResult> {
+	const providerOff = providerDisabledReason(toolType, () => readSettingValue('encoreFeatures'));
+	if (providerOff) return spawnFailureResult(providerOff);
 	// A standalone Codex caller gets the same host-owned inactivity/tool
 	// budgets as agents.send. Startup alone cannot catch a later auth/MCP stall.
 	// Preserve an absolute ceiling only when the caller explicitly supplies one.
@@ -2139,13 +2135,17 @@ async function spawnAgentOnce(
 		resolveHarnessControlMode({ toolType, harnessControlMode: options.harnessControlMode }) ===
 			'native'
 	) {
-		if (options.sshRemoteConfig?.enabled) {
+		const onRemote = !!options.sshRemoteConfig?.enabled;
+		if (onRemote && !isNativeOnlyProvider(toolType)) {
 			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
-		if (options.images?.length) {
+		// An `acp` agent takes them as content blocks, and says itself when it cannot.
+		if (options.images?.length && !isNativeOnlyProvider(toolType)) {
 			return spawnFailureResult('Native CLI control takes no images. Nothing was started.');
 		}
-		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));
+		const command = onRemote
+			? (options.agentCommand ?? options.sessionCustomPath ?? '').trim()
+			: (agentCommand ?? (await resolveLocalAgentCommand(toolType)));
 		const { spawnNativeSdkAgent } = await import('./native-sdk-agent');
 		return spawnNativeSdkAgent(toolType, cwd, prompt, agentSessionId, options, command);
 	}

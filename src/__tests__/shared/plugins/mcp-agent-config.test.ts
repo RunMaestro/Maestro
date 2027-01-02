@@ -16,6 +16,7 @@ import {
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
 	MCP_SERVER_NAME,
+	pluginBridgeServerSpec,
 	readGrokNativeTrust,
 	type GrokMcpServerObservation,
 	type McpConfigCapability,
@@ -29,6 +30,27 @@ const spec: McpServerSpec = {
 	env: { ELECTRON_RUN_AS_NODE: '1' },
 };
 const opts = { tmpDir: '/tmp', join: (...p: string[]) => p.join('/') };
+
+describe('pluginBridgeServerSpec', () => {
+	it('passes on the data directory, and nothing else of the environment', () => {
+		const server = pluginBridgeServerSpec({
+			execPath: '/bin/electron',
+			cliScriptPath: '/cli.js',
+			runProofFile: '/proof',
+			hostEnv: { MAESTRO_USER_DATA: '/dev-data', XDG_CONFIG_HOME: '', API_KEY: 'secret' },
+			tabId: 't1',
+		});
+		expect(server).toEqual({
+			command: '/bin/electron',
+			args: ['/cli.js', 'mcp', 'serve', '--tab', 't1'],
+			env: {
+				ELECTRON_RUN_AS_NODE: '1',
+				MAESTRO_PLUGIN_RUN_TOKEN_FILE: '/proof',
+				MAESTRO_USER_DATA: '/dev-data',
+			},
+		});
+	});
+});
 
 describe('buildMcpInjection - claude-mcp-config', () => {
 	it('emits inline --mcp-config JSON (additive, no --strict, no temp files)', () => {

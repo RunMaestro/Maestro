@@ -4,9 +4,12 @@ import type { IPty } from 'node-pty';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { AgentOutputParser, ParsedEvent } from '../parsers';
 import type { AgentError, CallUsage, SshRemoteConfig } from '../../shared/types';
+import type { AcpObservedSession } from '../../shared/acp/capabilities';
+import type { AcpMcpGrant } from '../../shared/maestro-lib/harness/acp/workspace';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
+import type { AcpSshLaunch } from '../../shared/maestro-lib/harness/acp/ssh-launch';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
@@ -77,6 +80,18 @@ export interface SdkProcessController {
 	 */
 	kill: (options?: { sync?: boolean; shutdown?: boolean }) => void;
 }
+
+/**
+ * Who an `acp` turn runs for, which decides what happens when the agent asks for permission or
+ * has no read-only mode.
+ *
+ * - `user`: the user reads the turn and can answer.
+ * - `background`: the turn is the user's, but nobody can answer, so its mode answers. A turn that
+ *   stops before its answer is finished fails, because nobody reads the notice that says so.
+ * - `maestro`: as `background`, and Maestro picked Read-Only for a turn of its own. An agent with
+ *   no read-only mode then runs with every request denied. A Read-Only turn of the user is refused.
+ */
+export type AcpTurnAudience = 'user' | 'background' | 'maestro';
 
 /** Observed launch ownership before a provider has allocated its native ID. */
 export type NativeSessionLaunchScope =
@@ -181,15 +196,34 @@ export interface ProcessConfig extends BaseProcessConfig {
 	permission?: LaunchPermissionDecision;
 	/** Independently built ACP launch args for opt-in native protocol mode. */
 	nativeAcpArgs?: string[];
+	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
+	acpPresetId?: string;
+	/** Who an `acp` turn runs for. Absent means the user, as in a chat. */
+	acpTurnAudience?: AcpTurnAudience;
+	/** The turn is a Maestro Cue run. The agent's environment says so; the host counts it as `auto`. */
+	isCueRun?: boolean;
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */
 	ompWorkbenchWarmRpc?: boolean;
+	/** Keep the native process of this chat tab open between turns. Every `acp` chat turn sets it. */
+	persistentNativeProcess?: boolean;
+	/** Prove to the host which agent such a process runs for. Called once as the process
+	 *  starts; its owner disposes the proof when the process ends. */
+	issueProcessCallerProof?: () => { runTokenFile: string; dispose(): void } | undefined;
+	/** The MCP servers of the user's Maestro settings. Called each time an `acp` session opens;
+	 *  the owner of the process disposes the grant when the process ends. */
+	openAcpMcpServers?: () => Promise<AcpMcpGrant>;
+	/** An `acp` turn's session opened, or showed something new. Called with its `initialize`
+	 *  answer and everything the session has shown so far. */
+	onAcpSession?: (initializeResult: unknown, observed: AcpObservedSession) => void;
 	effort?: string;
 	/** An app-server turn on an SSH remote: the launch the spawn handler built
 	 *  beside the exec wrapper, set only when the turn wants app-server. The
 	 *  app-server spawner runs it; exec ignores it. */
 	codexAppServerSsh?: CodexAppServerSshLaunch;
+	/** An `acp` turn on an SSH remote. `command` and `nativeAcpArgs` are then its ssh command. */
+	acpSsh?: AcpSshLaunch;
 	/** Steering channel of a Claude TUI turn on an SSH remote; see RemoteSteeringChannel. */
 	remoteSteering?: RemoteSteeringChannel;
 	/**

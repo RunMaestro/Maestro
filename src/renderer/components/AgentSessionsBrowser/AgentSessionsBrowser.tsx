@@ -6,6 +6,7 @@ import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useFocusAfterRender } from '../../hooks/utils/useFocusAfterRender';
 import { useCommandKeyShortcut } from '../../hooks/keyboard/useCommandKeyShortcut';
 import { useSessionViewer } from '../../hooks/agent/useSessionViewer';
+import { useAcpHistoryGap } from '../../hooks/agent/useAcpHistoryGap';
 import { useSessionPagination } from '../../hooks/agent/useSessionPagination';
 import { useFilteredAndSortedSessions } from '../../hooks/agent/useFilteredAndSortedSessions';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
@@ -32,6 +33,7 @@ import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { matchesNativeSessionBinding, resumeSelectionKey } from '../../services/resumableSession';
 import { useSessionStore } from '../../stores/sessionStore';
+import { acpHistoryOwner } from '../../../shared/acp/history';
 
 export function AgentSessionsBrowser(props: AgentSessionsBrowserProps) {
 	const selectionKey = props.activeSession ? resumeSelectionKey(props.activeSession) : '';
@@ -61,7 +63,11 @@ function ScopedAgentSessionsBrowser({
 	selectionKey,
 }: AgentSessionsBrowserProps & { selectionKey: string }) {
 	const agentId = activeSession?.toolType || 'claude-code';
-	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(activeSession);
+	const { projectPathForSessions: projectPath, sshRemoteId } =
+		resolveSessionProjectPath(activeSession);
+	const historyGap = useAcpHistoryGap(activeSession);
+	// Without a path nothing is asked for: the gap says why there is nothing to show.
+	const projectPathForSessions = historyGap ? undefined : projectPath;
 
 	const {
 		viewingSession,
@@ -93,6 +99,7 @@ function ScopedAgentSessionsBrowser({
 	const {
 		sessions,
 		loading,
+		loadError,
 		hasMoreSessions,
 		isLoadingMoreSessions,
 		totalSessionCount,
@@ -141,12 +148,13 @@ function ScopedAgentSessionsBrowser({
 		hasMoreSessions,
 	});
 
-	const { searchResults, isSearching } = useAgentSessionsSearch({
+	const { searchResults, isSearching, searchError } = useAgentSessionsSearch({
 		search,
 		searchMode,
 		projectPathForSessions,
 		agentId,
 		sshRemoteId,
+		...acpHistoryOwner(activeSession),
 	});
 
 	const {
@@ -500,9 +508,9 @@ function ScopedAgentSessionsBrowser({
 				)}
 			</div>
 
-			{(readError || resumeError) && (
+			{(readError || resumeError || searchError) && (
 				<div role="status" className="px-6 py-2 text-sm" style={{ color: theme.colors.textDim }}>
-					{readError || resumeError}
+					{readError || resumeError || searchError}
 				</div>
 			)}
 
@@ -577,6 +585,8 @@ function ScopedAgentSessionsBrowser({
 					/>
 					<SessionListView
 						loading={loading}
+						loadError={loadError}
+						historyGap={historyGap}
 						sessions={sessions}
 						filteredSessions={filteredSessions}
 						selectedIndex={selectedIndex}

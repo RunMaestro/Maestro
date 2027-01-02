@@ -562,7 +562,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			// cache, but resolve on demand here too so this path is structurally
 			// incapable of acting on a miss if priming races or fails. A cached
 			// `false` still drops - that is correct for `terminal`/`web`.
-			let supportsBatchMode = getCachedCapabilities(session.toolType)?.supportsBatchMode;
+			let supportsBatchMode = getCachedCapabilities(session)?.supportsBatchMode;
 			if (supportsBatchMode === undefined) {
 				try {
 					const resolved = await window.maestro.agents.getCapabilities(session.toolType);

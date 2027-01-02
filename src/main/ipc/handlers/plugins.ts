@@ -339,7 +339,10 @@ export function registerPluginsHandlers(deps: PluginsHandlerDependencies): void 
 				throw new Error(desktopOnlyEncoreFlagError(flag));
 			}
 			if (flag === 'ompWorkbench' && enabled === false) {
-				await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+				await Promise.all([
+					ompRpcSessionManager.closeAll(),
+					warmAcpSessionManager.closeWorkbenchSessions(),
+				]);
 			}
 			return wrappedFirstPartySetEnabled(event, flag, enabled);
 		}

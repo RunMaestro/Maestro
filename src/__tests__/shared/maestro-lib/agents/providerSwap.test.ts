@@ -502,6 +502,7 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 	it('names the overrides a switch parks, and nothing that is not provider-specific', () => {
 		expect([...PROVIDER_OVERRIDE_KEYS].sort()).toEqual(
 			[
+				'acpPresetId',
 				'contextWindowSource',
 				'customArgs',
 				'customContextWindow',
@@ -919,6 +920,15 @@ describe('providerOverridesFor', () => {
 		preview.customModel = 'edited';
 
 		expect(onCodex.providerOverrides?.['claude-code']?.customModel).toBe('opus');
+	});
+
+	it('parks the ACP preset with the command it names, and restores both', () => {
+		const acpAgent = makeAgent('acp', { customPath: '/opt/goose', acpPresetId: 'goose' });
+		const onCodex = switchAgentProvider(acpAgent, 'codex').agent;
+		expect(onCodex.acpPresetId).toBeUndefined();
+
+		const back = switchAgentProvider(onCodex, 'acp').agent;
+		expect(back).toMatchObject({ customPath: '/opt/goose', acpPresetId: 'goose' });
 	});
 
 	it('parks harnessControlMode when switching from omp/antigravity to claude-code so native never leaks into Claude SDK', () => {

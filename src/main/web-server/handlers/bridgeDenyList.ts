@@ -13,7 +13,7 @@ const METHODS: Record<string, string> = {
 	agentSessions:
 		'deleteMessagePair getAllNamedSessions getAvailableStorages getGlobalStats getOrigins getPath hasStorage list listPaginated read readHandoffRows releaseSnoozedTranscript removeHandoffRows saveHandoffRows search setSessionName setSessionPins setSessionStarred snapshotStarredTranscript',
 	agents:
-		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
+		'translateProvider checkAcpConnection checkCommand consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getAntigravityUsageSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
 	antigravity: 'usage:refresh-all',
 	// Read-only: what a bug report says about the host (version, commit, OS), and its hostname.
@@ -125,7 +125,7 @@ const METHODS: Record<string, string> = {
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
-	tabs: 'aiTabClosed',
+	tabs: 'aiTabClosed getAcpMode setAcpMode',
 	tempfile: 'delete read write',
 	// claimAutoRunStart / releaseAutoRunStartClaim serialize Auto Run starts across every
 	// client, so a browser must reach them to start a run (#1862). Reclaiming orphaned
@@ -179,6 +179,7 @@ const EVENTS: Record<string, string> = {
 	'ssh-remote': 'reachability',
 	stats: 'updated',
 	symphony: 'contributionStarted prCreated updated',
+	tabs: 'acpModeChanged',
 	worktree: 'discovered removed',
 };
 

@@ -662,6 +662,15 @@ describe('run settings (directories, resilience, Codex choices)', () => {
 		expect(values.cyberAccessProgram).toBeUndefined();
 	});
 
+	it('reads an ACP preset on an ACP agent only, since a host refuses it on another provider', () => {
+		expect(liftSyncAgentValues(local({ toolType: 'acp', acpPresetId: 'goose' })).acpPresetId).toBe(
+			'goose'
+		);
+		expect(
+			liftSyncAgentValues(local({ toolType: 'codex', acpPresetId: 'goose' })).acpPresetId
+		).toBeUndefined();
+	});
+
 	it('shows a list to a person as paths, not JSON', () => {
 		const value = liftSyncAgentValues(local({ additionalDirectories: dirs })).additionalDirectories;
 		expect(liftSyncValueText('additionalDirectories', value)).toBe(

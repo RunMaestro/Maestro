@@ -5,6 +5,7 @@ import { ProviderAvailabilityBar } from '../ui/ProviderAvailabilityBar';
 import { AgentConfigPanel } from '../shared/AgentConfigPanel';
 import { isBetaAgent } from '../../../shared/agentMetadata';
 import { CODEX_DEFAULT_TRANSPORT } from '../../../shared/codexTransport';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { SUPPORTED_AGENTS } from './types';
@@ -66,6 +67,9 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 	cyberAccessProgramByAgent,
 	onCyberAccessProgramChange,
 	codexModelAccess,
+	acpPresetId,
+	onAcpPresetChange,
+	commandRemoteId,
 }: AgentPickerGridProps) {
 	return (
 		<div>
@@ -122,6 +126,8 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 						const isSupported = SUPPORTED_AGENTS.includes(agent.id);
 						const isExpanded = expandedAgent === agent.id;
 						const isSelected = selectedAgent === agent.id;
+						// Nothing to detect: it runs the command named in its settings.
+						const ownCommand = isNativeOnlyProvider(agent.id);
 
 						const handleAgentHeaderActivate = () => {
 							if (isSupported) {
@@ -193,7 +199,19 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 										)}
 									</div>
 									<div className="flex items-center gap-2">
-										{isSupported ? (
+										{isSupported && ownCommand ? (
+											!customAgentPaths[agent.id]?.trim() && (
+												<span
+													className="text-xs px-2 py-0.5 rounded whitespace-nowrap"
+													style={{
+														backgroundColor: theme.colors.bgActivity,
+														color: theme.colors.textDim,
+													}}
+												>
+													Needs Command
+												</span>
+											)
+										) : isSupported ? (
 											<>
 												{agent.available ? (
 													<span
@@ -346,6 +364,14 @@ export const AgentPickerGrid = React.memo(function AgentPickerGrid({
 												/* Saved on agent create */
 											}}
 											detectedMaestroPPath={detectedMaestroPPath}
+											{...(ownCommand
+												? {
+														acpPresetId,
+														onAcpPresetChange,
+														isSshEnabled: commandRemoteId !== undefined,
+														sshRemoteId: commandRemoteId ?? undefined,
+													}
+												: null)}
 										/>
 									</div>
 								)}

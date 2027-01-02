@@ -9,7 +9,7 @@ import { ExitCode } from '../exit-codes';
 import { formatError, formatInfo, formatRunEvent, type RunEvent } from '../output/formatter';
 import { emitError, type CompleteEvent } from '../output/jsonl';
 import { checkAgentBusy, waitForAgentAvailable } from './agent-busy';
-import { detectAgent } from './agent-spawner';
+import { localProviderProblem } from './local-provider';
 import { readSettings } from './storage';
 import { installInterruptHandler } from '../utils/interrupt';
 
@@ -79,11 +79,11 @@ export function autoRunLaunchCommand(
 }
 
 /**
- * Verify that the agent runs from this machine, its provider is supported in CLI batch mode, its CLI
- * binary is installed, and the agent is not currently busy (waiting if asked).
+ * Verify that the agent runs from this machine, its provider is supported in CLI batch mode and can
+ * start here, and the agent is not currently busy (waiting if asked).
  */
 export async function requireRunnableAgent(
-	agent: { id: string; name: string; toolType: ToolType; liftedTo?: unknown },
+	agent: { id: string; name: string; toolType: ToolType; customPath?: string; liftedTo?: unknown },
 	options: RequireRunnableAgentOptions = {}
 ): Promise<void> {
 	const { useJson, wait, busyWaitHint } = options;
@@ -100,11 +100,8 @@ export async function requireRunnableAgent(
 		);
 	}
 
-	const detection = await detectAgent(agent.toolType);
-	if (!detection.available) {
-		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-		failJsonl(`${def.name} CLI not found. Please install ${def.name}.`, errorCode, useJson);
-	}
+	const problem = await localProviderProblem(agent, def.name);
+	if (problem) failJsonl(problem.message, problem.code, useJson);
 
 	const busyCheck = checkAgentBusy(agent.id);
 	if (busyCheck.busy) {

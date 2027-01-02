@@ -63,6 +63,15 @@ describe('coworking IPC install gate', () => {
 		expect(installForAll).toHaveBeenCalledOnce();
 	});
 
+	it('refuses an ACP install while ACP Agents is off', async () => {
+		const install = ipc.handlers.get('coworking:install')!;
+		await expect(install({}, 'acp')).rejects.toThrow('ACP');
+		expect(installFor).not.toHaveBeenCalled();
+		h.encoreFeatures = { coworking: true, acpAgents: true };
+		await install({}, 'acp');
+		expect(installFor).toHaveBeenCalledWith('acp');
+	});
+
 	it('refuses installs while the feature is off, but still lets an agent be uninstalled', async () => {
 		h.encoreFeatures = { coworking: false };
 		await expect(ipc.handlers.get('coworking:install')!({}, 'claude-code')).rejects.toThrow(

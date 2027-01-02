@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import type { AgentSelectionKeyDown, AgentSelectionKeyboardArgs } from '../types';
 import { PROVIDER_BAR_NAV_EXEMPT_ATTR } from '../../../../ui/ProviderAvailabilityBar';
 import { getNextAgentTileIndex } from '../utils/agentGrid';
-import { findDetectedAgent } from '../utils/agentAvailability';
+import { isAgentAvailable } from '../utils/agentAvailability';
 import { isImeComposing } from '../../../../../utils/ime';
 
 export function useAgentSelectionKeyboard({
@@ -16,6 +16,8 @@ export function useAgentSelectionKeyboard({
 	setIsNameFieldFocused,
 	setFocusedTileIndex,
 	setSelectedAgent,
+	needsCommand,
+	onOpenConfig,
 	canProceedToNext,
 	nextStep,
 }: AgentSelectionKeyboardArgs): AgentSelectionKeyDown {
@@ -31,8 +33,7 @@ export function useAgentSelectionKeyboard({
 					setIsNameFieldFocused(false);
 					for (let index = tiles.length - 1; index >= 0; index -= 1) {
 						const tile = tiles[index];
-						const detected = findDetectedAgent(detectedAgents, tile.id);
-						if (tile.supported && detected?.available) {
+						if (tile.supported && isAgentAvailable(detectedAgents, tile.id)) {
 							setFocusedTileIndex(index);
 							// `preventScroll`: the strip scrolls the focused tile into view
 							// itself, clear of the edge fades. The browser's own scroll would
@@ -85,8 +86,11 @@ export function useAgentSelectionKeyboard({
 					event.preventDefault();
 					const tile = tiles[focusedTileIndex];
 					if (!tile) break;
-					const detected = findDetectedAgent(detectedAgents, tile.id);
-					if (tile.supported && detected?.available) {
+					if (tile.supported && isAgentAvailable(detectedAgents, tile.id)) {
+						if (needsCommand(tile.id)) {
+							onOpenConfig(tile.id);
+							break;
+						}
 						setSelectedAgent(tile.id);
 						if (event.key === 'Enter' && canProceedToNext()) {
 							nextStep();
@@ -107,6 +111,8 @@ export function useAgentSelectionKeyboard({
 			setIsNameFieldFocused,
 			setFocusedTileIndex,
 			setSelectedAgent,
+			needsCommand,
+			onOpenConfig,
 			canProceedToNext,
 			nextStep,
 		]

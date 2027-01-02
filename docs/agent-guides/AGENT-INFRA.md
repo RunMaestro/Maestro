@@ -1,4 +1,4 @@
-<!-- Verified 2026-04-09 against origin/rc (06e5a2eb3) -->
+<!-- Verified 2026-12-27 against rc (8dbda53399) -->
 
 # Agent Infrastructure Reference
 
@@ -9,15 +9,19 @@ Complete reference for Maestro's agent registration system: agent IDs, definitio
 ## Agent Registration Pipeline
 
 ```text
-1. Agent IDs         src/shared/agentIds.ts           Single source of truth for all agent IDs
-2. Definitions       src/main/agents/definitions.ts   CLI args, config options, argument builders
-3. Capabilities      src/main/agents/capabilities.ts  Feature flags per agent
-4. Detection         src/main/agents/detector.ts      Runtime binary detection + PATH resolution
-5. Output Parsers    src/main/parsers/                 JSON output normalization per agent
-6. Error Patterns    src/shared/agentErrorPatterns.ts    Regex patterns for error detection
-7. Session Storage   src/main/storage/                 Per-agent session file reading
-8. Picker Registry   src/shared/agentMetadata.ts       Whether and how the user can choose it
+1. Agent IDs         src/shared/agentIds.ts                               Single source of truth for all agent IDs
+2. Definitions       src/shared/maestro-lib/providers/definitions.ts      CLI args, config options, argument builders
+3. Capabilities      src/shared/maestro-lib/providers/capabilities.ts     What each agent can do
+4. Detection         src/main/agents/detector.ts                          Runtime binary detection + PATH resolution
+5. Output Parsers    src/shared/maestro-lib/parsers/                      JSON output normalization per agent
+6. Error Patterns    src/shared/agentErrorPatterns.ts                     Regex patterns for error detection
+7. Session Storage   src/main/storage/                                    Per-agent session file reading
+8. Picker Registry   src/shared/agentMetadata.ts                          Whether and how the user can choose it
 ```
+
+`definitions.ts`, `capabilities.ts` and `path-prober.ts` in `src/main/agents/`, and `index.ts`, `agent-output-parser.ts`, `parser-factory.ts` and `error-patterns.ts` in `src/main/parsers/`, only re-export the shared module of the same name. Import from either; edit the shared one.
+
+This pipeline is for a provider that Maestro runs through its own CLI. For an agent that is reached only through a protocol, read [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers) first.
 
 Steps 1-7 make an agent work. Step 8 is what makes it reachable: an agent that
 is defined, capable, and detected is still invisible in the UI until it has a
@@ -27,25 +31,9 @@ is defined, capable, and detected is still invisible in the UI until it has a
 
 ## 1. Agent IDs (`src/shared/agentIds.ts`)
 
-The canonical list of all agent IDs:
+`AGENT_IDS` is the canonical list, and `AgentId` is derived from it. The [Supported Agents table](../../CLAUDE-AGENTS.md#supported-agents) names every id with its status; this guide does not copy the list.
 
-```typescript
-export const AGENT_IDS = [
-	'terminal',
-	'claude-code',
-	'codex',
-	'gemini-cli',
-	'qwen3-coder',
-	'opencode',
-	'factory-droid',
-	'copilot-cli',
-	'grok',
-] as const;
-
-export type AgentId = (typeof AGENT_IDS)[number];
-```
-
-**Adding a new agent:** Add the ID string to `AGENT_IDS`. TypeScript enforces updates everywhere via the `AgentId` type.
+**Adding a new agent:** Add the ID string to `AGENT_IDS`. Every `Record<AgentId, T>` then fails to compile until it has an entry. Tables keyed by plain `string` do not, so also read the [Feature Coverage Audit](../../PROVIDER-SUPPORT.md#feature-coverage-audit-what-ci-does-not-check).
 
 ### Related Metadata (`src/shared/agentMetadata.ts`)
 
@@ -58,7 +46,7 @@ AGENT_AUTOSELECT_ORDER: readonly AgentId[]         // Which provider a picker de
 getAgentDisplayName(agentId): string               // Get name with fallback
 isBetaAgent(agentId): boolean                      // Check beta status
 getAgentPickerMeta(agentId): Meta | null           // Description + brand color, or null
-getAgentLoginCommand(agentId, customPath?)         // Re-auth command, or null
+getAgentLoginCommand(agentId, customPath?, opts?)  // Re-auth command, or null; opts.remote picks remoteArgs
 formatAgentLoginCommand(login, syntax?)            // Render it as a shell line
 loginShellSyntaxFor(shellId, isWindows)            // 'posix' | 'fish' | 'powershell' | 'cmd'
 ```
@@ -86,9 +74,9 @@ and a glyph in `AGENT_ICONS` (`src/renderer/constants/agentIcons.ts`). Without
 the logo case the tile renders a blank fallback ring, and a test in
 `AgentSelectionScreen/components.test.tsx` fails.
 
-**Re-authentication commands** are keyed by `AgentId`, so adding an agent forces a decision about how it logs in. An entry carries `binary` + `args` (the line Maestro types into the re-authentication terminal) and an optional `followUp` for providers whose login only exists as a slash command inside their TUI (`gemini-cli`, `qwen3-coder`, `factory-droid`). `null` means the agent has no login flow of its own. `getAgentLoginCommand` returns `null` for unknown ids rather than guessing, because the result is executed in a shell. The consumer is `ReauthModal` (`src/renderer/components/ReauthModal.tsx`); do not hand-roll a second login-command table.
+**Re-authentication commands** are keyed by `AgentId`, so adding an agent forces a decision about how it logs in. An entry carries `binary` + `args` (the line Maestro types into the re-authentication terminal) and an optional `followUp` for providers whose login only exists as a slash command inside their TUI (`gemini-cli`, `qwen3-coder`, `factory-droid`). An optional `remoteArgs` replaces `args` on an SSH remote (`codex` and `grok` use a device code there). `null` means the agent has no login flow of its own. `getAgentLoginCommand` returns `null` for unknown ids rather than guessing, because the result is executed in a shell. The consumer is `ReauthModal` (`src/renderer/components/ReauthModal.tsx`); do not hand-roll a second login-command table.
 
-**The embedded login terminal is `LoginTerminal` (`src/renderer/components/LoginTerminal.tsx`), and every in-app login rides it.** It owns the spawn, typing the command once the shell is alive, the Copy Login URL row, and the exit report; `loginPtySessionId()` builds the routing key and `resolveLoginShell()` applies the never-WSL rule below. `ReauthModal` (providers) and `GitHubLoginModal` (gh, behind Send Feedback) are the two callers. A caller that needs to know when the login FINISHED appends `exitWithCommandStatus()` (`src/shared/agentMetadata.ts`) so the shell exits with the login's own code; cmd.exe gets `&& exit 0 || exit 1` because it expands `%ERRORLEVEL%` before the command runs. Do not copy the spawn effect into a new dialog.
+**The embedded login terminal is `LoginTerminal` (`src/renderer/components/LoginTerminal.tsx`), and every in-app login rides it.** It owns the spawn, typing the command once the shell is alive, the Copy Login URL row, and the exit report; `loginPtySessionId()` builds the routing key and `resolveLoginShell()` applies the never-WSL rule below. `ReauthModal` (providers), `GitHubLoginModal` (gh, behind Send Feedback) and `ProviderInstallModal` (installing a missing CLI) are the callers. A caller that needs to know when the login FINISHED appends `exitWithCommandStatus()` (`src/shared/agentMetadata.ts`) so the shell exits with the login's own code; cmd.exe gets `&& exit 0 || exit 1` because it expands `%ERRORLEVEL%` before the command runs. Do not copy the spawn effect into a new dialog.
 
 **Five things about the login shell `ReauthModal` spawns are not optional, and every one of them was a bug first.**
 
@@ -122,56 +110,25 @@ dialog opens and then resumes nothing, which looks like a passing test.
 ### Context Windows (`src/shared/agentConstants.ts`)
 
 ```typescript
-DEFAULT_CONTEXT_WINDOWS: Partial<Record<AgentId, number>>;
-// claude-code: 200000, codex: 200000, opencode: 128000, factory-droid: 200000, terminal: 0
-
-FALLBACK_CONTEXT_WINDOW = 200000; // Default when no entry exists
-
-COMBINED_CONTEXT_AGENTS: ReadonlySet<AgentId>; // Agents with combined I/O context (codex)
+DEFAULT_CONTEXT_WINDOWS: Partial<Record<AgentId, number>>; // Per-provider default. 0 means "unknown", not "use the fallback"
+FALLBACK_CONTEXT_WINDOW = 200000; // Used when a provider has no entry
+COMBINED_CONTEXT_AGENTS: ReadonlySet<AgentId>; // Agents with combined I/O context (codex, copilot-cli)
+getContextWindowForAgent(agentId, snapshot?, selection?): number; // Runtime snapshot first, then the table, then the fallback
 ```
+
+Read a window through `getContextWindowForAgent()`, not from the table. `grok` is `0` in the table: its window comes only from an account and model that were observed.
 
 ---
 
-## 2. Agent Definitions (`src/main/agents/definitions.ts`)
+## 2. Agent Definitions (`src/shared/maestro-lib/providers/definitions.ts`)
 
-Each agent definition includes CLI configuration:
+`AGENT_DEFINITIONS` holds one `AgentDefinition` per agent: the binary, its arguments, and the argument builders.
 
 ```typescript
-// AgentDefinition is derived from AgentConfig:
-// export type AgentDefinition = Omit<AgentConfig, 'available' | 'path' | 'capabilities'>;
-//
-// AgentConfig (in definitions.ts) contains:
-interface AgentConfig {
-	id: string;
-	name: string;
-	binaryName: string; // Binary to look for (e.g., 'claude', 'codex')
-	command: string; // Default command to execute
-	args: string[]; // Base args always included (excludes batch mode prefix)
-	available: boolean; // (runtime only - not on AgentDefinition)
-	path?: string; // (runtime only - not on AgentDefinition)
-	customPath?: string; // User-specified custom path
-	requiresPty?: boolean; // Whether agent needs pseudo-terminal
-	configOptions?: AgentConfigOption[]; // Agent-specific configuration
-	hidden?: boolean; // Hide from UI (terminal is hidden)
-	capabilities: AgentCapabilities; // (runtime only - not on AgentDefinition)
-
-	// Argument builders (optional per agent)
-	batchModePrefix?: string[]; // Args added before base args for batch mode (e.g., ['run'] for OpenCode)
-	batchModeArgs?: string[]; // Args only applied in batch mode
-	jsonOutputArgs?: string[]; // Args for JSON output format
-	resumeArgs?: (sessionId: string) => string[]; // Build resume flags
-	readOnlyArgs?: string[]; // Read-only mode flags
-	modelArgs?: (modelId: string) => string[]; // Model selection flags
-	yoloModeArgs?: string[]; // Full-access/bypass flags
-	workingDirArgs?: (dir: string) => string[]; // Working directory flags
-	imageArgs?: (imagePath: string) => string[]; // Image attachment flags
-	promptArgs?: (prompt: string) => string[]; // Prompt flags (e.g., [-p, prompt] for OpenCode)
-	noPromptSeparator?: boolean; // Don't add '--' before prompt
-	defaultEnvVars?: Record<string, string>; // Default env vars
-	readOnlyEnvOverrides?: Record<string, string>; // Env overrides in read-only mode
-	readOnlyCliEnforced?: boolean; // Whether CLI enforces read-only (vs prompt-only)
-}
+export type AgentDefinition = Omit<AgentConfig, 'available' | 'path' | 'capabilities'>;
 ```
+
+`available`, `path`, `allPaths` and `capabilities` are filled in by detection. For every optional field of `AgentConfig`, when to set it, and what breaks without it, see the [Feature Coverage Audit](../../PROVIDER-SUPPORT.md#feature-coverage-audit-what-ci-does-not-check). This guide does not copy the interface.
 
 ### Configuration Options
 
@@ -212,6 +169,7 @@ type AgentConfigOption =
 			default: string;
 			options?: string[]; // Optional when dynamic is true
 			dynamic?: boolean; // Fetched at runtime via discoverConfigOptions()
+			optionLabels?: Record<string, string>; // Display text for option values
 			argBuilder?: (value: string) => string[];
 	  };
 ```
@@ -220,9 +178,12 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 ### Agent-Specific Examples
 
-**Claude Code** args: `['--print', '--verbose', '--output-format', 'stream-json', '--dangerously-skip-permissions']`
+Four shapes that cover most CLIs. The definitions file has the rest.
+
+**Claude Code** args: `['--print', '--verbose', '--output-format', 'stream-json']`
 
 - No `batchModePrefix` - `--print` is part of base `args`
+- fullAccessArgs: `['--dangerously-skip-permissions']` (not in the base args, so Standard and Read-Only turns never carry it)
 - resumeArgs: `(id) => ['--resume', id]`
 - readOnlyArgs: `['--permission-mode', 'plan']` plus one `--disallowedTools=` each for `Bash`, `PowerShell` and `Monitor`
 - modelArgs: `(id) => ['--model', id]`
@@ -233,7 +194,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 - batchModeArgs: `['--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check']`
 - jsonOutputArgs: `['--json']`
 - resumeArgs: `(id) => ['resume', id]`
-- readOnlyArgs: `['--sandbox', 'read-only', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check']`
+- readOnlyArgs: `['--sandbox', 'read-only', '--skip-git-repo-check']`
 - modelArgs: `(id) => ['-m', id]`
 - imageArgs: `(path) => ['-i', path]`
 - workingDirArgs: `(dir) => ['-C', dir]`
@@ -242,7 +203,7 @@ The `argBuilder` function converts the setting value to CLI arguments.
 **OpenCode** args: `[]`
 
 - batchModePrefix: `['run']`
-- jsonOutputArgs: `['--format', 'json']`
+- jsonOutputArgs: `['--format', 'json', '--thinking']`
 - resumeArgs: `(id) => ['--session', id]`
 - readOnlyArgs: `['--agent', 'plan']`, with `readOnlyEnvOverrides` denying that agent the shell, edits and subagents
 - modelArgs: `(id) => ['--model', id]`
@@ -264,63 +225,37 @@ The `argBuilder` function converts the setting value to CLI arguments.
 
 ---
 
-## 3. Capabilities (`src/main/agents/capabilities.ts`)
+## 3. Capabilities (`src/shared/maestro-lib/providers/capabilities.ts`)
 
-Feature flags that control Maestro behavior per agent:
+The type and its defaults are `AgentCapabilities` and `DEFAULT_CAPABILITIES` in `src/shared/types.ts`. The [Capability Reference](../../PROVIDER-SUPPORT.md#capability-reference) lists every field: its type, the code that reads it, and what breaks when it is wrong. This guide does not copy the interface.
 
-```typescript
-interface AgentCapabilities {
-	supportsResume: boolean; // Session resumption
-	supportsReadOnlyMode: boolean; // Plan/read-only mode
-	supportsJsonOutput: boolean; // JSON-formatted responses
-	supportsSessionId: boolean; // Conversation continuity
-	supportsImageInput: boolean; // Accept images
-	supportsImageInputOnResume: boolean; // Images on resumed sessions
-	supportsSlashCommands: boolean; // /help, /compact, etc.
-	supportsSessionStorage: boolean; // Discoverable session history
-	supportsCostTracking: boolean; // USD cost data
-	supportsUsageStats: boolean; // Token count reporting
-	supportsBatchMode: boolean; // Non-interactive execution
-	requiresPromptToStart: boolean; // No eager spawn
-	supportsStreaming: boolean; // Real-time output
-	supportsResultMessages: boolean; // Distinct "done" events
-	supportsModelSelection: boolean; // --model flag
-	supportsStreamJsonInput: boolean; // stdin image input
-	supportsPromptViaStdin: boolean; // CLI reads the prompt from stdin
-	supportsThinkingDisplay: boolean; // Thinking/reasoning content
-	supportsContextMerge: boolean; // Receive transferred context
-	supportsContextExport: boolean; // Export context for transfer
-	supportsWizard: boolean; // Inline wizard conversations
-	supportsGroupChatModeration: boolean; // Group chat moderator
-	usesJsonLineOutput: boolean; // JSONL output format
-	usesCombinedContextWindow: boolean; // Combined I/O context
-	supportsAppendSystemPrompt: boolean; // --append-system-prompt flag
-	imageResumeMode?: 'prompt-embed'; // How to handle images on resume
-}
-```
+### Capability Matrix (Pickable Agents)
 
-### Capability Matrix (Active Agents)
+A snapshot of the main fields (2026-12-27). `AGENT_CAPABILITIES` is the source of truth. Capabilities are keyed by provider id, so two agents of one provider always have the same values.
 
-| Capability        | Claude Code | Codex | OpenCode | Factory Droid |
-| ----------------- | :---------: | :---: | :------: | :-----------: |
-| Resume            |      Y      |   Y   |    Y     |       Y       |
-| Read-Only         |      Y      |   Y   |    Y     |       Y       |
-| JSON Output       |      Y      |   Y   |    Y     |       Y       |
-| Session ID        |      Y      |   Y   |    Y     |       Y       |
-| Image Input       |      Y      |   Y   |    Y     |       Y       |
-| Session Storage   |      Y      |   Y   |    Y     |       Y       |
-| Cost Tracking     |      Y      |   N   |    Y     |       N       |
-| Usage Stats       |      Y      |   Y   |    Y     |       Y       |
-| Batch Mode        |      Y      |   Y   |    Y     |       Y       |
-| Requires Prompt   |      N      |   Y   |    Y     |       Y       |
-| Model Selection   |      Y      |   Y   |    Y     |       Y       |
-| Thinking Display  |      Y      |   Y   |    Y     |       Y       |
-| Context Merge     |      Y      |   Y   |    Y     |       Y       |
-| Wizard            |      Y      |   Y   |    Y     |       N       |
-| Group Chat        |      Y      |   Y   |    Y     |       Y       |
-| JSONL Output      |      N      |   Y   |    Y     |       Y       |
-| Combined Context  |      N      |   Y   |    N     |       N       |
-| Append Sys Prompt |      Y      |   N   |    N     |       N       |
+| Capability          | Claude | Codex | Antigravity | Copilot | Droid | Grok | Hermes | Kilo | OMP | OpenCode | Pi  | Qwen3 |
+| ------------------- | :----: | :---: | :---------: | :-----: | :---: | :--: | :----: | :--: | :-: | :------: | :-: | :---: |
+| Resume              |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Read-Only           |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Standard Permission |   Y    |   Y   |      N      |    N    |   Y   |  Y   |   Y    |  N   |  N  |    N     |  N  |   Y   |
+| JSON Output         |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Session ID          |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Image Input         |   Y    |   Y   |      Y      |    Y    |   Y   |  N   |   Y    |  Y   |  Y  |    Y     |  Y  |   N   |
+| Session Storage     |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  N  |   N   |
+| Cost Tracking       |   Y    |   N   |      N      |    N    |   N   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   N   |
+| Usage Stats         |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Batch Mode          |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   Y    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Model Selection     |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   Y    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Slash Commands      |   Y    |   Y   |      Y      |    Y    |   N   |  N   |   N    |  Y   |  N  |    Y     |  N  |   N   |
+| Thinking Display    |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Context Merge       |   Y    |   Y   |      Y      |    Y    |   Y   |  N   |   Y    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Wizard              |   Y    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  N  |    Y     |  N  |   N   |
+| Group Chat          |   Y    |   Y   |      N      |    Y    |   Y   |  N   |   N    |  Y   |  N  |    Y     |  N  |   N   |
+| JSONL Output        |   N    |   Y   |      Y      |    Y    |   Y   |  Y   |   N    |  Y   |  Y  |    Y     |  Y  |   Y   |
+| Combined Context    |   N    |   Y   |      N      |    Y    |   N   |  N   |   N    |  N   |  N  |    N     |  N  |   N   |
+| Append Sys Prompt   |   Y    |   N   |      N      |    N    |   N   |  N   |   N    |  N   |  N  |    N     |  N  |   N   |
+| Project Memory      |   Y    |   Y   |      N      |    N    |   N   |  N   |   Y    |  N   |  N  |    N     |  N  |   Y   |
+| Extra Directories   |   Y    |   Y   |      Y      |    Y    |   N   |  N   |   N    |  N   |  N  |    N     |  N  |   N   |
 
 ### Access Functions
 
@@ -342,36 +277,43 @@ The `AgentDetector` class detects installed agents at runtime:
 class AgentDetector {
 	setCustomPaths(paths: Record<string, string>): void; // User-configured paths
 	async detectAgents(): Promise<AgentConfig[]>; // Detect all agents (cached)
-	async discoverModels(agentId: string, forceRefresh?): Promise<string[]>; // Model discovery
+	async getAgent(agentId: string): Promise<AgentConfig | null>; // One agent, without probing the rest
+	async discoverModels(agentId: string, forceRefresh?, ...): Promise<string[]>; // Model discovery
+	async discoverConfigOptions(agentId: string, optionKey: string, ...): Promise<string[]>; // Values for a dynamic select
+	clearCache(): void; // Forget what was detected
 }
 ```
 
 Detection process:
 
-1. Check custom paths first (user-configured in settings)
-2. Probe platform-specific paths (Windows registry locations, Homebrew, npm global, etc.)
+1. Check the custom path first (user-configured in settings). A custom path that is not valid falls through to the next step
+2. Probe the platform's known install locations (Homebrew, npm global, version managers, Windows install folders)
 3. Fall back to PATH-based detection via `which`/`where`
-4. Cache results (model cache TTL: 5 minutes)
-5. Return `AgentConfig[]` with `available: boolean` and resolved `path`
+4. List every installed copy in `allPaths` when there is more than one, so the user can choose
+5. Cache the results, and mirror readiness into the capability snapshot store
+6. Return `AgentConfig[]` with `available: boolean` and resolved `path`
 
-### Path Probing (`src/main/agents/path-prober.ts`)
+Discovered models are cached separately, for 5 minutes by default.
+
+### Path Probing (`src/shared/maestro-lib/launch/path-prober.ts`)
 
 ```typescript
 checkCustomPath(customPath: string): Promise<BinaryDetectionResult>
 probeWindowsPaths(binaryName: string): Promise<string | null>
 probeUnixPaths(binaryName: string): Promise<string | null>
 checkBinaryExists(binaryName: string): Promise<BinaryDetectionResult>
+findAllBinaryPaths(binaryName: string): Promise<string[]>  // Every installed copy
 getExpandedEnv(): NodeJS.ProcessEnv  // PATH with common binary locations
 getExpandedEnvWithShell(): Promise<NodeJS.ProcessEnv>
 ```
 
 ---
 
-## 5. Output Parsers (`src/main/parsers/`)
+## 5. Output Parsers (`src/shared/maestro-lib/parsers/`)
 
-Each agent has a parser that normalizes its output into `ParsedEvent` objects.
+Each agent with `supportsJsonOutput` has a parser that normalizes its output into `ParsedEvent` objects.
 
-### Parser Interface (`src/main/parsers/agent-output-parser.ts`)
+### Parser Interface (`src/shared/maestro-lib/parsers/agent-output-parser.ts`)
 
 ```typescript
 interface AgentOutputParser {
@@ -382,14 +324,24 @@ interface AgentOutputParser {
 	isResultMessage(event: ParsedEvent): boolean;
 	extractSessionId(event: ParsedEvent): string | null;
 	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null;
-	extractSlashCommands(event: ParsedEvent): string[] | null;
+	extractSlashCommands(event: ParsedEvent): AnnouncedSlashCommand[] | null;
 	detectErrorFromLine(line: string): AgentError | null;
 	detectErrorFromParsed(parsed: unknown): AgentError | null;
 	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null;
+
+	// Optional hooks
+	extractCallTiming?(raw: unknown): CallTimingSignal | null; // Token speed from the live stream
+	extractNotice?(raw: unknown): string | null; // A provider notice to show beside the answer
+	isProvisionalErrorNotice?(parsed: unknown): boolean; // An error the CLI can still recover from in this turn
+	primeResumedSession?(resumeSessionId, baseline): void; // Totals at the start of a resumed turn
 }
 ```
 
+The [Feature Coverage Audit](../../PROVIDER-SUPPORT.md#feature-coverage-audit-what-ci-does-not-check) says when a provider needs each optional hook.
+
 ### ParsedEvent (Normalized Output)
+
+The fields most parsers set. The interface in `agent-output-parser.ts` has the rest (subagent lineage, call usage, response phase, reported model) with a comment on each.
 
 ```typescript
 interface ParsedEvent {
@@ -409,10 +361,11 @@ interface ParsedEvent {
 		costUsd?: number;
 		reasoningTokens?: number;
 	};
-	slashCommands?: string[];
+	slashCommands?: AnnouncedSlashCommand[];
 	isPartial?: boolean;
 	isReasoning?: boolean;
-	toolUseBlocks?: Array<{ name: string; id?; input? }>;
+	toolUseBlocks?: Array<{ name: string; id?; input? }>; // Tool calls inside a text event
+	toolResultBlocks?: Array<{ toolName; toolCallId; toolState; parentToolUseId? }>; // Extra parallel results
 	raw?: unknown;
 }
 ```
@@ -426,9 +379,10 @@ buffer or trigger error recovery. The CLI prints them to stderr without failing
 the run. Codex `item.completed` items whose nested type is `error` use this path;
 top-level errors and `turn.failed` remain failures.
 
-Maestro renders reasoning and tool-execution activity as ephemeral cells whose
-lifecycle is governed by the tab's `ThinkingMode` (`'off' | 'on' | 'sticky'`,
-defined in `src/shared/types.ts`). **Every parser that surfaces reasoning or
+Maestro renders reasoning as ephemeral cells whose lifecycle is governed by the
+tab's `ThinkingMode` (`'off' | 'on' | 'sticky'`, defined in
+`src/shared/types.ts`). Tool cells are always stored, and `showToolCalls` alone
+decides whether they are drawn. **Every parser that surfaces reasoning or
 tool activity MUST cooperate with this contract**, otherwise users will see
 stale thinking cells leak past the final answer or process exit.
 
@@ -448,11 +402,14 @@ The renderer enforces the lifecycle in three coordinated places - parser
 authors do **not** need to implement clearing logic, only the correct
 `source` tagging:
 
-| Clear point | Where                                               | Trigger                     | Effect (when `showThinking !== 'sticky'`) |
-| ----------- | --------------------------------------------------- | --------------------------- | ----------------------------------------- |
-| Inline      | `useBatchedSessionUpdates.ts`                       | New `stdout` chunk arrives  | Drops prior `thinking`/`tool` entries     |
-| On exit     | `useAgentListeners.ts` → `cleanupExitedTabLogs`     | Process `exit` event        | Drops remaining `thinking`/`tool` entries |
-| Manual      | `useTabHandlers.ts` → `handleToggleTabShowThinking` | User cycles mode to `'off'` | Wipes `thinking`/`tool` entries           |
+| Clear point | Where                                                                                                   | Trigger                       | Effect (when `showThinking !== 'sticky'`)                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
+| Inline      | `src/renderer/hooks/session/useBatchedSessionUpdates.ts`                                                | New `stdout` chunk arrives    | Drops prior `thinking` entries                                                                 |
+| Turn end    | `cleanupExitedTabLogs()`, called by `useAgentExitListener.ts`; Stop does the same in `turnInterrupt.ts` | The turn exits or is stopped  | Drops remaining `thinking` entries, and marks a tool call that is still running as interrupted |
+| Manual      | `setTabThinkingMode()` in `src/renderer/services/tabThinkingMode.ts`                                    | User sets the mode to `'off'` | Drops stored `thinking` entries                                                                |
+
+The rule itself is `logsKeptAtTurnEnd()` and `logsShownMidTurn()` in
+`src/shared/types.ts`, so a hosted agent and a headless host apply the same one.
 
 Sticky mode (`'sticky'`) opts out of all three clear points. Off mode
 suppresses appending in the first place at the renderer's `onThinkingChunk`
@@ -477,15 +434,15 @@ command's terminal output, because the card was the newest `stdout` entry when
 the next chunk arrived (command mode runs _during_ a turn by design, so this
 was near-certain rather than a rare race).
 
-The rule lives in one place, `renderer/utils/logEntries.ts`:
+The rule lives in one place, `src/renderer/utils/logEntries.ts`:
 
 - `isSelfContainedCard(entry)` - enumerates the card markers, plus the one
   card that has no marker: Claude's plan-limit banner, which arrives as plain
   `stdout` text and is recognized by `isClaudeLimitNotice()`
 - `canAppendToLogEntry(entry, source)` - same source **and** not a card
 
-Used by all three coalescing sites (`useBatchedSessionUpdates` AI-tab path,
-its legacy `shellLogs` path, and `useAgentThinkingListener`). Callers keep
+Used by every coalescing site (`useBatchedSessionUpdates` for the AI tab and the
+legacy `shellLogs` path, `useAgentThinkingListener`, and `turnInterrupt`). Callers keep
 their own policy on top (the 500ms window, session-busy). **Adding a new card
 kind:** add its marker to `isSelfContainedCard` and every site is correct by
 construction.
@@ -504,7 +461,7 @@ state) flow through a single pipeline shared by every provider. A parser only
 has to emit the right `ParsedEvent`; the main process dedups and forwards, and
 the renderer merges and draws.
 
-1. **Parse** (`src/main/parsers/agent-output-parser.ts` + each parser). A parser
+1. **Parse** (`src/shared/maestro-lib/parsers/agent-output-parser.ts` + each parser). A parser
    emits `ParsedEvent { type: 'tool_use', toolName, toolCallId?, toolState, parentToolUseId? }`.
    `toolState` carries `{ status: 'running' | 'completed' | 'failed' | 'error', input?, output? }`.
    `toolCallId` is the stable id that ties a later `completed`/`failed` event
@@ -514,7 +471,7 @@ the renderer merges and draws.
 2. **Dedup + emit** (`src/main/process-manager/handlers/StdoutHandler.ts`). On a
    `tool_use` event the handler emits a `tool-execution` event on the process
    manager. It keeps a per-process `emittedToolCallIds` Set so a `running` event
-   is emitted once per `toolCallId`; the id is removed once the call reaches a
+   is emitted once per `toolCallId`, unless it carries new output; the id is removed once the call reaches a
    terminal state, so a reused id is not suppressed. Events without a
    `toolCallId` (some providers) always emit and are attributed downstream by
    tool name.
@@ -537,12 +494,10 @@ the renderer merges and draws.
    `showThinking !== 'off'`, which made it impossible to read a reasoning chain
    without the tool noise. The two answer different questions: `showToolCalls`
    decides whether tool cells are DRAWN, `showThinking` decides how long
-   `thinking`/`tool` entries are RETAINED. Do not re-couple them. The Settings UI
+   `thinking` entries are RETAINED. Do not re-couple them. The Settings UI
    groups both under Default Thinking Mode, but the switch is never disabled.
-   Storage is governed by the thinking/tool log contract above, so the
-   `showThinking` lifecycle can still drop stored `thinking`/`tool` entries (on
-   exit, and when new assistant text arrives, unless the tab is `'sticky'`)
-   regardless of `showToolCalls`.
+   Tool entries stay stored in every Thinking mode, so turning `showToolCalls` on
+   later shows the calls of past turns too.
 5. **Render** (`src/renderer/components/TerminalOutput/components/LogItem.tsx` +
    `src/renderer/components/TerminalOutput/utils/toolSummaries.ts`). `LogItem`
    draws the tool badge and its status; `toolSummaries.ts` turns `toolState.input`
@@ -559,12 +514,17 @@ stream?):
 | `claude-code`   | Yes              | Includes `tool_result` -> terminal state (Phase 1) and `Task` subagent nesting via `parentToolUseId` (Phase 2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `codex`         | Yes              | Emits `tool_use` from its JSONL stream, keyed by `payload.call_id` (`function_call`) or `item.id` (`command_execution`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `opencode`      | Yes              | `step_start` -> `tool_use` -> `step_finish` per step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `kilo`          | Yes              | Inherits the OpenCode parser                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `copilot-cli`   | Yes              | Emits `tool_use` from `--output-format json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `pi`            | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `omp`           | Yes              | Emits `tool_use`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `omp`           | Yes              | Inherits the Pi parser                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `qwen3-coder`   | Yes              | Inherits the Claude parser                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `antigravity`   | Yes              | `step_update` steps of type `tool`, keyed by `step_index`; lifecycle word (`ACTIVE`/`DONE`) is mapped onto the `{status,input,output}` badge shape                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `grok`          | Yes (1.x)        | Headless `streaming-json`: grok 1.x emits `tool_call` / `tool_call_update` keyed by `toolCallId` (0.2.93 emitted none). The ACP route (`src/shared/maestro-lib/grok/acp-events.ts`) feeds the same badges through `StdoutHandler.handleNormalizedEvent`. No Grok version is qualified                                                                                                                                                                                                                                                                                                              |
 | `factory-droid` | No               | The `-o stream-json` stream Maestro consumes carries only `system`/`message`/`completion`/`error` objects; tool activity is folded into the assistant `message.text` rather than emitted as distinct events. Structured tool events exist only in droid's separate `debug` (SSE) and `jsonrpc` formats, which are a different transport than the JSONL parser reads. To wire this up: capture real `-o stream-json` lines from a `droid` build that forces a tool call and, if a `tool_call`/`tool_result` object appears, extend `factory-droid-output-parser.ts` to emit `tool_use` ParsedEvents |
+| `hermes`        | No               | Plain-text output on the CLI, so there is no parser. Its native transport reports tools (see [Native Harness Control](NATIVE-HARNESS-CONTROL.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+This table is about each CLI stream. An ACP turn has its own parser, `src/shared/maestro-lib/harness/acp/output-parser.ts`, and shows `tool_call` / `tool_call_update` as badges for any provider that runs on it.
 
 **AskUserQuestion (Phase 3).** claude-code's `AskUserQuestion` tool is not
 answered through this display pipeline but through the permission relay
@@ -576,12 +536,21 @@ contract.
 
 ### Parser Implementations
 
-| Parser                     | File                             | Agent Output Format                                   |
-| -------------------------- | -------------------------------- | ----------------------------------------------------- |
-| `ClaudeOutputParser`       | `claude-output-parser.ts`        | Stream-JSON events (type: system/assistant/result)    |
-| `CodexOutputParser`        | `codex-output-parser.ts`         | JSONL (thread.started, agent_message, turn.completed) |
-| `OpenCodeOutputParser`     | `opencode-output-parser.ts`      | JSONL (chat.start, text_delta, step_finish)           |
-| `FactoryDroidOutputParser` | `factory-droid-output-parser.ts` | Stream-JSON (init, content_block_delta, message_stop) |
+| Parser                     | File                             | Agent Output Format                                |
+| -------------------------- | -------------------------------- | -------------------------------------------------- |
+| `ClaudeOutputParser`       | `claude-output-parser.ts`        | Stream-JSON events (type: system/assistant/result) |
+| `CodexOutputParser`        | `codex-output-parser.ts`         | JSONL (thread.started, item.\*, turn.completed)    |
+| `OpenCodeOutputParser`     | `opencode-output-parser.ts`      | JSONL (step_start, text, tool_use, step_finish)    |
+| `KiloOutputParser`         | `kilo-output-parser.ts`          | Extends `OpenCodeOutputParser`                     |
+| `FactoryDroidOutputParser` | `factory-droid-output-parser.ts` | Stream-JSON (system, message, completion, error)   |
+| `CopilotOutputParser`      | `copilot-output-parser.ts`       | JSONL (`assistant.*`, `tool.*` events)             |
+| `PiOutputParser`           | `pi-output-parser.ts`            | JSONL from `--mode json`                           |
+| `OmpOutputParser`          | `omp-output-parser.ts`           | Extends `PiOutputParser`                           |
+| `QwenOutputParser`         | `qwen-output-parser.ts`          | Extends `ClaudeOutputParser` (stream-json)         |
+| `GrokOutputParser`         | `grok-output-parser.ts`          | JSONL (thought, text, tool_call, end)              |
+| `AntigravityOutputParser`  | `antigravity-output-parser.ts`   | Stream-JSON (`step_update`, `result`)              |
+
+A parser is registered in two places: `initializeOutputParsers()` in `index.ts`, and `PARSER_CONSTRUCTORS` in `parser-factory.ts`. `createOutputParser(agentId)` reads the second and gives each process its own instance, so one turn's parser state never reaches another. CI checks only the first.
 
 ### Registry Functions
 
@@ -594,11 +563,11 @@ getAllOutputParsers(): AgentOutputParser[]
 
 ### Initialization
 
-Call `initializeOutputParsers()` at app startup (or use `ensureParsersInitialized()` for lazy init):
+`initializeOutputParsers()` runs once at startup (`src/main/ipc/bootstrap/index.ts`; the standalone Cue engine in the CLI calls it too):
 
 ```typescript
 import { initializeOutputParsers } from './parsers';
-initializeOutputParsers(); // Registers all 4 parsers
+initializeOutputParsers(); // Clears the registry, then registers every parser
 ```
 
 ---
@@ -609,7 +578,7 @@ Regex-based error detection for agent output. Each agent has patterns organized 
 
 There is ONE bank, and it lives in `shared/` because both processes classify agent output: main parses streaming stdout/stderr through it, and the wizard classifies a finished run through it. `src/main/parsers/error-patterns.ts` is the main-process face of the same module - identical API, plus the logger the shared file cannot import. Import that path from main code and `shared/agentErrorPatterns` from renderer code; both reach the same registry object.
 
-Do NOT start a second bank. The wizard used to carry its own copy of about twenty patterns, which drifted behind this one and told every user to run `claude login` regardless of which of the seven providers had actually failed.
+Do NOT start a second bank. The wizard used to carry its own copy of about twenty patterns, which drifted behind this one and told every user to run `claude login` whichever provider had actually failed.
 
 An error `message` here names WHAT failed and stops there. The remedy belongs to whichever surface shows it, because only that surface knows the credential: an agent authenticating with `ANTHROPIC_API_KEY`, a gateway `ANTHROPIC_BASE_URL`, and a Bedrock agent all produce `auth_expired` output, and none of them is repaired by a login command. See `classifyCredentialKind()` in `src/shared/providerAuthIdentity.ts`, which is what `ReauthModal` gates its login terminal on.
 
@@ -622,8 +591,10 @@ type AgentErrorType =
 	| 'rate_limited' // Too many requests
 	| 'network_error' // Connection failed
 	| 'agent_crashed' // Process exited unexpectedly
+	| 'agent_not_installed' // Provider CLI not on PATH, or its runtime (Node) missing
 	| 'permission_denied' // Lacks required permissions
 	| 'session_not_found' // Session deleted or invalid
+	| 'hitl_gate' // Playbook reached a human review marker
 	| 'unknown'; // Unrecognized error
 ```
 
@@ -641,13 +612,16 @@ type AgentErrorPatterns = { [K in AgentErrorType]?: ErrorPattern[] };
 
 ### Registered Patterns
 
-| Agent             | Pattern Count | Key Patterns                                                                                            |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `claude-code`     | ~30           | OAuth expiry, prompt too long (with token counts), 529 overload, session not found                      |
-| `codex`           | ~20           | API key, 429 rate limit, usage limit, context length                                                    |
-| `opencode`        | ~15           | provider not found, fuzzysort, panic                                                                    |
-| `factory-droid`   | ~18           | FACTORY_API_KEY missing, autonomy level                                                                 |
-| SSH (cross-agent) | ~20           | Permission denied (publickey), host key verification, command not found, broken pipe, shell parse error |
+Every provider with an output parser has a bank; `agent-completeness.test.ts` fails for one that does not. `terminal`, `hermes` and `gemini-cli` have none.
+
+| Bank                                                             | Examples of what it matches                                                                             |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `claude-code`                                                    | OAuth expiry, prompt too long (with token counts), 529 overload, session not found                      |
+| `codex`                                                          | API key, 429 rate limit, usage limit, context length                                                    |
+| `opencode`, `kilo`                                               | provider not found, fuzzysort, panic                                                                    |
+| `factory-droid`                                                  | FACTORY_API_KEY missing, autonomy level                                                                 |
+| `copilot-cli`, `antigravity`, `grok`, `qwen3-coder`, `pi`, `omp` | Login, rate limit, context and network failures in each CLI's own words                                 |
+| SSH (cross-agent)                                                | Permission denied (publickey), host key verification, command not found, broken pipe, shell parse error |
 
 ### Dynamic Error Messages
 
@@ -695,7 +669,7 @@ output with `LIMIT_REGEX`, which is line-anchored for the same reason.
 getErrorPatterns(agentId: ToolType | string): AgentErrorPatterns
 // Get patterns for agent. Returns {} for unknown agents.
 
-matchErrorPattern(patterns: AgentErrorPatterns, line: string): { type, message, recoverable } | null
+matchErrorPattern(patterns: AgentErrorPatterns, line: string, options?): { type, message, recoverable } | null
 // Match line against patterns. Checks types in priority order.
 
 matchSshErrorPattern(line: string): { type, message, recoverable } | null
@@ -750,14 +724,29 @@ usually needs the same guard).
 interface AgentSessionStorage {
 	readonly agentId: ToolType;
 
-	listSessions(projectPath: string, sshConfig?): Promise<AgentSessionInfo[]>;
+	listSessions(projectPath, sshConfig?, accountDir?, observer?): Promise<AgentSessionInfo[]>;
 	listSessionsPaginated(projectPath, options?, sshConfig?): Promise<PaginatedSessionsResult>;
 	readSessionMessages(projectPath, sessionId, options?, sshConfig?): Promise<SessionMessagesResult>;
-	getSessionPath(projectPath, sessionId, sshConfig?): string | null;
-	deleteMessagePair(projectPath, sessionId, userMessageUuid, fallback?, sshConfig?): Promise<...>;
-	searchSessions(projectPath, query, searchMode, sshConfig?): Promise<SessionSearchResult[]>;
+	searchSessions(
+		projectPath,
+		query,
+		searchMode,
+		sshConfig?,
+		accountDir?
+	): Promise<SessionSearchResult[]>;
+	getSessionPath(projectPath, sessionId, sshConfig?, accountDir?): string | null;
+	deleteMessagePair(
+		projectPath,
+		sessionId,
+		userMessageUuid,
+		fallbackContent?,
+		sshConfig?,
+		accountDir?
+	): Promise<DeleteMessagePairResult>;
 }
 ```
+
+`accountDir` is the provider's state folder for the agent's account. Honor it: a storage that always reads the default folder shows another account's sessions.
 
 ### Base Class (`src/main/storage/base-session-storage.ts`)
 
@@ -770,22 +759,30 @@ interface AgentSessionStorage {
 - `extractMatchPreview()` - Static helper for search result preview snippets
 - `resolveSearchMode()` - Static helper for mode-specific result filtering
 
-Subclasses implement:
+Subclasses must implement:
 
 - `listSessions()` - Agent-specific session discovery
-- `readSessionMessages()` - Agent-specific message loading
+- `readSessionMessages()` - Agent-specific message loading. Collect a page with `MessagePageCollector`
 - `getSessionPath()` - Agent-specific path resolution
 - `deleteMessagePair()` - Agent-specific message deletion
-- `getSearchableMessages()` - Load messages for search
+
+`getSearchableMessages()` has a default that reads every message. Override it when the history is large or a faster read exists.
 
 ### Storage Implementations
 
-| Storage                      | File                               | Session Location                                                     | Format                  |
-| ---------------------------- | ---------------------------------- | -------------------------------------------------------------------- | ----------------------- |
-| `ClaudeSessionStorage`       | `claude-session-storage.ts`        | `~/.claude/projects/<encoded-path>/`                                 | Stream-JSON JSONL       |
-| `CodexSessionStorage`        | `codex-session-storage.ts`         | `~/.codex/sessions/YYYY/MM/DD/`                                      | JSONL events            |
-| `OpenCodeSessionStorage`     | `opencode-session-storage.ts`      | `~/.local/share/opencode/opencode.db` (v1.2+) or `storage/` (legacy) | SQLite (or legacy JSON) |
-| `FactoryDroidSessionStorage` | `factory-droid-session-storage.ts` | `~/.factory/sessions/`                                               | JSONL + settings.json   |
+Paths are the default account's. The root follows the agent's account folder where the provider has one.
+
+| Storage                      | File                               | Session Location                                                     | Format                                                |
+| ---------------------------- | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------- |
+| `ClaudeSessionStorage`       | `claude-session-storage.ts`        | `~/.claude/projects/<encoded-path>/`                                 | Stream-JSON JSONL                                     |
+| `CodexSessionStorage`        | `codex-session-storage.ts`         | `~/.codex/sessions/YYYY/MM/DD/`                                      | JSONL events, `.jsonl.zst` when Codex compressed them |
+| `OpenCodeSessionStorage`     | `opencode-session-storage.ts`      | `~/.local/share/opencode/opencode.db` (v1.2+) or `storage/` (legacy) | SQLite (or legacy JSON)                               |
+| `KiloSessionStorage`         | `kilo-session-storage.ts`          | `~/.local/share/kilo/kilo.db`                                        | Extends `OpenCodeSessionStorage`                      |
+| `FactoryDroidSessionStorage` | `factory-droid-session-storage.ts` | `~/.factory/sessions/<encoded-path>/`                                | JSONL + settings.json                                 |
+| `CopilotSessionStorage`      | `copilot-session-storage.ts`       | `~/.copilot/session-state/<session-id>/`                             | `events.jsonl` + `workspace.yaml`                     |
+| `OmpSessionStorage`          | `omp-session-storage.ts`           | `~/.omp/agent/sessions/<cwd-slug>/`                                  | JSONL. Local only                                     |
+| `GrokSessionStorage`         | `grok-session-storage.ts`          | `~/.grok/sessions/<percent-encoded-cwd>/<session-uuid>/`             | `summary.json`, `chat_history.jsonl`, `usage.json`    |
+| `AntigravitySessionStorage`  | `antigravity-session-storage.ts`   | `~/.gemini/antigravity-cli/`                                         | SQLite with protobuf steps. Local only                |
 
 ### Parse Cache (`src/main/storage/session-info-cache.ts`)
 
@@ -820,23 +817,28 @@ Rules:
   in `beforeEach`, or fixtures that reuse one path + stats while varying content
   will (correctly) hit the cache.
 
-Wired up for `ClaudeSessionStorage` (local paths). `CodexSessionStorage` predates
-it and still carries its own equivalent cache; the remaining storages parse
-everything on every list and should adopt this when their volume justifies it.
+Used by the Claude, Codex, Copilot, Factory Droid, OMP and Antigravity storages.
+The OpenCode, Kilo and Grok storages do not use it.
 
 ### Registry Functions
 
 ```typescript
 registerSessionStorage(storage: AgentSessionStorage): void
-getSessionStorage(agentId: ToolType | string): AgentSessionStorage | null
+registerAgentSessionStorage(toolType: ToolType, storageOf: (agent) => AgentSessionStorage): void
+getSessionStorage(subject: ToolType | string | SessionStorageAgent): AgentSessionStorage | null
 hasSessionStorage(agentId: ToolType | string): boolean
 getAllSessionStorages(): AgentSessionStorage[]
 ```
+
+A provider whose conversations can be found only through one agent (`acp`) registers a
+factory with `registerAgentSessionStorage()`. Pass the agent to `getSessionStorage()`. The
+bare id `acp` answers null, so a scan over all providers never starts an agent's process.
 
 ### Initialization
 
 ```typescript
 import { initializeSessionStorages } from './storage';
+// Registers every storage. Called once at startup by src/main/ipc/bootstrap/index.ts
 initializeSessionStorages({
 	claudeSessionOriginsStore: store, // Optional: for session names/starred status
 });
@@ -856,10 +858,13 @@ interface AgentSessionInfo {
 	costUsd?: number; // Only for agents with cost tracking
 	inputTokens: number;
 	outputTokens: number;
+	reasoningTokens?: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	byModel?: ModelTokenUsage[]; // Tokens split by model, for the usage dashboards
+	speed?: TokenSpeedBucket[]; // Token speed samples, when the transcript times its calls
 	durationSeconds: number;
-	origin?: 'user' | 'auto'; // How session was created
+	origin?: 'user' | 'auto' | 'relay'; // How session was created
 	sessionName?: string; // Custom name (if set)
 	starred?: boolean; // Starred status
 }
@@ -869,16 +874,18 @@ interface AgentSessionInfo {
 
 ## Adding a New Agent (Checklist)
 
+First decide whether the agent needs its own provider at all: see [Protocol Providers](../../PROVIDER-SUPPORT.md#protocol-providers). This list is the short form. The full one, with what CI does and does not check, is [Adding a New Agent](../../PROVIDER-SUPPORT.md#adding-a-new-agent).
+
 1. **Add ID** to `AGENT_IDS` in `src/shared/agentIds.ts`
-2. **Add display name** to `AGENT_DISPLAY_NAMES` in `src/shared/agentMetadata.ts`
-3. **Add definition** to `AGENT_DEFINITIONS` in `src/main/agents/definitions.ts`
-4. **Add capabilities** to `AGENT_CAPABILITIES` in `src/main/agents/capabilities.ts`
-5. **Add context window** to `DEFAULT_CONTEXT_WINDOWS` in `src/shared/agentConstants.ts`
-6. **Create output parser** in `src/main/parsers/<agent>-output-parser.ts`, register in `src/main/parsers/index.ts`
-7. **Add error patterns** in `src/shared/agentErrorPatterns.ts`
-8. **Create session storage** in `src/main/storage/<agent>-session-storage.ts`, register in `src/main/storage/index.ts`
-9. **Add beta flag** (optional) to `BETA_AGENTS` in `src/shared/agentMetadata.ts`
-10. **Add combined context flag** (if applicable) to `COMBINED_CONTEXT_AGENTS` in `src/shared/agentConstants.ts`
+2. **Add display name** to `AGENT_DISPLAY_NAMES`, and optionally `BETA_AGENTS`, in `src/shared/agentMetadata.ts`
+3. **Add definition** to `AGENT_DEFINITIONS` in `src/shared/maestro-lib/providers/definitions.ts`
+4. **Add capabilities** to `AGENT_CAPABILITIES` in `src/shared/maestro-lib/providers/capabilities.ts`
+5. **Add context window** to `DEFAULT_CONTEXT_WINDOWS` in `src/shared/agentConstants.ts`, and `COMBINED_CONTEXT_AGENTS` if input and output share one window
+6. **Add a picker decision and a login command** to `AGENT_PICKER_META` and `AGENT_LOGIN_COMMANDS` in `src/shared/agentMetadata.ts`
+7. **Draw the logo and the glyph** in `AgentLogo.tsx` and `src/renderer/constants/agentIcons.ts`
+8. **Create output parser** in `src/shared/maestro-lib/parsers/<agent>-output-parser.ts`, and register it in both `index.ts` and `parser-factory.ts` there
+9. **Add error patterns** in `src/shared/agentErrorPatterns.ts` (required when there is a parser)
+10. **Create session storage** in `src/main/storage/<agent>-session-storage.ts`, register in `src/main/storage/index.ts`
 11. **Declare provider translation support or its explicit limits** using the [Provider Translation Contract](../../PROVIDER-SUPPORT.md#provider-translation-contract): native import/export, memory/resource discovery, reversible incremental sync, recovery, and directional/versioned resume evidence. Reuse the maestro-lib translation operation for CLI and UX; History-reader support alone does not certify conversion.
 
 ### Provider translation implementation
@@ -907,76 +914,58 @@ The shared renderer client resumes deferred switches after source turns settle a
 
 Native transcript reads and source rechecks also reuse `assertTranslationTarget` against approved account roots. Return-trip managed knowledge must remain project-local; managed bodies and owned native projections cannot follow links outside their roots. Keep managed collection limitations in the plan and archive links without importing unselected memory bodies.
 
-TypeScript will enforce completeness for `Record<AgentId, T>` types, guiding you to all required updates.
+TypeScript enforces completeness for `Record<AgentId, T>` types only. For every other provider table, read the [Feature Coverage Audit](../../PROVIDER-SUPPORT.md#feature-coverage-audit-what-ci-does-not-check).
 
 ---
 
 ## Process Management
 
-Agent processes are spawned and managed by `ProcessManager` (`src/main/process-manager/ProcessManager.ts`, re-exported from `src/main/process-manager/index.ts`). The IPC handler in `src/main/ipc/handlers/process.ts` is the entry point.
+Agent processes are spawned and managed by `ProcessManager` (`src/main/process-manager/ProcessManager.ts`, re-exported from `src/main/process-manager/index.ts`). The `process:*` IPC handlers are registered in `src/main/ipc/handlers/process.ts`; the spawn itself is `src/main/ipc/handlers/process/handle-spawn.ts`.
 
 ### Spawn Flow
 
 1. Renderer calls `window.maestro.process.spawn(config)`
-2. Handler resolves agent config (custom path, custom args, custom env vars)
-3. If SSH enabled, wraps with `wrapSpawnWithSsh()`
-4. Builds final command line using agent's argument builders
-5. Spawns process via PTY or child_process
-6. Attaches output parser for the agent's format
-7. Forwards parsed events to renderer via `safeSend()`
+2. `handle-spawn.ts` resolves the agent config (custom path, args, env vars), the permission mode, and the transport (CLI, native, Codex app-server)
+3. It builds the arguments with the agent's argument builders, delivers the system prompt, and wraps the launch for SSH when the agent has a remote
+4. It refuses a turn it cannot run as asked, for example Native over SSH, or Standard permission with no approval channel
+5. `ProcessManager.spawnChecked()` starts it. `ProcessManager.spawn()` picks the spawner: native protocol, Codex app-server, PTY, or child process
+6. `StdoutHandler` runs the output through the agent's parser and emits events
+7. The listeners in `src/main/process-listeners/` forward those events to the renderer via `safeSend()`
 
-### Key IPC Channels (process namespace)
+Other features start agents without this handler (tab naming, group chat, Cue, the CLI). See [Where a Provider Process Starts](../../PROVIDER-SUPPORT.md#where-a-provider-process-starts).
 
-| Channel             | Direction | Purpose                        |
-| ------------------- | --------- | ------------------------------ |
-| `process:spawn`     | R -> M    | Start agent process            |
-| `process:kill`      | R -> M    | Kill process by session ID     |
-| `process:write`     | R -> M    | Write to process stdin         |
-| `process:interrupt` | R -> M    | Send SIGINT/CTRL+C             |
-| `output`            | M -> R    | Parsed agent output events     |
-| `process-exit`      | M -> R    | Process exit notification      |
-| `usage-update`      | M -> R    | Token/cost statistics          |
-| `agent-error`       | M -> R    | Structured error notification  |
-| `ssh-remote`        | M -> R    | SSH remote connection info     |
-| `tool-execution`    | M -> R    | Tool use events for UI display |
+### Key IPC Channels
+
+The preload API is `src/main/preload/process.ts`.
+
+| Channel                  | Direction | Purpose                              |
+| ------------------------ | --------- | ------------------------------------ |
+| `process:spawn`          | R -> M    | Start agent process                  |
+| `process:kill`           | R -> M    | Kill process by session ID           |
+| `process:write`          | R -> M    | Write to process stdin               |
+| `process:interrupt`      | R -> M    | Stop the running turn                |
+| `process:steer`          | R -> M    | Add a message to the running turn    |
+| `harnessControl:respond` | R -> M    | Answer a native approval or question |
+| `process:data`           | M -> R    | Answer text                          |
+| `process:thinking-chunk` | M -> R    | Reasoning text                       |
+| `process:tool-execution` | M -> R    | Tool use events for UI display       |
+| `process:session-id`     | M -> R    | The provider's own session id        |
+| `process:slash-commands` | M -> R    | Commands the provider advertised     |
+| `process:usage`          | M -> R    | Token/cost statistics                |
+| `process:stderr`         | M -> R    | Diagnostics                          |
+| `process:exit`           | M -> R    | Process exit notification            |
+| `agent:error`            | M -> R    | Structured error notification        |
+| `process:ssh-remote`     | M -> R    | SSH remote connection info           |
 
 ### ProcessConfig (Spawn Request)
 
-Defined in `src/main/process-manager/types.ts`. Note: `toolType` is `string` (not `ToolType`), and resume/model/read-only/yolo/custom-path handling happens upstream in the IPC handler before the config reaches `ProcessManager.spawn()`.
+`ProcessConfig` in `src/main/process-manager/types.ts` extends `BaseProcessConfig` in `src/shared/processConfigTypes.ts`. Read the field comments there; this guide does not copy the interface. Three things to know:
 
-```typescript
-interface ProcessConfig {
-	sessionId: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	requiresPty?: boolean;
-	prompt?: string;
-	shell?: string;
-	shellArgs?: string;
-	shellEnvVars?: Record<string, string>;
-	images?: string[];
-	imageArgs?: (imagePath: string) => string[];
-	promptArgs?: (prompt: string) => string[];
-	contextWindow?: number;
-	customEnvVars?: Record<string, string>;
-	noPromptSeparator?: boolean;
-	sshRemoteId?: string;
-	sshRemoteHost?: string;
-	querySource?: 'user' | 'auto';
-	tabId?: string;
-	projectPath?: string;
-	runInShell?: boolean;
-	sendPromptViaStdin?: boolean;
-	sendPromptViaStdinRaw?: boolean;
-	sshStdinScript?: string;
-	cols?: number;
-	rows?: number;
-}
-```
+- `toolType` is `string`, not `ToolType`.
+- `args` is final. Resume, model, read-only and custom-path handling happen in `handle-spawn.ts` before the config reaches `ProcessManager.spawn()`.
+- `harnessControlMode`, `nativeAcpArgs` and `nativeRpcProtocol` / `nativeRpcArgs` select a native transport. `ProcessManager` keeps `args` beside them because a failed native setup can fall back to the CLI (see [Native Harness Control](NATIVE-HARNESS-CONTROL.md)).
 
-## Commonly-reimplemented functions: Codex and Antigravity
+## Commonly-reimplemented functions: ACP, Codex and Antigravity
 
 These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
 
@@ -991,6 +980,44 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Providers, accounts, and auth
 
 - **Continuing the provider session of a wizard's previous message:** `wizardSessionToResume()`, `recordWizardTurn()` in `src/renderer/utils/wizardContinuation.ts`
+- **A provider that belongs to an Encore Feature (`acp`):** `enabledProviderIds()`, `enabledProviders()`, `isProviderEnabled()`, `providerDisabledReason()` in `src/shared/providerEncoreGate.ts`; `usePickableProviderIds()` in `src/renderer/hooks/agent/usePickableProviderIds.ts`
+- **Known ACP agents, and the `acpPresetId` an agent may store:** `ACP_PRESETS`, `getAcpPreset()`, `acpPresetDescription()`, `acpPresetLaunchFields()`, `acpPresetIdFor()`, `acpPresetProblem()` in `src/shared/acp/presets.ts`
+- **The protocol steps of an ACP turn:** `connectAcpClient()`, `initializeAcpAgent()`, `openAcpSession()`, `submitAcpPrompt()`, `cancelAcpPrompt()` in `src/shared/maestro-lib/harness/acp/client.ts`; `askAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`
+- **The permission mode of an `acp` turn (answers, Read-Only mode):** `decideAcpPermission()` in `src/shared/maestro-lib/harness/acp/interactions.ts`; `applyAcpTurnMode()`, `AcpSessionMode` in `src/shared/maestro-lib/harness/acp/session-mode.ts`
+- **The images of an ACP prompt:** `acpImageBlocks()` in `src/shared/maestro-lib/harness/acp/prompt.ts`
+- **What to tell the user when an `acp` turn fails:** `describeAcpFailure()`, `AcpLaunchRecord`, `ACP_NO_COMMAND_MESSAGE` in `src/shared/maestro-lib/harness/acp/failure.ts`
+- **Showing what an ACP agent sends (every update, content type and stop reason):** `AcpAgentEventTranslator`, `acpTurnTokens()` in `src/shared/maestro-lib/harness/acp/events.ts`, over `acpContentText()`, `AcpToolCalls`, `describeAcpStop()` beside it
+- **What an ACP session told outside its answers (commands, title, context, cost):** `AcpSessionRecord` in `src/shared/maestro-lib/harness/acp/session-record.ts`
+- **The model and effort of an `acp` session, and the notice when it does not run with the saved one:** `applyAcpTurnSelection()` in `src/shared/maestro-lib/harness/acp/session-selection.ts`; `observedSessionOf()` in `src/shared/acp/capabilities.ts`
+- **The mode of an `acp` tab (picker, CLI):** `readAcpTabMode()`, `changeAcpTabMode()` in `src/main/agents/acp-tab-mode.ts`; `useAcpTabMode()` in `src/renderer/hooks/agent/useAcpTabMode.ts`
+- **Which provider's login fits an agent (an `acp` preset of a known provider):** `agentLoginProvider()` in `src/shared/acp/presets.ts`
+- **The command of a provider with no program of its own (`acp`):** `resolveAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`
+- **Whether the command an `acp` agent names can be found (this computer or its SSH remote):** `checkAgentCommand()` in `src/main/agents/provider-detection.ts`, `findAgentOwnCommand()` in `src/shared/maestro-lib/launch/agent-binary.ts`, `useAgentCommandCheck()` in `src/renderer/hooks/agent/useAgentCommandCheck.ts`
+- **The preset picker and the missing-command notice of an `acp` agent:** `<AcpPresetPicker>`, `<AcpCommandStatus>` in `src/renderer/components/shared/AcpCommandSettings.tsx`
+- **The process an `acp` chat tab keeps between turns:** `warmAcpSessionManager` (`closeTab()`, `closeAgent()`, `closeIdleOfAgent()`, `closePool()`) in `src/main/process-manager/spawners/WarmAcpSessionManager.ts`; `acpLaunchChanged()` in `src/shared/acp/capabilities.ts`
+- **Starting an `acp` turn outside a chat (grooming, tab names, group chat, consults):** `planAcpBackgroundTurn()`, `acpTurnFields()`, `acpSpawnAudience()` in `src/main/agents/acp-background-turn.ts`
+- **Running an `acp` turn from the main process and waiting for its end (Cue):** `runAcpBackgroundTurn()` in `src/main/agents/acp-background-run.ts`
+- **Starting and stopping an `acp` agent on an SSH remote:** `planAcpSshLaunch()`, `stopAcpRemote()` in `src/shared/maestro-lib/harness/acp/ssh-launch.ts`
+- **An SSH command that leaves stdin and stdout to a protocol:** `buildSshProtocolCommand()` in `src/shared/maestro-lib/launch/ssh-command-builder.ts`, `createRemoteStartFilter()` in `src/shared/maestro-lib/launch/ssh-protocol-start.ts`
+- **The conversation an ACP Agent's synopsis reads:** `synopsisConversation()` in `src/renderer/utils/synopsisConversation.ts`
+- **The access and the command of a wizard turn (Grok, `acp`):** `wizardTurnAccess()`, `wizardTurnNamesAccess()`, `wizardHasOwnCommand()` in `src/renderer/utils/wizardTurn.ts`
+- **The earlier conversations of an ACP agent (list, read, search):** `getSessionStorage(agent)` in `src/main/agents/session-storage.ts`; `listAcpSessions()`, `readAcpConversation()` in `src/shared/maestro-lib/harness/acp/history.ts`; `forgetAcpHistory()` in `src/main/storage/acp-history-cache.ts`
+- **Ending an `acp` agent that answered, and stopping it when the app quits:** `endAcpAgent()`, `ACP_EXIT_GRACE_MS` in `src/shared/maestro-lib/harness/acp/end-agent.ts`; `trackAcpAgent()`, `stopLiveAcpAgents()` in `src/main/process-manager/utils/liveAcpAgents.ts`
+- **Asking an `acp` agent a question that is not a turn (a short-lived process):** `withAcpAgent()`, `acpAgentLaunch()`, `acpHistoryLaunch()` in `src/main/agents/acp-connection.ts`
+- **Testing the connection of an `acp` agent, saved or not (no prompt):** `checkAcpConnection()` in `src/main/agents/acp-connection-check.ts`; `reportAcpCapabilities()`, `ACP_CAPABILITY_LABELS` in `src/shared/acp/connection-check.ts`; `<AcpConnectionTest>` in `src/renderer/components/shared/AcpConnectionTest.tsx`
+- **Why an `acp` agent has no session list, and who to name in a history read:** `acpHistoryGap()`, `acpHistoryOwner()`, `opensAgentSessions()` in `src/shared/acp/history.ts`; `useAcpHistoryGap()` in `src/renderer/hooks/agent/useAcpHistoryGap.ts`
+- **What one ACP agent can do (negotiated capabilities):** `deriveAcpCapabilities()`, `mergeAgentCapabilities()`, `acpLaunchId()` in `src/shared/acp/capabilities.ts`; `recordAcpCapabilities()`, `getAcpCapabilityRecord()` in `src/main/agents/acp-capabilities.ts`
+- **Checking a capability of an agent (pass the agent, not its provider id):** `getAgentCapabilities()`, `hasCapability()` in `src/shared/maestro-lib/providers/capabilities.ts`; `useAgentCapabilities()`, `hasCapabilityCached()` in `src/renderer/hooks/agent/useAgentCapabilities.ts`
+- **Which usage figures an ACP agent gave, and the words for one it did not:** `reportedUsage()`, `orNotReported()`, `NOT_REPORTED` in `src/shared/acp/usage-display.ts`; `usageFigureNote()` in `src/renderer/components/UsageDashboard/usageCoverage.ts`; `canEstimateCost()` in `src/shared/modelPricing.ts`
+- **Refusing an image for an ACP agent that reads none:** `refuseAcpAgentImage()` in `src/renderer/components/ChatComposer/capabilities.ts`
+- **The MCP servers and directories of an ACP session:** `openAcpMcpServers()` in `src/main/agents/acp-mcp-servers.ts`; `assertAcpDirectoryRoots()`, `reachableAcpMcpServers()`, `acpStdioMcpServer()` in `src/shared/maestro-lib/harness/acp/workspace.ts`
+- **The launch line of the plugin tool bridge (every transport):** `pluginBridgeServerSpec()` in `src/shared/plugins/mcp-agent-config.ts`; `hostPluginBridge()` in `src/cli/services/plugin-bridge.ts`
+- **Whether an agent's provider can start on this machine (CLI):** `localProviderProblem()` in `src/cli/services/local-provider.ts`
+- **A synopsis prompt that carries the conversation:** `synopsisPromptWithTranscript()` in `src/shared/synopsis.ts`
+- **Running the Cue turn of an `acp` agent without the desktop:** `runCueAcpTurn()` in `src/cli/services/cue-acp-run.ts`
+- **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/textFingerprint.ts`
+- **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
+- **Whether a provider can be started on this machine:** `canStartProvider()` in `src/shared/maestro-lib/providers/native-control.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`
 - **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
 - **Discovering installed Codex skills:** `discoverCodexSkills()` in `src/main/agents/codex-skills.ts`

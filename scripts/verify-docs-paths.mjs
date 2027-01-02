@@ -13,6 +13,8 @@
 //          may live in its own guide instead (SPILL_DOCS); the set is the union.
 //   SIZE   CLAUDE.md stays under MAX_INDEX_DOC_CHARS in total.
 //
+// It also runs the PROVIDER-SUPPORT.md guard in lib/provider-blueprint.mjs.
+//
 // INDEX exists because CLAUDE.md is loaded into EVERY session. Nothing stopped
 // an agent from writing a feature's whole rationale into its index line, and
 // the list grew from one line per entry to 212KB (about 53K tokens paid on
@@ -27,6 +29,7 @@
 import { readFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PROVIDER_DOC, verifyProviderBlueprint } from './lib/provider-blueprint.mjs';
 
 export const INDEX_DOC = 'CLAUDE.md';
 export const CANON_DOC = 'docs/agent-guides/CANONICAL-UTILITIES.md';
@@ -220,13 +223,17 @@ function invokedDirectly() {
 }
 
 if (invokedDirectly()) {
-	const result = verifyDocs(resolve(dirname(scriptPath), '..'));
-	for (const finding of result.findings) console.error(finding);
+	const root = resolve(dirname(scriptPath), '..');
+	const result = verifyDocs(root);
+	const blueprint = verifyProviderBlueprint(root);
+	const findings = [...result.findings, ...blueprint.findings];
+	for (const finding of findings) console.error(finding);
 	console.log(
 		`docs:verify checked ${result.checkedPaths} asserted paths and ` +
 			`${result.indexEntries} index entries against ${result.canonEntries} full entries, ` +
 			`${INDEX_DOC} at ${result.indexDocChars}/${MAX_INDEX_DOC_CHARS} chars, ` +
-			`${result.findings.length} finding(s)`
+			`${blueprint.capabilities} capabilities and ${blueprint.providerTables} provider files ` +
+			`against ${PROVIDER_DOC}, ${findings.length} finding(s)`
 	);
-	process.exit(result.findings.length === 0 ? 0 : 1);
+	process.exit(findings.length === 0 ? 0 : 1);
 }

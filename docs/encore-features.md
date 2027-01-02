@@ -66,6 +66,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | [MaestroRun](./maestro-run)               | Automation | -                                      | macOS only. Installs a signed launcher that holds one Full Disk Access grant for your scheduled scripts                                         |
 | [Obsidian Compatibility](./dataview)      | Data       | `Opt+Cmd+X` / `Alt+Ctrl+X` (Tasks)     | Renders Dataview, DataviewJS, and Tasks blocks and note embeds, hides comments, opens notes in Obsidian, and lists a vault's tasks              |
 | [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window that shows first who is waiting for you                                                                |
+| [ACP Agents](./acp-agents)                | Agents     | -                                      | Runs any coding agent that speaks the Agent Client Protocol (ACP), from a command you supply                                                    |
 | [Native Workbench](./native-workbench)    | Agents     | -                                      | Experimental. Warm native RPC/ACP processes for OMP, Pi, Antigravity, Grok, Qwen, and Factory Droid tabs, a jobs drawer, and scratchpad threads |
 
 Features without a shortcut are not opened from the keyboard: they change how something you already use behaves, rather than putting a new surface on screen.

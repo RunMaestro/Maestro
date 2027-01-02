@@ -6,6 +6,7 @@
  * UI renders meaningful state before the next probe round-trip completes.
  */
 
+import type { AcpCapabilityRecord } from './acp/capabilities';
 import type { AgentId } from './agentIds';
 
 /**
@@ -57,6 +58,12 @@ export interface AgentCapabilitiesSnapshot {
 	 * `getContextWindowForAgent()` with the agent's own model and account.
 	 */
 	accountModelContextWindows?: Record<string, AccountModelContextWindows>;
+	/**
+	 * What one ACP agent reported about itself. Set only on a snapshot keyed by
+	 * `acpLaunchId()`, never on the bare `acp` key, because two `acp` agents can
+	 * differ. Merge it over the static floor with `mergeAgentCapabilities()`.
+	 */
+	acp?: AcpCapabilityRecord;
 	/** Last error string (auth message, spawn failure detail, etc.). */
 	lastError?: string;
 	/** Unix ms timestamp of the most recent probe attempt. */
@@ -77,7 +84,10 @@ export interface AccountModelContextWindows {
 	defaultModel?: string;
 }
 
-/** Snapshot map keyed by `agentId` (local) or `agentId:remoteUuid` (SSH). */
+/**
+ * Snapshot map keyed by `agentId` (local) or `agentId:remoteUuid` (SSH). For one ACP
+ * agent, `agentId` is its launch identity from `acpLaunchId()`.
+ */
 export type AgentCapabilitiesSnapshotMap = Record<string, AgentCapabilitiesSnapshot>;
 
 /**

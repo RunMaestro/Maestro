@@ -17,10 +17,10 @@ import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContex
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
-import type { AITab } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';
+import type { AITab, Session } from '../../../../renderer/types';
 import { getShortcutKeys } from '../../../helpers/shortcutKeys';
 
 const layout = vi.hoisted(() => ({ phone: false }));
@@ -29,9 +29,13 @@ vi.mock('../../../../renderer/hooks/ui/useViewportBreakpoint', async (importOrig
 	usePhoneLayout: () => layout.phone,
 }));
 
-function renderHeader(name: string, tabOverrides: Partial<AITab> = {}) {
-	const tab = createMockAITab({ id: 'tab-name', ...tabOverrides });
+function renderHeader(
+	name: string,
+	options: { tab?: Partial<AITab>; session?: Partial<Session>; contextWindow?: number } = {}
+) {
+	const tab = createMockAITab({ id: 'tab-name', ...options.tab });
 	const session = createMockSession({
+		...options.session,
 		id: 'sess-name',
 		name,
 		inputMode: 'ai',
@@ -47,7 +51,7 @@ function renderHeader(name: string, tabOverrides: Partial<AITab> = {}) {
 				activeTab={tab}
 				theme={mockTheme}
 				gitInfo={null}
-				activeTabContextWindow={200_000}
+				activeTabContextWindow={options.contextWindow ?? 200_000}
 				activeTabContextTokens={0}
 				activeTabContextUsage={0}
 				isCurrentSessionAutoMode={false}
@@ -118,6 +122,52 @@ describe('MainPanelHeader button shortcuts', () => {
 	});
 });
 
+describe('MainPanelHeader usage of an ACP agent', () => {
+	const usageStats = {
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadInputTokens: 0,
+		cacheCreationInputTokens: 0,
+		totalCostUsd: 0,
+		contextWindow: 0,
+	};
+	const chip = () => screen.queryByTestId('header-context-not-reported');
+
+	afterEach(() => {
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	it('says that the context use is missing once a turn is over, and only for ACP', () => {
+		const tab = { agentSessionId: 'acp-1', state: 'idle' as const, usageStats };
+		const acp = { toolType: 'acp' as const };
+		const { unmount } = renderHeader('rc', { tab, session: acp, contextWindow: 0 });
+		expect(chip()).toHaveTextContent('Context not reported');
+		expect(screen.queryByTestId('header-context-widget')).toBeNull();
+		unmount();
+
+		for (const options of [
+			{ tab: { ...tab, state: 'busy' as const }, session: acp },
+			{ tab: { ...tab, agentSessionId: null }, session: acp },
+			{ tab, session: { toolType: 'codex' as const } },
+		]) {
+			const view = renderHeader('rc', { ...options, contextWindow: 0 });
+			expect(chip()).toBeNull();
+			view.unmount();
+		}
+	});
+
+	it('shows no zero for tokens and cost in the context details', () => {
+		renderHeader('rc', {
+			tab: { agentSessionId: 'acp-1', usageStats: { ...usageStats, contextWindow: 1000 } },
+			session: { toolType: 'acp' },
+			contextWindow: 1000,
+		});
+		fireEvent.mouseEnter(screen.getByTestId('header-context-widget'));
+		// Input, output, cache read, cache write and cost.
+		expect(screen.getAllByText('Not reported')).toHaveLength(5);
+	});
+});
+
 describe('MainPanelHeader context sheet on a phone', () => {
 	const { encoreFeatures } = useSettingsStore.getState();
 
@@ -137,14 +187,16 @@ describe('MainPanelHeader context sheet on a phone', () => {
 		['claude-code', {}, 700],
 	])('shows the input a %s tab reported', (_provider, writes, expected) => {
 		const { container } = renderHeader('rc', {
-			usageStats: {
-				inputTokens: 700,
-				outputTokens: 50,
-				cacheReadInputTokens: 0,
-				cacheCreationInputTokens: 300,
-				...writes,
-				totalCostUsd: 0,
-				contextWindow: 200_000,
+			tab: {
+				usageStats: {
+					inputTokens: 700,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 300,
+					...writes,
+					totalCostUsd: 0,
+					contextWindow: 200_000,
+				},
 			},
 		});
 		fireEvent.click(container.querySelector('[data-studio-mobile-context]')!);

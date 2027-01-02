@@ -50,13 +50,13 @@ export type SteerSupport =
 	  }
 	| {
 			kind: 'unsupported';
-			reason: 'not-claude' | 'grok-no-input-op' | 'maestro-p-outdated';
+			reason: 'not-claude' | 'grok-no-input-op' | 'acp-no-input-op' | 'maestro-p-outdated';
 			detail: string;
 	  };
 
 /**
- * Classify the harness. Same order of checks as {@link getSteerEligibility} (Grok,
- * then native control, then Codex, then Claude's token source), so the help can
+ * Classify the harness. Same order of checks as {@link getSteerEligibility} (Grok
+ * and ACP, then native control, then Codex, then Claude's token source), so the help can
  * never name a different cause than the row's reason line.
  *
  * Where the agent runs is not one of the checks: a Claude TUI on an SSH remote
@@ -88,6 +88,15 @@ export function getSteerSupport(
 			reason: 'grok-no-input-op',
 			detail:
 				'Grok cannot take a message while a turn runs: its headless route has no input channel, and its ACP route advertises no operation for it. Queue the message and it sends when the turn ends.',
+		};
+	}
+	// No feature-request link here either: the gap is in the protocol, not in the agent's CLI.
+	if (session.toolType === 'acp') {
+		return {
+			kind: 'unsupported',
+			reason: 'acp-no-input-op',
+			detail:
+				'An ACP Agent cannot take a message while a turn runs: version 1 of the Agent Client Protocol has no operation for it. Queue the message and it sends when the turn ends.',
 		};
 	}
 	// Native control, as getSteerEligibility reads it: a TUI turn already resolved

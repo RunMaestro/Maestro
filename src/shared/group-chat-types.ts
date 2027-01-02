@@ -8,6 +8,8 @@
 // UTILITY FUNCTIONS
 // ============================================================================
 
+import { getAgentDisplayName } from './agentMetadata';
+import { isNativeOnlyProvider } from './maestro-lib/providers/native-control';
 import { isWindowsDrivePath } from './mentionPatterns';
 
 /** Why a provider cannot moderate a group chat, as the moderator picker shows it. */
@@ -28,6 +30,21 @@ export function groupChatModeratorRefusal(
 	return supportsModeration
 		? undefined
 		: `Invalid moderator agent ID: ${moderatorAgentId}. ${GROUP_CHAT_MODERATION_UNSUPPORTED}`;
+}
+
+/**
+ * Why a provider that has no program of its own cannot moderate yet, or undefined when it can.
+ * A moderator is a provider and not an agent, so the room itself must name the command. Asked
+ * before a room is written, or the room would fail on its first message.
+ */
+export function moderatorCommandRefusal(
+	moderatorAgentId: string,
+	moderatorConfig: Pick<ModeratorConfig, 'customPath'> | undefined
+): string | undefined {
+	if (!isNativeOnlyProvider(moderatorAgentId) || moderatorConfig?.customPath?.trim()) {
+		return undefined;
+	}
+	return `${getAgentDisplayName(moderatorAgentId)} has no program of its own. Set the command that starts the moderator.`;
 }
 
 /**

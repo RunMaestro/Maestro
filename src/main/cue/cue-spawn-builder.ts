@@ -56,6 +56,7 @@ import {
 	buildMcpInjection,
 	mergeMcpInjectionArgs,
 	MCP_CONFIG_BY_AGENT,
+	pluginBridgeServerSpec,
 } from '../../shared/plugins/mcp-agent-config';
 import {
 	getActivePluginManager,
@@ -69,6 +70,8 @@ import {
 import { resolveMaestroCliScriptPath } from './cue-cli-executor';
 import { applySystemPromptDelivery } from '../utils/system-prompt-delivery';
 import { resolveSshLaunchTarget } from '../../shared/maestro-lib/launch/ssh-remote-resolver';
+import { providerDisabledReason } from '../../shared/providerEncoreGate';
+import { cliTransportRefusal } from '../../shared/maestro-lib/providers/native-control';
 import { newRemotePromptFileDestination } from '../../shared/maestro-lib/launch/ssh-command-builder';
 import type { TurnProcessSpec } from '../../shared/maestro-lib/run/start-turn';
 import { cuePolicyPinsAccessOnly } from '../../shared/cue/policy-registry';
@@ -619,6 +622,10 @@ export async function buildSpawnSpec(
 	if (!agentDef) {
 		return { ok: false, message: `Unknown agent type: ${toolType}` };
 	}
+	// A Cue run is a CLI turn, so a provider with no CLI transport cannot run here.
+	const refusal =
+		providerDisabledReason(toolType, config.getEncoreFeatures) ?? cliTransportRefusal(toolType);
+	if (refusal) return { ok: false, message: refusal };
 
 	// 1b. Resolve subscription-aware permission_mode & external-trigger gating (F-04)
 	const permissionResolution = await resolveCueSpawnPermissionMode(config);
@@ -938,20 +945,12 @@ export async function buildSpawnSpec(
 			pluginRunProofFile = createPluginRunProofFile(pluginRunToken, config.timeoutMs + 60_000);
 			const injection = buildMcpInjection(
 				mcpCap,
-				{
-					command: process.execPath,
-					args: [resolveMaestroCliScriptPath(), 'mcp', 'serve'],
-					env: {
-						ELECTRON_RUN_AS_NODE: '1',
-						MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
-						...(process.env.MAESTRO_USER_DATA
-							? { MAESTRO_USER_DATA: process.env.MAESTRO_USER_DATA }
-							: {}),
-						...(process.env.XDG_CONFIG_HOME
-							? { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }
-							: {}),
-					},
-				},
+				pluginBridgeServerSpec({
+					execPath: process.execPath,
+					cliScriptPath: resolveMaestroCliScriptPath(),
+					runProofFile: pluginRunProofFile,
+					hostEnv: process.env,
+				}),
 				{ tmpDir: os.tmpdir(), join: path.join }
 			);
 			if (injection.files.length === 0) {

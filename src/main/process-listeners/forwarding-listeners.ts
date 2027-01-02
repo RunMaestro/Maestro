@@ -7,6 +7,7 @@ import type { ProcessManager } from '../process-manager';
 import type { ProcessListenerDependencies, ToolExecution } from './types';
 import type { CallUsage } from '../../shared/types';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
+import type { AnnouncedSlashCommand } from '../../shared/maestro-lib/parsers/agent-output-parser';
 import { isGroomerSessionId } from '../../shared/groomerSession';
 import { turnScopedCallId } from '../../shared/toolCallIds';
 
@@ -91,9 +92,12 @@ export function setupForwardingListeners(
 	});
 
 	// Handle slash commands from Claude Code init message
-	processManager.on('slash-commands', (sessionId: string, slashCommands: string[]) => {
-		safeSend('process:slash-commands', sessionId, slashCommands);
-	});
+	processManager.on(
+		'slash-commands',
+		(sessionId: string, slashCommands: AnnouncedSlashCommand[]) => {
+			safeSend('process:slash-commands', sessionId, slashCommands);
+		}
+	);
 
 	// Per-session thinking-chunk buffers. Streaming reasoning can arrive at
 	// per-character granularity; coalescing them into ~50ms windows cuts IPC

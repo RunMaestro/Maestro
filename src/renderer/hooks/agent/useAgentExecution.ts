@@ -33,6 +33,7 @@ import {
 	resumeSharesThread,
 } from '../../../shared/modelTiers';
 import { isFailedSynopsisResponse } from '../../../shared/synopsis';
+import { synopsisConversation } from '../../utils/synopsisConversation';
 import { stripAnsiCodes } from '../../../shared/stringUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -954,6 +955,14 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 				// only a value Maestro picked arms the effort-refusal retry below.
 				const cheapEffort = cheapResumeLadderEffort(toolType, synopsisCurrent);
 
+				const conversation = synopsisConversation(
+					sessionsRef.current,
+					sessionId,
+					toolType,
+					resumeAgentSessionId,
+					prompt
+				);
+
 				// Use a unique target ID for background synopsis
 				const targetSessionId = `${sessionId}-synopsis-${Date.now()}`;
 
@@ -1121,8 +1130,8 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 							// as long as the synopsis runs. Mirrors tab-naming, which filters for the
 							// same reason.
 							args: filterYoloArgs(agent.args || [], agent),
-							prompt,
-							agentSessionId: resumeAgentSessionId, // This triggers the agent's resume mechanism
+							// Names the session to resume, or carries the conversation in the prompt.
+							...conversation,
 							// Per-session config overrides (if set)
 							sessionCustomPath: sessionConfig?.customPath,
 							sessionCustomArgs: sessionConfig?.customArgs,

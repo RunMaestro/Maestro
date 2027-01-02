@@ -13,7 +13,7 @@ import {
 	REMOTE_ACCOUNT_HOME_DIR,
 	resolveAgentAccountKey,
 } from '../../shared/providerProfiles';
-import { useAgentStore } from '../stores/agentStore';
+import { useCapabilitySnapshotStore } from '../stores/capabilitySnapshotStore';
 import { getHomeDir } from './homeDir';
 
 /** The model and account a Grok window lookup is scoped to. */
@@ -272,7 +272,7 @@ export function estimateContextUsage(
 			: agentId && agentId !== 'terminal'
 				? getContextWindowForAgent(
 						agentId,
-						useAgentStore.getState().getCapabilitySnapshot(agentId, sshRemoteId),
+						useCapabilitySnapshotStore.getState().getCapabilitySnapshot(agentId, sshRemoteId),
 						selection
 					)
 				: 0;

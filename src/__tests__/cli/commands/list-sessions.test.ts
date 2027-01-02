@@ -309,6 +309,34 @@ describe('list sessions command', () => {
 		expect(output.totalCount).toBe(0);
 	});
 
+	it('answers a null cost for an ACP agent that never sent one', () => {
+		const agent = mockAgent({ id: 'agent-acp-1', toolType: 'acp' });
+		vi.mocked(resolveAgentId).mockReturnValue('agent-acp-1');
+		vi.mocked(getSessionById).mockReturnValue(agent);
+		const tab = (id: string, totalCostUsd: number) => ({
+			id,
+			agentSessionId: `acp-${id}`,
+			logs: [],
+			createdAt: 1,
+			usageStats: { totalCostUsd },
+		});
+		vi.mocked(readSessions).mockReturnValue([
+			{ ...agent, aiTabs: [tab('silent', 0), tab('priced', 0.5)] } as unknown as SessionInfo,
+		]);
+
+		listSessions('agent-acp', { json: true });
+
+		const costs = Object.fromEntries(
+			spies
+				.getJsonOutput()
+				.sessions.map((s: { sessionId: string; costUsd: number | null }) => [
+					s.sessionId,
+					s.costUsd,
+				])
+		);
+		expect(costs).toEqual({ 'acp-silent': null, 'acp-priced': 0.5 });
+	});
+
 	describe('conversation stats parity with the app', () => {
 		// One log entry per conversation card, the same set the Context Details
 		// popover and the HTML export count.

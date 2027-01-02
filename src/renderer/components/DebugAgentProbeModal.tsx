@@ -21,8 +21,10 @@ import type { Theme } from '../types';
 import { Modal } from './ui/Modal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useAgentStore } from '../stores/agentStore';
+import { useCapabilitySnapshotStore } from '../stores/capabilitySnapshotStore';
 import { AGENT_DISPLAY_NAMES, isBetaAgent } from '../../shared/agentMetadata';
 import type { AgentId } from '../../shared/agentIds';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { formatRelativeTime } from '../../shared/formatters';
 import type { AgentCapabilitiesSnapshot, AgentStatus } from '../../shared/agentCapabilities';
 
@@ -57,10 +59,10 @@ function statusVisualFor(theme: Theme, status: AgentStatus | undefined): StatusV
 }
 
 export function DebugAgentProbeModal({ theme, onClose }: DebugAgentProbeModalProps) {
-	const loadCapabilitySnapshots = useAgentStore((s) => s.loadCapabilitySnapshots);
+	const loadCapabilitySnapshots = useCapabilitySnapshotStore((s) => s.loadCapabilitySnapshots);
 	const reprobeAgent = useAgentStore((s) => s.reprobeAgent);
-	const snapshots = useAgentStore((s) => s.capabilitySnapshots);
-	const loaded = useAgentStore((s) => s.capabilitySnapshotsLoaded);
+	const snapshots = useCapabilitySnapshotStore((s) => s.capabilitySnapshots);
+	const loaded = useCapabilitySnapshotStore((s) => s.capabilitySnapshotsLoaded);
 	const [busyAgents, setBusyAgents] = useState<Set<string>>(new Set());
 
 	useEffect(() => {
@@ -69,9 +71,10 @@ export function DebugAgentProbeModal({ theme, onClose }: DebugAgentProbeModalPro
 
 	const agents = useMemo(() => {
 		// `terminal` is internal - the snapshot manager already skips it, but
-		// guard here so a stray entry never surfaces a card in the UI.
+		// guard here so a stray entry never surfaces a card in the UI. A
+		// native-only provider has no program of its own to probe.
 		return (Object.keys(AGENT_DISPLAY_NAMES) as AgentId[])
-			.filter((id) => id !== 'terminal')
+			.filter((id) => id !== 'terminal' && !isNativeOnlyProvider(id))
 			.map((id) => ({ id, name: AGENT_DISPLAY_NAMES[id], beta: isBetaAgent(id) }));
 	}, []);
 

@@ -226,4 +226,40 @@ describe('turnUsageLedger', () => {
 			).toEqual({ ...tokens, costUsd: 0.001 });
 		});
 	});
+
+	describe('an agent that sends no token counts', () => {
+		const report = (reported: boolean, over: Partial<UsageStats> = {}) =>
+			usage({
+				...over,
+				accounting: {
+					source: 'runtime-stream',
+					scope: 'response',
+					reporting: 'delta',
+					cacheReadCounting: 'unknown',
+					cacheCreationCounting: 'unknown',
+					completeness: 'unknown',
+					childInclusion: 'unknown',
+					childCompleteness: 'unknown',
+					cost: { status: 'unknown' },
+					...(reported ? {} : { tokensReported: false as const }),
+				},
+			});
+
+		it('leaves every column empty, so the row does not say zero', () => {
+			recordTurnUsage('s1-ai-tab1', report(false));
+			recordTurnUsage('s1-ai-tab1', report(false));
+			expect(turnUsageStatsFields(drainTurnUsage('s1-ai-tab1'))).toEqual({});
+			expect(usageStatsToTurnFields(report(false))).toEqual({});
+		});
+
+		it.each([
+			['before', [false, true]],
+			['after', [true, false]],
+		])('keeps the counts when a report without them comes %s', (_when, order) => {
+			for (const reported of order) {
+				recordTurnUsage('s1-ai-tab1', report(reported, { inputTokens: reported ? 7 : 0 }));
+			}
+			expect(turnUsageStatsFields(drainTurnUsage('s1-ai-tab1'))).toMatchObject({ inputTokens: 7 });
+		});
+	});
 });

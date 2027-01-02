@@ -442,6 +442,32 @@ describe('useAgentExecution', () => {
 		expect(mockProcess.spawn.mock.calls[0][0].sessionCustomEffort).toBe('low');
 	});
 
+	it('sums up an ACP tab in a session of its own', async () => {
+		const session = createMockSession({ toolType: 'acp' });
+		session.aiTabs[0].agentSessionId = 'chat-1';
+		session.aiTabs[0].logs = [
+			{ id: 'l1', timestamp: 1, source: 'user', text: 'Add a login form' },
+		] as (typeof session.aiTabs)[0]['logs'];
+		const { result } = renderHook(() =>
+			useAgentExecution({
+				activeSessionId: session.id,
+				sessionsRef: { current: [session] },
+				setSessions: vi.fn(),
+				processQueuedItemRef: { current: null },
+				setFlashNotification: vi.fn(),
+				setSuccessFlashNotification: vi.fn(),
+			})
+		);
+
+		result.current.spawnBackgroundSynopsis(session.id, session.cwd, 'chat-1', 'Sum up', 'acp');
+		await waitFor(() => expect(mockProcess.spawn).toHaveBeenCalledTimes(1));
+
+		const spawned = mockProcess.spawn.mock.calls[0][0];
+		expect(spawned.agentSessionId).toBeUndefined();
+		expect(spawned.prompt).toContain('Add a login form');
+		expect(spawned.prompt).toContain('Sum up');
+	});
+
 	it('reports a synopsis that printed a provider error as failed', async () => {
 		const session = createMockSession();
 		const sessionsRef = { current: [session] };

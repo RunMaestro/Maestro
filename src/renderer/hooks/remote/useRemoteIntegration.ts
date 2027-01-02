@@ -154,6 +154,7 @@ import { useRemoteGroupChat } from './useRemoteGroupChat';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getGrokSlashCommandRefusal } from '../../slashCommands';
 import { toQueuedItemSnapshot } from '../../../shared/queueSnapshot';
+import { acpHistoryOwner } from '../../../shared/acp/history';
 
 /**
  * Dependencies for the useRemoteIntegration hook.
@@ -364,7 +365,7 @@ async function buildSessionGistBody(session: Session, agentSessionId: string): P
 			session.toolType,
 			projectPathForSessions,
 			agentSessionId,
-			{ offset: 0, limit: GIST_SESSION_MESSAGE_LIMIT },
+			{ offset: 0, limit: GIST_SESSION_MESSAGE_LIMIT, ...acpHistoryOwner(session) },
 			sshRemoteId
 		);
 	} catch {

@@ -2,7 +2,8 @@
 // Requires a Maestro agent ID. Optionally resumes an existing agent session.
 
 import * as os from 'os';
-import { spawnAgent, detectAgent, type AgentResult } from '../services/agent-spawner';
+import { spawnAgent, type AgentResult } from '../services/agent-spawner';
+import { localProviderProblem } from '../services/local-provider';
 import { captureCliRun, settlementFromAgentResult } from '../services/agent-run-capture';
 import {
 	resolveAgentId,
@@ -33,6 +34,7 @@ import { interruptedResult } from '../services/turn-result';
 import { HEADLESS_RUN_COMPLETION_TIMEOUT_MS } from '../../shared/plugins/headless-agent-timeouts';
 import type { PluginToolReceipt } from '../../main/plugins/plugin-tool-run-identity';
 import { MCP_CONFIG_BY_AGENT } from '../../shared/plugins/mcp-agent-config';
+import { reportedUsage } from '../../shared/acp/usage-display';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { readCallerIdentity } from '../../shared/agentDelegation';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
@@ -188,6 +190,7 @@ async function recordSendHistory(
 						source: 'cli:send-synopsis',
 						readOnlyMode: options.readOnly,
 						signal,
+						...(options.session ? { exchange: { message, response } } : {}),
 					});
 					if (synopsis) {
 						summary = synopsis.shortSummary;
@@ -234,12 +237,13 @@ interface SendResponse {
 	/** How the turn ended: `completed`, `completed-with-warning`, `interrupted` or `crashed`. */
 	outcome?: TurnOutcome;
 	usage: {
-		inputTokens: number;
-		outputTokens: number;
-		cacheReadInputTokens: number;
-		cacheCreationInputTokens: number;
-		totalCostUsd: number;
-		contextWindow: number;
+		// Null when an ACP agent did not send the figure.
+		inputTokens: number | null;
+		outputTokens: number | null;
+		cacheReadInputTokens: number | null;
+		cacheCreationInputTokens: number | null;
+		totalCostUsd: number | null;
+		contextWindow: number | null;
 		contextUsagePercent: number | null;
 	} | null;
 }
@@ -267,14 +271,15 @@ function buildResponse(
 	if (result.usageStats) {
 		const stats = result.usageStats;
 		const contextUsagePercent = estimateContextUsage(stats, agentType);
+		const reported = reportedUsage(agentType, stats);
 
 		usage = {
-			inputTokens: stats.inputTokens,
-			outputTokens: stats.outputTokens,
-			cacheReadInputTokens: stats.cacheReadInputTokens,
-			cacheCreationInputTokens: stats.cacheCreationInputTokens,
-			totalCostUsd: stats.totalCostUsd,
-			contextWindow: stats.contextWindow,
+			inputTokens: reported.tokens ? stats.inputTokens : null,
+			outputTokens: reported.tokens ? stats.outputTokens : null,
+			cacheReadInputTokens: reported.tokens ? stats.cacheReadInputTokens : null,
+			cacheCreationInputTokens: reported.tokens ? stats.cacheCreationInputTokens : null,
+			totalCostUsd: reported.cost ? stats.totalCostUsd : null,
+			contextWindow: reported.context ? stats.contextWindow : null,
 			contextUsagePercent,
 		};
 	}
@@ -420,12 +425,9 @@ export async function send(
 		);
 	}
 
-	// Verify agent CLI is available
-	const detection = await detectAgent(agent.toolType);
-	if (!detection.available) {
-		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-		return emitCodedError(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
-	}
+	// Verify that the agent can start here
+	const problem = await localProviderProblem(agent, def.name);
+	if (problem) return emitCodedError(problem.message, problem.code);
 
 	// Only resume a session when explicitly requested via --session flag.
 	// Without -s, always create a fresh session to prevent session leakage
@@ -607,6 +609,7 @@ export async function send(
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,
+					acpPresetId: agent.acpPresetId,
 					additionalDirectories: agent.additionalDirectories,
 					customEnvVars: agent.customEnvVars,
 					requiredSecrets: agent.requiredSecrets,

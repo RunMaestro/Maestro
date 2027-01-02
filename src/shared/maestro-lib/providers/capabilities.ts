@@ -13,6 +13,12 @@
  * existing `from './capabilities'` imports keep working.
  */
 
+import {
+	capabilityProviderId,
+	mergeAgentCapabilities,
+	negotiatedCapabilitiesOf,
+	type CapabilitySubject,
+} from '../../acp/capabilities';
 import type { AgentCapabilities } from '../../types';
 import { DEFAULT_CAPABILITIES } from '../../types';
 
@@ -640,16 +646,61 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsAdditionalDirectories: false, // See GROK_DIRECTORY_GRANT_SUPPORT; no qualified native root-grant builder
 		tokenSpeedMeasurement: 'none', // no usage in the stream; counts live only in signals.json / updates.jsonl
 	},
+
+	/**
+	 * ACP Agent - any agent that speaks the Agent Client Protocol over stdio.
+	 *
+	 * This is a FLOOR, not a description. One `acp` agent can load sessions and
+	 * read images and the next can do neither, so each flag the protocol negotiates
+	 * is false here, and an agent whose handshake was never read supports nothing it
+	 * did not claim. Only what Maestro's own ACP transport guarantees is true.
+	 */
+	acp: {
+		supportsResume: false, // Negotiated: `loadSession` or `sessionCapabilities.resume`
+		supportsReadOnlyMode: false, // ACP v1 has no enforceable read-only setting
+		supportsStandardPermissionMode: true, // `session/request_permission` goes through InteractionBroker
+		supportsJsonOutput: true, // Maestro's translated JSONL (AcpOutputParser), whatever the agent is
+		supportsSessionId: true, // `session/new` always returns one
+		supportsImageInput: false, // Negotiated: `promptCapabilities.image`
+		supportsImageInputOnResume: false, // Negotiated: `promptCapabilities.image`
+		supportsSlashCommands: false, // Observed: `available_commands_update`
+		supportsSessionStorage: false, // Negotiated: `sessionCapabilities.list` with `loadSession`
+		supportsCostTracking: false, // Observed: `usage_update.cost`
+		supportsUsageStats: false, // Observed: `usage_update`, or usage on the prompt response
+		supportsBatchMode: true, // One prompt, one process: `planAcpBackgroundTurn()`, or `spawnNativeSdkAgent()` in the CLI
+		requiresPromptToStart: false, // Nothing reads this flag, and the process starts without a prompt
+		supportsStreaming: true, // `agent_message_chunk`
+		supportsResultMessages: true, // `session/prompt` answers with a stop reason
+		supportsModelSelection: false, // Negotiated: a model config option, or advertised models
+		supportsStreamJsonInput: false, // Claude's stdin format. ACP sends content blocks
+		supportsPromptViaStdin: false, // Stdin carries JSON-RPC, never a raw prompt
+		supportsThinkingDisplay: true, // `agent_thought_chunk`
+		supportsContextMerge: true, // The groomer runs as a background turn with a session of its own
+		supportsContextExport: true, // Built from Maestro's own transcript
+		supportsWizard: true, // Each wizard message is a background turn
+		supportsGroupChatModeration: true, // A background turn that is denied each thing it asks to do
+		usesJsonLineOutput: true, // The translated JSONL is one object per line
+		usesCombinedContextWindow: false, // Unknown for an arbitrary agent
+		supportsAppendSystemPrompt: false, // No such field in ACP: the system prompt is embedded in the first prompt
+		supportsProjectMemory: false, // The protocol does not say where an agent keeps memory files
+		supportsAdditionalDirectories: false, // Negotiated: `sessionCapabilities.additionalDirectories`
+		tokenSpeedMeasurement: 'none', // AcpOutputParser has no extractCallTiming()
+	},
 };
 
 /**
- * Get capabilities for a specific agent.
+ * Get the capabilities of an agent.
  *
- * @param agentId - The agent identifier (e.g., 'claude-code', 'opencode')
+ * Pass the agent, not its provider id, whenever there is one: two `acp` agents can
+ * differ, and only the agent says which one is meant. An id answers with the provider's
+ * static entry, which for every other provider is the whole answer.
+ *
+ * @param agent - The agent, or a provider id (e.g., 'claude-code', 'opencode')
  * @returns AgentCapabilities for the agent, or DEFAULT_CAPABILITIES if unknown
  */
-export function getAgentCapabilities(agentId: string): AgentCapabilities {
-	return AGENT_CAPABILITIES[agentId] || { ...DEFAULT_CAPABILITIES };
+export function getAgentCapabilities(agent: CapabilitySubject): AgentCapabilities {
+	const floor = AGENT_CAPABILITIES[capabilityProviderId(agent)] || { ...DEFAULT_CAPABILITIES };
+	return mergeAgentCapabilities(floor, negotiatedCapabilitiesOf(agent));
 }
 
 /**
@@ -687,22 +738,24 @@ export function isProviderImageMediaType(mediaType: string): boolean {
 }
 
 /**
- * Whether the provider with this id can read attached images. An unknown or
- * missing id allows: only a provider Maestro knows to be text-only refuses.
+ * Whether this agent, or the provider with this id, can read attached images. An
+ * unknown or missing one allows: only a provider Maestro knows to be text-only refuses.
  */
-export function agentIdCanReadImages(agentId: string | null | undefined): boolean {
-	if (!agentId) return true;
-	return agentCanReadImages(AGENT_CAPABILITIES[agentId]);
+export function agentIdCanReadImages(agent: CapabilitySubject | null | undefined): boolean {
+	if (!agent || !AGENT_CAPABILITIES[capabilityProviderId(agent)]) return true;
+	return agentCanReadImages(getAgentCapabilities(agent));
 }
 
 /**
  * Check if an agent has a specific capability.
  *
- * @param agentId - The agent identifier
+ * @param agent - The agent, or a provider id (see {@link getAgentCapabilities})
  * @param capability - The capability key to check
  * @returns true if the agent supports the capability
  */
-export function hasCapability(agentId: string, capability: keyof AgentCapabilities): boolean {
-	const capabilities = getAgentCapabilities(agentId);
-	return !!capabilities[capability];
+export function hasCapability(
+	agent: CapabilitySubject,
+	capability: keyof AgentCapabilities
+): boolean {
+	return !!getAgentCapabilities(agent)[capability];
 }

@@ -278,6 +278,21 @@ describe.each(['injected resolver', 'legacy detector'] as const)(
 );
 
 describe('executeCueRunAction local executable callbacks', () => {
+	it('hands on the command an acp agent names, which can be a bare name', async () => {
+		const resolveAgentBinary = vi.fn(async () => undefined);
+		const deps = makeDeps({
+			findSession: vi.fn(() => ({ ...SESSION, toolType: 'acp' as const, customPath: 'opencode' })),
+			resolveAgentBinary,
+		});
+
+		await executeCueRunAction(deps, params());
+
+		expect(resolveAgentBinary).not.toHaveBeenCalled();
+		expect(deps.executeCuePrompt).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ customPath: 'opencode' })
+		);
+	});
+
 	it.each([undefined, { enabled: false, remoteId: 'remote-7' }])(
 		'keeps the injected resolver authoritative with SSH config %j',
 		async (sessionSshRemoteConfig) => {

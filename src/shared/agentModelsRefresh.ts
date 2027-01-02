@@ -17,6 +17,10 @@
 
 export const MODELS_REFRESHED_CHANNEL = 'agents:modelsRefreshed';
 
+/** Why Refresh does nothing for an ACP agent, which has no command that lists its models. */
+export const ACP_MODELS_REFRESH_MESSAGE =
+	'An ACP agent reports its models when it opens a conversation. Send it a message to update the list.';
+
 export interface ModelsRefreshedPayload {
 	/** Provider id (`opencode`, `claude-code`, ...), not an agent instance. */
 	agentId: string;

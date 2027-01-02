@@ -24,6 +24,12 @@ import { readCodexAccountAccess } from '../../agents/codex-model-access';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
+import {
+	capabilityProviderId,
+	observedSessionOf,
+	type CapabilityAgent,
+	type CapabilitySubject,
+} from '../../../shared/acp/capabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { discoverCodexSkills, type CodexSkillsRemote } from '../../agents/codex-skills';
 import {
@@ -32,6 +38,7 @@ import {
 	type GrokCommandObservationReader,
 } from '../../agents/grok-skills';
 import type { AITabRecord } from '../../../shared/maestro-lib/store/records';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 import { checkCustomPath } from '../../agents/path-prober';
 import { CodexRpcRequestError, CodexRpcTransportError } from '../../codex-app-server/rpc-client';
 import { buildChildProcessEnv } from '../../process-manager/utils/envBuilder';
@@ -69,6 +76,11 @@ import type {
 	AgentDiscoveryResult,
 	AgentDiscoverySelection,
 } from '../../../shared/types';
+import type {
+	AcpConnectionRequest,
+	AcpConnectionResult,
+} from '../../../shared/acp/connection-check';
+import { checkAcpConnection } from '../../agents/acp-connection-check';
 import type { ModelDiscoveryContext } from '../../agents/detector';
 import {
 	createSshRemoteStoreAdapter,
@@ -76,6 +88,7 @@ import {
 } from '../../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { MaestroSettings } from './persistence';
 import {
+	checkAgentCommand,
 	detectAgentsRemote,
 	detectProviders,
 	detectSingleAgentRemote,
@@ -956,7 +969,11 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	);
 
 	// The provider list and its refresh are shared with `maestro-cli list providers`.
-	const detectionDeps: ProviderDetectionDeps = { getAgentDetector, getSshRemote: getSshRemoteById };
+	const detectionDeps: ProviderDetectionDeps = {
+		getAgentDetector,
+		getSshRemote: getSshRemoteById,
+		getEncoreFeatures: () => settingsStore?.get('encoreFeatures'),
+	};
 
 	// Detect all available agents (supports SSH remote detection via optional sshRemoteId)
 	ipcMain.handle(
@@ -1033,12 +1050,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		})
 	);
 
-	// Get capabilities for a specific agent
+	// Get capabilities for a specific agent, or a provider's static ones for a bare id
 	ipcMain.handle(
 		'agents:getCapabilities',
-		withIpcErrorLogging(handlerOpts('getCapabilities'), async (agentId: string) => {
-			logger.debug(`Getting capabilities for agent: ${agentId}`, LOG_CONTEXT);
-			return getAgentCapabilities(agentId);
+		withIpcErrorLogging(handlerOpts('getCapabilities'), async (agent: CapabilitySubject) => {
+			logger.debug(`Getting capabilities for agent: ${capabilityProviderId(agent)}`, LOG_CONTEXT);
+			return getAgentCapabilities(agent);
 		})
 	);
 
@@ -1392,11 +1409,13 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			}
 			const provider = agentConfigsStore.get('configs', {})[request.providerId] ?? {};
 			let selection: AgentDiscoverySelection;
+			let agent: CapabilityAgent | undefined;
 			if (source.kind === 'agent') {
 				const session = sessionsStore?.get('sessions', []).find((s) => s.id === source.sessionId);
 				if (!session || session.toolType !== request.providerId) {
 					return unavailable('missing-context');
 				}
+				agent = session;
 				selection = {
 					cwd: session.cwd,
 					customPath: session.customPath,
@@ -1450,6 +1469,14 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						? effort
 						: undefined
 				)?.trim() || undefined;
+			// An ACP agent's lists come from its last session, on any host. Never run its program.
+			if (request.providerId === 'acp') {
+				const offered = observedSessionOf(agent);
+				const options = [...((optionKey === 'model' ? offered?.models : offered?.efforts) ?? [])];
+				return options.length
+					? { status: 'discovered', options, configuredValue }
+					: unavailable('discovery-unavailable');
+			}
 			const ssh = selection.sessionSshRemoteConfig;
 			if (
 				ssh !== undefined &&
@@ -2056,6 +2083,31 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
+	// Whether the command an ACP agent names can be found where the agent runs. `null` means
+	// it could not be determined (no command, no such remote, or a remote that did not answer).
+	ipcMain.handle(
+		'agents:checkCommand',
+		withIpcErrorLogging(
+			handlerOpts('checkCommand'),
+			async (command: string, sshRemoteId?: string): Promise<boolean | null> => {
+				if (typeof command !== 'string') return null;
+				if (!sshRemoteId) return checkAgentCommand(command);
+				const sshConfig = getSshRemoteById(sshRemoteId);
+				return sshConfig ? checkAgentCommand(command, sshConfig) : null;
+			}
+		)
+	);
+
+	// Start an ACP agent once, without a prompt, and tell what it can do. Its settings come with
+	// the request, because they do not have to be saved yet. They can hold secrets.
+	ipcMain.handle(
+		'agents:checkAcpConnection',
+		withIpcErrorLogging(
+			handlerOpts('checkAcpConnection'),
+			(request: AcpConnectionRequest): Promise<AcpConnectionResult> => checkAcpConnection(request)
+		)
+	);
+
 	// Get every persisted snapshot - used by the renderer at startup to
 	// hydrate the agents store before the first live detection completes.
 	ipcMain.handle(
@@ -2074,7 +2126,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('reprobe'), async (agentId: string, sshRemoteId?: string) => {
 			// `terminal` is internal - detection paths intentionally skip it,
 			// so a probe call would leave the snapshot stuck at `probing` forever.
-			if (agentId === 'terminal') {
+			// They skip a native-only provider too: it has no program of its own.
+			if (agentId === 'terminal' || isNativeOnlyProvider(agentId)) {
 				return null;
 			}
 

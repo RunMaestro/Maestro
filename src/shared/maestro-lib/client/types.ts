@@ -38,6 +38,7 @@ import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
+import type { AcpPresetId } from '../../acp/presets';
 import type { AutoRunLaunchInput, GoalRunLaunchInput } from '../autorun/launch';
 import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
@@ -249,6 +250,8 @@ export interface AgentCreateInput {
 	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
 	 */
 	harnessControlMode?: HarnessControlMode;
+	/** ACP agents only: the preset the agent was set up from (`shared/acp/presets.ts`). */
+	acpPresetId?: AcpPresetId;
 }
 
 /**
@@ -378,6 +381,8 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/** ACP agents only. A host refuses it on any other provider. */
+	acpPresetId?: AcpPresetId | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
 	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */

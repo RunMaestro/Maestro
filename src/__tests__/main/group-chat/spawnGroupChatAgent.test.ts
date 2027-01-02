@@ -40,7 +40,10 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-spawn-wrapper', async () => {
 vi.mock('../../../main/agents/probeRemoteMaestroP', () => ({
 	ensureRemoteMaestroPProbed: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('../../../shared/maestro-lib/launch/ssh-remote-resolver', () => ({
+vi.mock('../../../shared/maestro-lib/launch/ssh-remote-resolver', async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import('../../../shared/maestro-lib/launch/ssh-remote-resolver')
+	>()),
 	getSshRemoteConfig: vi.fn(() => ({ config: null, source: 'session' })),
 }));
 
@@ -64,6 +67,16 @@ const mockCanSteer = vi.fn();
 vi.mock('../../../main/agents/remoteMaestroPCache', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/agents/remoteMaestroPCache')>()),
 	getRemoteMaestroPCanSteer: (...args: unknown[]) => mockCanSteer(...args),
+}));
+
+// Only an ACP turn reads the stores here: its saved agent and the Settings shell variables.
+const savedAgents = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock('../../../main/stores', () => ({
+	getSettingsStore: () => ({
+		get: (key: string, fallback: unknown) =>
+			key === 'encoreFeatures' ? { acpAgents: true } : fallback,
+	}),
+	getSessionsStore: () => ({ get: () => savedAgents }),
 }));
 
 import { readFileSync } from 'node:fs';
@@ -987,5 +1000,78 @@ describe('spawnGroupChatAgent', () => {
 				]);
 			}
 		);
+	});
+});
+
+describe('spawnGroupChatAgent for an ACP Agent', () => {
+	const COMMAND = path.join(path.sep, 'no-such-dir', 'agent');
+	const spawn = vi.fn();
+	const launch = (overrides: Partial<SpawnGroupChatAgentConfig> = {}) =>
+		spawnGroupChatAgent({
+			sessionId: 'group-1',
+			agentId: 'acp',
+			agent: getAgentDefinition('acp') as unknown as AgentConfig,
+			command: COMMAND,
+			args: ['--acp'],
+			cwd: '/tmp/work',
+			prompt: 'Your turn',
+			customEnvVars: { OWN: 'agent' },
+			processManager: { spawn } as unknown as IProcessManager,
+			debugLabel: 'participant: Test',
+			...overrides,
+		});
+
+	beforeEach(() => {
+		savedAgents.length = 0;
+		spawn.mockReset().mockReturnValue({ pid: 4242, success: true });
+	});
+
+	it('answers as the agent of the user, in a session of its own', async () => {
+		savedAgents.push({ id: 'agent-1', toolType: 'acp', customModel: 'smart' });
+		const beforeSpawn = vi.fn(() => expect(spawn).not.toHaveBeenCalled());
+		await launch({ ownerAgentId: 'agent-1', launchFeature: 'group-chat-participant', beforeSpawn });
+
+		expect(beforeSpawn).toHaveBeenCalledOnce();
+		expect(spawn).toHaveBeenCalledOnce();
+		const config = spawn.mock.calls[0][0] as ProcessConfig;
+		expect(config).toMatchObject({
+			sessionId: 'group-1',
+			toolType: 'acp',
+			command: COMMAND,
+			args: [],
+			nativeAcpArgs: ['--acp'],
+			customEnvVars: { OWN: 'agent' },
+			modelId: 'smart',
+			permissionMode: 'full',
+			acpTurnAudience: 'background',
+		});
+		expect(config.prompt).toContain('Your turn');
+		expect(config.agentSessionId).toBeUndefined();
+	});
+
+	it("runs a read-only moderator as Maestro's own turn", async () => {
+		await launch({ readOnlyMode: true });
+		expect(spawn.mock.calls[0][0]).toMatchObject({
+			permissionMode: 'readonly',
+			acpTurnAudience: 'maestro',
+		});
+	});
+
+	it('asks the remote for its own command, and starts nothing when the remote is gone', async () => {
+		mockWrapSpawnWithSsh.mockResolvedValue({ command: COMMAND, args: [], sshRemoteUsed: null });
+		const beforeSpawn = vi.fn();
+		await expect(
+			launch({
+				beforeSpawn,
+				remoteCommand: 'remote-agent',
+				sshRemoteConfig: { enabled: true, remoteId: 'r' },
+			})
+		).rejects.toThrow('could not be resolved');
+		expect(mockWrapSpawnWithSsh.mock.calls.at(-1)![0]).toMatchObject({
+			command: 'remote-agent',
+			stdioProtocol: true,
+		});
+		expect(beforeSpawn).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
 	});
 });

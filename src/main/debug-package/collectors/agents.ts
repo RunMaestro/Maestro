@@ -7,6 +7,7 @@
  */
 
 import { AgentDetector, type AgentCapabilities } from '../../agents';
+import { enabledProviders } from '../../../shared/providerEncoreGate';
 
 export interface AgentInfo {
 	id: string;
@@ -31,7 +32,10 @@ export interface AgentsInfo {
  * Collect agent information with sensitive data stripped.
  * No binary paths, installation directories, or custom path values are included.
  */
-export async function collectAgents(agentDetector: AgentDetector | null): Promise<AgentsInfo> {
+export async function collectAgents(
+	agentDetector: AgentDetector | null,
+	encoreFeatures?: unknown
+): Promise<AgentsInfo> {
 	const result: AgentsInfo = {
 		detectedAgents: [],
 		customArgsSet: [],
@@ -43,7 +47,7 @@ export async function collectAgents(agentDetector: AgentDetector | null): Promis
 	}
 
 	// Get all detected agents
-	const agents = await agentDetector.detectAgents();
+	const agents = enabledProviders(await agentDetector.detectAgents(), encoreFeatures);
 
 	for (const agent of agents) {
 		const agentInfo: AgentInfo = {

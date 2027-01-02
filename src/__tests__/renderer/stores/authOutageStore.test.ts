@@ -65,6 +65,13 @@ describe('providerKeyForSession', () => {
 		);
 	});
 
+	it('separates ACP agents that run different programs', () => {
+		const acp = (id: string, customPath: string) => agent({ id, toolType: 'acp', customPath });
+		const key = providerKeyForSession(acp('a', 'gemini'));
+		expect(key).toBe(providerKeyForSession(acp('b', 'gemini')));
+		expect(key).not.toBe(providerKeyForSession(acp('c', 'goose')));
+	});
+
 	// An SSH remote has its own credential store: logging in locally does
 	// nothing for it, so it must never share a prompt with the local install.
 	it('separates the same agent on an SSH remote from the local one', () => {

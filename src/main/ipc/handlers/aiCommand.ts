@@ -35,6 +35,7 @@ import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
 import type { MaestroSettings } from './persistence';
 import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import { canStartProvider } from '../../../shared/maestro-lib/providers/native-control';
 
 const LOG_CONTEXT = '[AICommand]';
 
@@ -108,7 +109,7 @@ export function registerAiCommandHandlers(deps: AiCommandHandlerDependencies): v
 				}
 
 				const agent = await agentDetector.getAgent(config.agentType);
-				if (!agent || !agent.available) {
+				if (!agent || !canStartProvider(agent)) {
 					return {
 						success: false,
 						error: `${config.agentType} is not available, so it cannot suggest a command.`,

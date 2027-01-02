@@ -22,6 +22,7 @@
 
 import { create } from 'zustand';
 
+import { acpLaunchId, type AcpLaunchSettings } from '../../shared/acp/capabilities';
 import { providerAuthKey, type ProviderAuthKey } from '../../shared/providerAuthIdentity';
 import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
 import { resolveAgentAccountKey } from '../../shared/providerProfiles';
@@ -146,11 +147,15 @@ function credentialRemoteId(session: CredentialHostFields): string | undefined {
  * Reads the SSH remote off the session rather than the error payload: the
  * session is the authority on where the agent actually runs, and an agent that
  * failed locally must not be grouped with one that failed on a remote host.
+ *
+ * Two `acp` agents can run different programs with separate sign-ins, so the launch
+ * identity stands in for the provider there.
  */
 export function providerKeyForSession(
-	session: Pick<Session, 'toolType'> & CredentialHostFields
+	session: Pick<Session, 'toolType'> & AcpLaunchSettings & CredentialHostFields
 ): ProviderAuthKey {
-	return providerAuthKey(session.toolType, credentialRemoteId(session));
+	const store = session.toolType === 'acp' ? acpLaunchId(session) : session.toolType;
+	return providerAuthKey(store, credentialRemoteId(session));
 }
 
 /**

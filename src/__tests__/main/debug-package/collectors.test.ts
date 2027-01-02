@@ -482,6 +482,21 @@ describe('Debug Package Collectors', () => {
 			expect(result.customEnvVarsSet).toHaveLength(0);
 		});
 
+		it('names the ACP agent only while its Encore Feature is on', async () => {
+			const { collectAgents } = await import('../../../main/debug-package/collectors/agents');
+			const detector = {
+				detectAgents: vi
+					.fn()
+					.mockResolvedValue([
+						{ id: 'acp', name: 'ACP Agent', available: false, capabilities: {} },
+					]),
+			};
+			expect((await collectAgents(detector as any)).detectedAgents).toEqual([]);
+			expect(
+				(await collectAgents(detector as any, { acpAgents: true })).detectedAgents
+			).toHaveLength(1);
+		});
+
 		it('should not expose custom args or env var values', async () => {
 			const { collectAgents } = await import('../../../main/debug-package/collectors/agents');
 

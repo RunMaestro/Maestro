@@ -109,7 +109,7 @@ export async function generateDebugPackage(
 		collectSettings(deps.settingsStore, deps.bootstrapStore)
 	);
 	await collectSection('agents.json', 'agents', 'agent info', () =>
-		collectAgents(deps.getAgentDetector())
+		collectAgents(deps.getAgentDetector(), deps.settingsStore.get('encoreFeatures'))
 	);
 	await collectSection('external-tools.json', 'external-tools', 'external tools info', () =>
 		collectExternalTools()

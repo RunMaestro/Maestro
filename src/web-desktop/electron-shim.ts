@@ -28,6 +28,7 @@ import {
 	type WebBridgeReconcileDetail,
 } from '../shared/webClientConfig';
 import { WEB_LOGIN_PATHS, WEB_LOGIN_WS_CLOSE_CODE } from '../shared/webLogin';
+import { ACP_CONNECTION_CHECK_MAX_MS } from '../shared/acp/connection-check';
 import { SQLITE_EXPORT_TIMEOUT_MS } from '../shared/sqlite/query';
 import { GOAL_VERIFY_TIMEOUT_MS } from '../shared/goalDriven/goalVerification';
 import { SIDE_QUESTION_TIMEOUT_MS } from '../shared/sideQuestion';
@@ -374,6 +375,8 @@ function requestTimeoutMs(channel: string): number {
 	) {
 		return 11 * 60_000;
 	}
+	// Main stops waiting for a slow agent at its own limits; leave room for the reply.
+	if (channel === 'agents:checkAcpConnection') return ACP_CONNECTION_CHECK_MAX_MS + 30_000;
 	// One-shot turns main stops at its own timeout (a /btw answer, a tab name, a
 	// summary); leave room for the reply.
 	if (channel === 'sideQuestion:ask') return SIDE_QUESTION_TIMEOUT_MS + 30_000;

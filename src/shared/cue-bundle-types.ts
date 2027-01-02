@@ -35,6 +35,7 @@
 
 import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+import type { AcpPresetId } from './acp/presets';
 import { foldPathSegment, hasGitMetadataSegment } from './pathContainment';
 import type { SessionInfo } from './types';
 
@@ -329,6 +330,7 @@ export interface CueBundleAgentSettings {
 	codexAutoResetOnExhaustion?: boolean;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
+	acpPresetId?: AcpPresetId;
 	/** File tree auto-refresh interval in seconds (0 = off). */
 	fileTreeAutoRefreshInterval?: number;
 	/** Document Graph layout preference. */
@@ -406,6 +408,7 @@ export const CUE_BUNDLE_AGENT_FIELDS = [
 	'codexAutoResetOnExhaustion',
 	'codexTransport',
 	'harnessControlMode',
+	'acpPresetId',
 	'fileTreeAutoRefreshInterval',
 	'documentGraphLayout',
 	'customEnvVars',

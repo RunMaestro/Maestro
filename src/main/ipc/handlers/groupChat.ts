@@ -41,6 +41,7 @@ import {
 	mentionMatches,
 	type GroupChatHistoryEntry,
 	type GroupChatState,
+	moderatorCommandRefusal,
 } from '../../../shared/group-chat-types';
 
 // Group chat log imports
@@ -142,6 +143,7 @@ import {
 	type ModeratorUsage,
 	type ParticipantState,
 } from '../../group-chat/emitters';
+import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/native-control';
 
 // The emitters object and its two types live in the group chat module (so the router
 // no longer imports this file); re-exported so every existing import keeps resolving.
@@ -520,6 +522,13 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				// Accept `null` as a wire-safe explicit clear (for JSON bridges such as web-desktop).
 				const hasModeratorConfig = Object.prototype.hasOwnProperty.call(updates, 'moderatorConfig');
 				const normalizedModeratorConfig = updates.moderatorConfig ?? undefined;
+				if (updates.moderatorAgentId || hasModeratorConfig) {
+					const refusal = moderatorCommandRefusal(
+						updates.moderatorAgentId ?? chat.moderatorAgentId,
+						hasModeratorConfig ? normalizedModeratorConfig : chat.moderatorConfig
+					);
+					if (refusal) throw new Error(refusal);
+				}
 				const moderatorChanged =
 					updates.moderatorAgentId !== undefined &&
 					updates.moderatorAgentId !== chat.moderatorAgentId;
@@ -1127,8 +1136,12 @@ Respond with ONLY the summary text, no additional commentary.`;
 				let summaryResponse = 'No summary available - starting fresh session.';
 				// A hosted participant's session is on its host. The summary seeds nothing yet, so the
 				// reset goes on without one instead of resuming that session over SSH from here.
+				// An ACP participant has nothing to sum up: each of its turns starts a new session.
 				const sourceAgentId = findParticipantSourceSession(participant)?.id;
-				if (!sourceAgentId || !hostedTurnRunner(sourceAgentId)) {
+				const summarizable =
+					!isNativeOnlyProvider(participant.agentId) &&
+					(!sourceAgentId || !hostedTurnRunner(sourceAgentId));
+				if (summarizable) {
 					try {
 						const result = await groomContext(
 							{

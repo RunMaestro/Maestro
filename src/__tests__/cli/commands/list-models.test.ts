@@ -12,6 +12,10 @@ vi.mock('../../../cli/output/formatter', async () =>
 	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
 );
 
+vi.mock('../../../cli/services/storage', () => ({
+	resolveAgentId: (id: string) => `${id}-full`,
+}));
+
 import { listModels } from '../../../cli/commands/list-models';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -54,6 +58,13 @@ describe('list models command', () => {
 		]);
 	});
 
+	it('shows the control characters of a model id instead of sending them', async () => {
+		const esc = String.fromCharCode(27);
+		mockSend({ success: true, models: [`${esc}]0;x`] });
+		await listModels('acp', { agent: 'a1' });
+		expect(String(spies.consoleSpy.mock.calls[0][0])).not.toContain(esc);
+	});
+
 	it('passes --refresh and --ssh-remote through and reports JSON', async () => {
 		const sent = mockSend({
 			success: true,
@@ -77,6 +88,12 @@ describe('list models command', () => {
 			refreshed: true,
 			models: ['ollama/new'],
 		});
+	});
+
+	it('names the agent for a provider whose agents each have their own models', async () => {
+		const sent = mockSend({ success: true, agentId: 'acp', sshRemoteId: null, models: ['fast'] });
+		await listModels('acp', { agent: 'agent-1' });
+		expect(sent().payload).toMatchObject({ agentId: 'acp', agentSessionId: 'agent-1-full' });
 	});
 
 	it('says so when a provider has no models', async () => {

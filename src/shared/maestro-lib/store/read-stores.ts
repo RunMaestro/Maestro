@@ -24,6 +24,7 @@ import type {
 	AgentConfigsDocument,
 	AgentRecord,
 	AITabRecord,
+	CapabilitySnapshotsDocument,
 	GroupRecord,
 	GroupsDocument,
 	SessionsDocument,
@@ -112,6 +113,17 @@ export function readAgentConfigsStore(file: string): StoreReadResult<AgentConfig
 		value.configs === undefined || isPlainObject(value.configs)
 			? null
 			: '"configs" is not an object'
+	);
+}
+
+/** `maestro-agent-capabilities.json`: what detection and ACP handshakes last found. */
+export function readCapabilitySnapshotsStore(
+	file: string
+): StoreReadResult<CapabilitySnapshotsDocument> {
+	return readStoreFile(file, (value) =>
+		value.snapshots === undefined || isPlainObject(value.snapshots)
+			? null
+			: '"snapshots" is not an object'
 	);
 }
 

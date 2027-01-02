@@ -1288,7 +1288,11 @@ export class StdoutHandler {
 				(event.toolState as { output?: unknown }).output !== undefined;
 			if (event.toolCallId && toolStatus === 'running') {
 				const emittedToolCallIds = getEmittedToolCallIds(managedProcess);
-				if (emittedToolCallIds.has(event.toolCallId) && !hasStreamingOutput) {
+				if (
+					emittedToolCallIds.has(event.toolCallId) &&
+					!hasStreamingOutput &&
+					!event.toolStateChanged
+				) {
 					return;
 				}
 				emittedToolCallIds.add(event.toolCallId);
@@ -1526,11 +1530,21 @@ export class StdoutHandler {
 			costUsd?: number;
 			contextWindow?: number;
 			contextWindowReported?: boolean;
+			tokensReported?: false;
 			reasoningTokens?: number;
 			model?: string;
 			absoluteUsage?: UsageStats['absoluteUsage'];
 		}
 	): UsageStats {
+		// An ACP agent can report any part of this, or none. Its stats say which part is
+		// missing, and a window it did not report stays unknown instead of becoming a guess.
+		if (managedProcess.toolType === 'acp') {
+			const reported = parsedUsageToStats(usage);
+			return {
+				...reported,
+				contextWindow: reported.contextWindow || managedProcess.contextWindow || 0,
+			};
+		}
 		const stats: UsageStats = {
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,

@@ -26,6 +26,7 @@ import type { CueEngineDeps } from './cue-engine';
 import type {
 	executeCuePrompt as ExecuteCuePrompt,
 	stopCueRun as StopCueRun,
+	CueExecutionConfig,
 	CueRunTranscript,
 } from './cue-executor';
 import type { executeCueShell as ExecuteCueShell } from './cue-shell-executor';
@@ -40,6 +41,7 @@ import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 import { resolveCueTurnSettings } from '../../shared/cue/turn-settings';
 import { tierNeedsOfferedModels } from '../../shared/modelTiers';
 import { describeTurnSettings } from '../../shared/autorunTurnSettings';
@@ -111,6 +113,10 @@ export interface CueRunActionDeps {
 	onLog: (level: string, message: string) => void;
 	/** Read on EVERY run, never cached at boot, so a profile edit applies to the next run. */
 	getConductorProfile?: () => string | undefined;
+	/** The stored `encoreFeatures`, so a provider whose feature is off refuses with that reason. */
+	getEncoreFeatures?: () => unknown;
+	/** See `CueExecutionConfig.runAcpTurn`. */
+	runAcpTurn?: CueExecutionConfig['runAcpTurn'];
 	onNotify: (params: CueNotifyParams) => Promise<CueRunResult>;
 	/**
 	 * A CLI send's `tab` was closed before the run fired, so the message went to
@@ -418,6 +424,9 @@ export async function executeCueRunAction(
 			getDetectedPath: async () => undefined,
 		});
 		if (isLaunchCancelled(signal)) return stoppedResult();
+	} else if (isNativeOnlyProvider(storedSession.toolType)) {
+		// The agent names its own command, which can be a bare name. The turn looks it up.
+		resolvedAgentPath = storedSession.customPath;
 	} else if (deps.resolveAgentBinary) {
 		resolvedAgentPath = await deps.resolveAgentBinary({
 			session: storedSession,
@@ -500,6 +509,8 @@ export async function executeCueRunAction(
 		customModel: turn.model,
 		customEffort: turn.effort,
 		cyberAccessProgram: storedSession.cyberAccessProgram,
+		getEncoreFeatures: deps.getEncoreFeatures,
+		runAcpTurn: deps.runAcpTurn,
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.

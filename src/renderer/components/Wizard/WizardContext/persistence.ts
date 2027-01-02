@@ -1,3 +1,4 @@
+import { isNativeOnlyProvider } from '../../../../shared/maestro-lib/providers/native-control';
 import { STEP_INDEX } from './constants';
 import type { SerializableWizardState, WizardState } from './types';
 
@@ -20,6 +21,15 @@ export function buildSerializableWizardState(state: WizardState): SerializableWi
 		wantsTour: state.wantsTour,
 		crewCompatible: state.crewCompatible,
 		sessionSshRemoteConfig: state.sessionSshRemoteConfig,
+		// Without its command such an agent cannot run a turn, and a resumed wizard is past the
+		// screen that asks for one.
+		...(state.selectedAgent && isNativeOnlyProvider(state.selectedAgent)
+			? {
+					customPath: state.customPath,
+					customArgs: state.customArgs,
+					acpPresetId: state.acpPresetId,
+				}
+			: null),
 	};
 }
 

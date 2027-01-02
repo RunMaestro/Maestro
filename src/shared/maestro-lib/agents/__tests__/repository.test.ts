@@ -272,6 +272,20 @@ describe('agent repository', () => {
 			expect(repo.listAgents()).toHaveLength(2);
 		});
 
+		it('gives an agent the acp provider only while ACP Agents is on here', async () => {
+			const repo = await setup({ sessions: twoAgents() });
+			const acp = { ...input, name: 'Mine', provider: 'acp' };
+			const [existing] = repo.listAgents();
+			expect(errorOf(await repo.createAgent(acp)).message).toContain('ACP Agents');
+			expect(
+				errorOf(await repo.updateAgent(existing.id, { provider: 'acp' as never })).message
+			).toContain('ACP Agents');
+			expect(events).toEqual([]);
+
+			fs.writeFileSync(paths.settingsFile, confText({ encoreFeatures: { acpAgents: true } }));
+			expect((await repo.createAgent(acp)).ok).toBe(true);
+		});
+
 		it('does not check the directory of an SSH agent: it lives on another machine', async () => {
 			const repo = await setup({}, { checkCwd: () => 'never exists here' });
 			const result = await repo.createAgent({

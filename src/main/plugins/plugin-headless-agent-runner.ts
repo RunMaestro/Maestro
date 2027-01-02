@@ -20,6 +20,8 @@ import { trackHeadlessAgentActivity } from '../utils/headless-agent-activity';
 import { MediaError } from './plugin-media-tools';
 import type { OriginalAttachmentReceipt } from '../../shared/plugins/media-tools';
 import { checkCustomPath } from '../agents/path-prober';
+import { resolveAgentOwnCommand } from '../../shared/maestro-lib/launch/agent-binary';
+import { isNativeOnlyProvider } from '../../shared/maestro-lib/providers/native-control';
 
 import {
 	HEADLESS_RUN_TIMEOUT_MS,
@@ -212,8 +214,17 @@ export function createPluginHeadlessAgentRunner(
 				prepared = await Promise.race([
 					(async () => {
 						if (isStopped()) return undefined;
+						// Such an agent names its own command, and the turn reports one that is missing.
+						const ownCommand =
+							local && isNativeOnlyProvider(agent.toolType)
+								? await resolveAgentOwnCommand(agent.customPath ?? '')
+								: undefined;
 						const customBinary =
-							local && agent.customPath ? await checkCustomPath(agent.customPath) : undefined;
+							ownCommand !== undefined
+								? { exists: true, path: ownCommand }
+								: local && agent.customPath
+									? await checkCustomPath(agent.customPath)
+									: undefined;
 						if (isStopped()) return undefined;
 						const detection = local
 							? customBinary
@@ -311,6 +322,7 @@ export function createPluginHeadlessAgentRunner(
 				...(turn?.permissionMode === 'readonly' ? { readOnlyMode: true } : {}),
 				...(turn?.images ? { images: turn.images } : {}),
 				customArgs: agent.customArgs,
+				...(agent.acpPresetId ? { acpPresetId: agent.acpPresetId } : {}),
 				customEnvVars: agent.customEnvVars,
 				globalEnvVars: deps.getGlobalEnvVars?.(),
 				agentConfigValues: config,

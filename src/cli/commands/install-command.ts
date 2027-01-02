@@ -8,6 +8,8 @@
 
 import { getAgentInstallInfo, toInstallPlatform } from '../../shared/agentInstall';
 import { AGENT_IDS } from '../../shared/agentIds';
+import { enabledProviderIds, providerDisabledReason } from '../../shared/providerEncoreGate';
+import { readEncoreFlags } from '../utils/encore-gate';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { ExitCode } from '../exit-codes';
 
@@ -27,9 +29,19 @@ export function installCommand(provider: string, options: InstallCommandOptions)
 
 	if (!(AGENT_IDS as readonly string[]).includes(provider)) {
 		console.error(
-			`Error: unknown provider "${provider}". Known providers: ${AGENT_IDS.filter((id) => id !== 'terminal').join(', ')}`
+			`Error: unknown provider "${provider}". Known providers: ${enabledProviderIds(
+				AGENT_IDS,
+				readEncoreFlags
+			)
+				.filter((id) => id !== 'terminal')
+				.join(', ')}`
 		);
 		process.exit(ExitCode.InvalidUsage);
+	}
+	const providerOff = providerDisabledReason(provider, readEncoreFlags);
+	if (providerOff) {
+		console.error(`Error: ${providerOff}`);
+		process.exit(ExitCode.GeneralError);
 	}
 
 	const info = getAgentInstallInfo(provider);

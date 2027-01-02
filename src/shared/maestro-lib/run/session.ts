@@ -9,6 +9,7 @@ import { cmdShellArgsRefusal, windowsShellReason } from '../launch/windows-comma
 import { isWindows } from '../../platformDetection';
 import { getAgentCapabilities } from '../providers/capabilities';
 import { getAgentDefinition } from '../providers/definitions';
+import { cliTransportRefusal } from '../providers/native-control';
 import { turnProcessSpecFromPlan, type TurnProcessSpec } from './start-turn';
 
 /**
@@ -95,6 +96,10 @@ export async function planSessionTurn(request: SessionTurnRequest): Promise<Sess
 			error: `${definition.name} cannot run a single turn without a terminal`,
 		};
 	}
+
+	// Everything planned here is a CLI run, so a provider that has none is refused.
+	const refusal = cliTransportRefusal(request.agentId);
+	if (refusal) return { ok: false, reason: 'no-batch-mode', error: refusal };
 
 	const resuming = Boolean(request.resumeSessionId);
 	if (resuming && (!capabilities.supportsResume || !definition.resumeArgs)) {

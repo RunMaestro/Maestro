@@ -109,6 +109,7 @@ describe('update_session_config', () => {
 		maestroPPath: '/opt/bin/maestro-p',
 		codexTransport: 'app-server',
 		harnessControlMode: 'native',
+		acpPresetId: 'goose',
 		bookmarked: true,
 		sessionKind: 'conversation',
 		remoteBrowserTunnel: false,
@@ -123,6 +124,15 @@ describe('update_session_config', () => {
 		expect(Object.keys(SAMPLE).sort()).toEqual([...AGENT_EDITABLE_KEYS].sort());
 		for (const key of AGENT_EDITABLE_KEYS) {
 			const reply = await update({ [key]: SAMPLE[key] });
+			// Only an ACP agent takes a preset, and this one runs Codex.
+			if (key === 'acpPresetId') {
+				expect(reply, key).toMatchObject({
+					success: false,
+					error: expect.stringContaining('An ACP preset only applies to ACP agents'),
+				});
+				expect((await stored())[key], key).toBeUndefined();
+				continue;
+			}
 			expect(reply, key).toMatchObject({ type: 'update_session_config_result', success: true });
 			expect((await stored())[key], key).toEqual(SAMPLE[key]);
 		}
@@ -157,7 +167,10 @@ describe('update_session_config', () => {
 
 	it('clears every allowlisted key on null', async () => {
 		for (const key of AGENT_EDITABLE_KEYS) {
-			expect(await update({ [key]: SAMPLE[key] }), key).toMatchObject({ success: true });
+			// This agent runs Codex, which takes no ACP preset to clear.
+			if (key !== 'acpPresetId') {
+				expect(await update({ [key]: SAMPLE[key] }), key).toMatchObject({ success: true });
+			}
 			expect(await update({ [key]: null }), key).toMatchObject({ success: true });
 			expect(key in (await stored()), key).toBe(false);
 		}

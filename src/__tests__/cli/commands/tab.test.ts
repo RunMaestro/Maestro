@@ -42,6 +42,7 @@ import {
 	tabReadOnly,
 	tabModel,
 	tabEffort,
+	tabMode,
 	tabCyberAccess,
 	tabEnterToSend,
 	tabShow,
@@ -109,13 +110,13 @@ const SESSIONS = [
  * command payload. Works across the two separate connections tab verbs open
  * (resolve owner, then send the command).
  */
-function mockTab(result: Record<string, unknown>) {
+function mockTab(result: Record<string, unknown>, sessions = SESSIONS) {
 	let captured: Record<string, unknown> = {};
 	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 		action({
 			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
 				if (payload.type === 'list_desktop_sessions') {
-					return Promise.resolve({ sessions: SESSIONS });
+					return Promise.resolve({ sessions });
 				}
 				captured = payload;
 				return Promise.resolve(result);
@@ -349,6 +350,40 @@ describe('tab commands', () => {
 		const getEnter = mockTab({ success: true });
 		await tabEnterToSend('tab-cccc', false, {});
 		expect(getEnter().configPatch).toEqual({ tabId: 'tab-cccc', enterToSend: false });
+	});
+
+	it('tab mode lists the modes of an ACP Agent tab, and sets one', async () => {
+		const modes = [
+			{ id: 'ask', name: 'ask' },
+			{ id: 'plan', name: 'Plan first' },
+		];
+		const acp = [entry('tab-acp', 'agent-3', { toolType: 'acp' })];
+		const target = { type: 'acp_tab_mode', sessionId: 'agent-3', tabId: 'tab-acp' };
+
+		const getRead = mockTab({ success: true, modes, current: 'plan' }, acp);
+		await tabMode('tab-acp', undefined, {});
+		expect(getRead()).toEqual(target);
+		expect(consoleSpy.mock.calls.map((call) => call[0])).toEqual(['  ask', '* plan  (Plan first)']);
+
+		const getSet = mockTab({ success: true, modes, current: 'ask' }, acp);
+		await tabMode('tab-acp', 'ask', {});
+		expect(getSet()).toEqual({ ...target, modeId: 'ask' });
+	});
+
+	it('tab mode shows the control characters of an agent instead of sending them', async () => {
+		const acp = [entry('tab-acp', 'agent-3', { toolType: 'acp' })];
+		const esc = String.fromCharCode(27);
+		mockTab({ success: true, modes: [{ id: 'ask', name: `${esc}[2JAsk` }], current: null }, acp);
+		await tabMode('tab-acp', undefined, {});
+		const printed = String(consoleSpy.mock.calls[0][0]);
+		expect(printed).not.toContain(esc);
+		expect(printed).toContain('U+001B');
+	});
+
+	it('tab mode refuses a tab whose provider has no modes', async () => {
+		const getPayload = mockTab({ success: true });
+		await expect(tabMode('tab-cccc', 'plan', {})).rejects.toThrow('__exit__');
+		expect(getPayload()).toEqual({});
 	});
 
 	it('clearing an override sends null so the renderer drops the field', async () => {

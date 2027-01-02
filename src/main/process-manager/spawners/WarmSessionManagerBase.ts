@@ -12,7 +12,7 @@ import {
 	stopProcess,
 } from '../../../shared/maestro-lib/control/termination';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
-import type { OmpSlashCommand } from '../../../shared/ompWorkbench';
+import type { OmpSlashCommand, OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
 
 const ABORT_SETTLE_GRACE_MS = 4_000;
 
@@ -270,12 +270,26 @@ export abstract class WarmSessionManagerBase<
 		}
 	}
 
+	/** Show an event of this process in the OMP Workbench. */
+	protected emitWorkbench(_lease: TLease, event: OmpWorkbenchRuntimeEvent): void {
+		ompWorkbenchRuntime.emit(event);
+	}
+
 	protected onLeaseClosing(_lease: TLease): void {
 		// Subclasses send protocol shutdown/abort notifications and close connections.
 	}
 
 	protected onChildExited(_lease: TLease): void {
 		// Subclasses close transport connections on unexpected child exit.
+	}
+
+	/** Close the process's stdin, which tells it that no more work comes. */
+	protected endInput(lease: TLease, _options?: { sync?: boolean; shutdown?: boolean }): void {
+		try {
+			lease.turn.child.stdin?.end();
+		} catch {
+			// Ignore already closed stdin
+		}
 	}
 
 	async closeLease(
@@ -288,7 +302,7 @@ export abstract class WarmSessionManagerBase<
 		if (this.leases.get(lease.ownerKey) === lease) {
 			this.leases.delete(lease.ownerKey);
 		}
-		ompWorkbenchRuntime.emit({
+		this.emitWorkbench(lease, {
 			sessionId: lease.lastSessionId,
 			tabId: lease.lastTabId,
 			provider: lease.provider,
@@ -297,11 +311,7 @@ export abstract class WarmSessionManagerBase<
 			warm: false,
 		});
 		this.onLeaseClosing(lease);
-		try {
-			lease.turn.child.stdin?.end();
-		} catch {
-			// Ignore already closed stdin
-		}
+		this.endInput(lease, options);
 		if (lease.turn.child.pid) {
 			stopProcess(
 				{ child: lease.turn.child },
@@ -348,7 +358,7 @@ export abstract class WarmSessionManagerBase<
 				this.leases.delete(lease.ownerKey);
 			}
 			this.onChildExited(lease);
-			ompWorkbenchRuntime.emit({
+			this.emitWorkbench(lease, {
 				sessionId: lease.lastSessionId,
 				tabId: lease.lastTabId,
 				provider: lease.provider,

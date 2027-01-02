@@ -14,6 +14,7 @@ import {
 	type AgentDefinition,
 	type AgentConfigOption,
 } from '../../../main/agents';
+import { hasOwnBinary } from '../../../main/agents/definitions';
 import { getAgentCapabilities } from '../../../main/agents/capabilities';
 import { getAgentLoginCommand } from '../../../shared/agentMetadata';
 
@@ -32,6 +33,14 @@ describe('agent-definitions', () => {
 			expect(agentIds).toContain('hermes');
 			expect(agentIds).toContain('pi');
 			expect(agentIds).toContain('omp');
+			expect(agentIds).toContain('acp');
+		});
+
+		it('gives only the ACP agent no program of its own', () => {
+			// Every other provider ships a CLI, so an empty name there is a mistake.
+			expect(AGENT_DEFINITIONS.filter((def) => !hasOwnBinary(def)).map((def) => def.id)).toEqual([
+				'acp',
+			]);
 		});
 
 		it('should have omp with batch mode and json output configuration', () => {

@@ -35,7 +35,7 @@ import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { DetailActivitySparklineCard, Kpi, MetaField, SectionHeading } from './DetailPrimitives';
-import { usageCoverageNote } from './usageCoverage';
+import { usageCoverageNote, usageFigureNote } from './usageCoverage';
 
 /** Placeholder for a value that is absent rather than zero. */
 const NO_VALUE = '-';
@@ -50,6 +50,8 @@ interface MemberRow {
 	tokens: number;
 	costUsd: number;
 	pricedQueries: number;
+	tokensReported: boolean;
+	costReported: boolean;
 	autoPercent: number | null;
 	/** Epoch ms of the agent's last query in the range, or null. */
 	lastQueryAt: number | null;
@@ -100,6 +102,8 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 				tokens: totalTokens(stats.tokens),
 				costUsd: stats.tokens.costUsd,
 				pricedQueries: stats.tokens.pricedQueries,
+				tokensReported: stats.tokens.tokensReported,
+				costReported: stats.tokens.costReported,
 				autoPercent: stats.autoPercent,
 				// The exact time of the last query. A day string turned into a
 				// timestamp read as midnight, so a query minutes ago said "13h ago".
@@ -151,6 +155,8 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 	const groupTokens = totalTokens(rollup.tokens);
 	const hasUsage = rollup.tokens.pricedQueries > 0;
 	const note = usageCoverageNote(rollup.tokens.pricedQueries, rollup.queries);
+	const figureNote = (reported: boolean) =>
+		usageFigureNote(reported, rollup.tokens.pricedQueries, rollup.queries);
 	const memberLabel = `${rollup.memberCount} ${rollup.memberCount === 1 ? 'agent' : 'agents'}`;
 
 	const headerCellClass = 'py-2 px-2 border-b';
@@ -209,17 +215,17 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 					/>
 					<Kpi
 						label="Tokens"
-						value={hasUsage ? formatTokensCompact(groupTokens) : NO_VALUE}
-						muted={!hasUsage}
-						title={note}
+						value={rollup.tokens.tokensReported ? formatTokensCompact(groupTokens) : NO_VALUE}
+						muted={!rollup.tokens.tokensReported}
+						title={figureNote(rollup.tokens.tokensReported)}
 						theme={theme}
 						testId="group-detail-tokens"
 					/>
 					<Kpi
 						label="Cost"
-						value={hasUsage ? formatCost(rollup.tokens.costUsd) : NO_VALUE}
-						muted={!hasUsage}
-						title={note}
+						value={rollup.tokens.costReported ? formatCost(rollup.tokens.costUsd) : NO_VALUE}
+						muted={!rollup.tokens.costReported}
+						title={figureNote(rollup.tokens.costReported)}
 						theme={theme}
 						testId="group-detail-cost"
 					/>
@@ -356,8 +362,8 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 								</thead>
 								<tbody>
 									{sortedRows.map((row) => {
-										const rowNote = usageCoverageNote(row.pricedQueries, row.queries);
-										const rowHasUsage = row.pricedQueries > 0;
+										const rowNote = (reported: boolean) =>
+											usageFigureNote(reported, row.pricedQueries, row.queries);
 										const isClickable = Boolean(onSelectAgent);
 										return (
 											<tr
@@ -424,22 +430,24 @@ export const GroupDetailModal = memo(function GroupDetailModal({
 													className="py-2 px-2 border-b text-right tabular-nums"
 													style={{
 														...cellStyle,
-														color: rowHasUsage ? theme.colors.textMain : theme.colors.textDim,
+														color: row.tokensReported
+															? theme.colors.textMain
+															: theme.colors.textDim,
 													}}
-													title={rowNote}
+													title={rowNote(row.tokensReported)}
 												>
-													{rowHasUsage ? formatTokensCompact(row.tokens) : NO_VALUE}
+													{row.tokensReported ? formatTokensCompact(row.tokens) : NO_VALUE}
 												</td>
 												<td
 													className="py-2 px-2 border-b text-right tabular-nums"
 													style={{
 														...cellStyle,
-														color: rowHasUsage ? theme.colors.textMain : theme.colors.textDim,
+														color: row.costReported ? theme.colors.textMain : theme.colors.textDim,
 													}}
-													title={rowNote}
+													title={rowNote(row.costReported)}
 													data-testid="group-detail-member-cost"
 												>
-													{rowHasUsage ? formatCost(row.costUsd) : NO_VALUE}
+													{row.costReported ? formatCost(row.costUsd) : NO_VALUE}
 												</td>
 												<td
 													className="py-2 px-2 border-b text-right tabular-nums"

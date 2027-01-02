@@ -49,6 +49,7 @@ import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { computePercentiles } from '../../../shared/percentiles';
 import { DetailActivitySparklineCard, Kpi, MetaField, SectionHeading } from './DetailPrimitives';
 import { TabBreakdown } from './TabBreakdown';
+import { NOT_REPORTED, orNotReported, reportedUsage } from '../../../shared/acp/usage-display';
 import { usageCoverageNote } from './usageCoverage';
 import { useDashboardResource } from './useDashboardResource';
 import { DashboardPanelState } from './DashboardPanelState';
@@ -154,6 +155,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 			// table could not estimate one either (an unknown Grok cost).
 			costUsd: t?.costUsd === null && !resolved?.estimated ? null : (resolved?.costUsd ?? 0),
 			costEstimated: resolved?.estimated ?? false,
+			tokensReported: resolved?.tokensReported ?? true,
 			note: usageCoverageNote(pricedQueries, aggregates.totalQueries),
 		};
 	}, [data, session, aggregates.totalQueries]);
@@ -164,8 +166,17 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 		const u = session.usageStats;
 		if (!hasUsage(u)) return null;
 		const { costUsd, estimated } = resolveUsageCost(u, session.customModel, session.toolType);
-		return { total: sumUsageTokens(u), costUsd, estimated };
-	}, [session.usageStats, session.customModel, session.toolType]);
+		return {
+			total: sumUsageTokens(u),
+			costUsd,
+			estimated,
+			costReported: estimated || reportedUsage(session, u).cost,
+		};
+	}, [session]);
+	const isAcp = session.toolType === 'acp';
+	/** An ACP agent that never sent usage says so. For another provider the section stays away. */
+	const nothingReported =
+		isAcp && aggregates.totalQueries > 0 && rangeUsage.pricedQueries === 0 && !lifetimeUsage;
 
 	const sourceSplit = useMemo(() => {
 		if (!events) return null;
@@ -318,6 +329,19 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 				</section>
 
 				{/* Token & cost for the selected range, from per-turn stats rows. */}
+				{nothingReported && (
+					<section>
+						<SectionHeading theme={theme}>Tokens &amp; Cost</SectionHeading>
+						<p
+							role="note"
+							className="text-xs-plus"
+							style={{ color: theme.colors.textDim }}
+							data-testid="agent-detail-usage-not-reported"
+						>
+							{NOT_REPORTED}. This agent sent no token counts and no cost to Maestro in this range.
+						</p>
+					</section>
+				)}
 				{(rangeUsage.pricedQueries > 0 || lifetimeUsage) && (
 					<section>
 						<SectionHeading theme={theme}>Tokens &amp; Cost</SectionHeading>
@@ -325,21 +349,30 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 							<div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
 								<Kpi
 									label="Total tokens"
-									value={formatTokensCompact(rangeUsage.total)}
+									value={orNotReported(
+										rangeUsage.tokensReported,
+										formatTokensCompact(rangeUsage.total)
+									)}
 									title={rangeUsage.note}
 									theme={theme}
 								/>
 								<Kpi
 									label="Input / Output"
-									value={`${formatTokensCompact(rangeUsage.inputTokens)} / ${formatTokensCompact(
-										rangeUsage.outputTokens
-									)}`}
+									value={orNotReported(
+										rangeUsage.tokensReported,
+										`${formatTokensCompact(rangeUsage.inputTokens)} / ${formatTokensCompact(
+											rangeUsage.outputTokens
+										)}`
+									)}
 									title={rangeUsage.note}
 									theme={theme}
 								/>
 								<Kpi
 									label="Cache reads"
-									value={formatTokensCompact(rangeUsage.cacheReadTokens)}
+									value={orNotReported(
+										rangeUsage.tokensReported,
+										formatTokensCompact(rangeUsage.cacheReadTokens)
+									)}
 									title={rangeUsage.note}
 									theme={theme}
 								/>
@@ -347,7 +380,9 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 									label={rangeUsage.costEstimated ? 'Est. Cost' : 'Cost'}
 									value={
 										rangeUsage.costUsd === null
-											? 'Unknown'
+											? isAcp
+												? NOT_REPORTED
+												: 'Unknown'
 											: `${rangeUsage.costEstimated ? '~' : ''}${formatCost(rangeUsage.costUsd)}`
 									}
 									title={rangeUsage.note}
@@ -364,9 +399,11 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 								<p data-testid="agent-detail-lifetime-usage">
 									Lifetime since {new Date(session.createdAt).toLocaleDateString()}:{' '}
 									{formatTokensCompact(lifetimeUsage.total)} tokens,{' '}
-									{lifetimeUsage.estimated ? '~' : ''}
-									{formatCost(lifetimeUsage.costUsd)}
-									{lifetimeUsage.estimated ? ' (est.)' : ''}
+									{lifetimeUsage.costReported
+										? `${lifetimeUsage.estimated ? '~' : ''}${formatCost(lifetimeUsage.costUsd)}${
+												lifetimeUsage.estimated ? ' (est.)' : ''
+											}`
+										: 'cost not reported'}
 								</p>
 							)}
 						</div>

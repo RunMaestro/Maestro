@@ -13,6 +13,7 @@
  */
 
 import type { AgentCapabilities } from '../../../shared/types';
+import { negotiatedCapabilitiesOf, type CapabilityAgent } from '../../../shared/acp/capabilities';
 import { agentCanReadImages } from '../../../shared/maestro-lib/providers/capabilities';
 import type { ComposerCommandMode } from '../../utils/shellCommandInput';
 import { getCachedCapabilities } from '../../hooks/agent/useAgentCapabilities';
@@ -31,6 +32,24 @@ export function flashModeratorCannotReadImages(detail?: string): void {
 		color: 'yellow',
 		...(detail ? { detail } : {}),
 	});
+}
+
+/**
+ * An ACP agent that did not say it reads images has no attach button and shows no staged
+ * image, so a pasted or dropped one would vanish. Say why, and answer true.
+ */
+export function refuseAcpAgentImage(agent: CapabilityAgent | null | undefined): boolean {
+	if (agent?.toolType !== 'acp' || agentCanReadImages(getCachedCapabilities(agent))) return false;
+	notifyCenterFlash({
+		color: 'yellow',
+		...(negotiatedCapabilitiesOf(agent)
+			? { message: 'This agent cannot read images' }
+			: {
+					message: 'Images are not available yet',
+					detail: 'Maestro learns if this agent reads images from its first turn',
+				}),
+	});
+	return true;
 }
 
 export interface ModeratorCapabilitiesState {

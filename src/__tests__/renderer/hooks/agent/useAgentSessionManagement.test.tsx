@@ -590,3 +590,25 @@ describe('useAgentSessionManagement - scoped Grok commit races', () => {
 		expect(deps.setActiveAgentSessionId).not.toHaveBeenCalled();
 	});
 });
+
+describe('useAgentSessionManagement - an ACP agent that shares no sessions', () => {
+	it('says why a conversation cannot be reopened, and reads nothing', async () => {
+		const read = vi.fn();
+		(window as any).maestro.agentSessions = { read };
+		const session = createMockSession({ id: 'acp-1', toolType: 'acp', customPath: 'my-agent' });
+		seedActiveSession(session);
+		const deps = makeDeps(session);
+		const { result } = renderHook(() => useAgentSessionManagement(deps));
+
+		let resumed: boolean | undefined;
+		await act(async () => {
+			resumed = await result.current.handleResumeSession('closed-conversation');
+		});
+
+		expect(resumed).toBe(false);
+		expect(read).not.toHaveBeenCalled();
+		expect(deps.showFlash).toHaveBeenCalledWith(
+			expect.stringContaining('Cannot reopen this conversation')
+		);
+	});
+});

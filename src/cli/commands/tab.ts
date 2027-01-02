@@ -63,8 +63,10 @@ import { formatError, formatSuccess } from '../output/formatter';
 import { asThinkingMode, nextThinkingMode, type ThinkingMode } from '../../shared/types';
 import type { ReorderTabResult } from '../../shared/reorderTab';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
+import type { AcpTabMode } from '../../shared/acp/capabilities';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { formatRelativeTime } from '../../shared/formatters';
+import { revealHiddenCharacters } from '../../shared/stringUtils';
 import type { ClosedTabCommandRequest, ClosedTabSummary } from '../../shared/closedTabCommands';
 import {
 	MESSAGE_PIN_LAST_TARGETS,
@@ -754,6 +756,54 @@ export async function tabEffort(
 				: `Set tab ${owner.tabId} effort to ${effort}`,
 		options
 	);
+}
+
+/**
+ * List the modes an ACP Agent tab can be in, or put it in one. The agent names its modes
+ * when it opens a session, and the desktop holds that session, so both go through the app.
+ */
+export async function tabMode(
+	tabId: string,
+	modeId: string | undefined,
+	options: TabMutateOptions
+): Promise<void> {
+	let entry: DesktopTabEntry;
+	let result: SimpleResult & Partial<AcpTabMode>;
+	try {
+		entry = await resolveTabEntry(tabId, options.agent);
+		if (entry.toolType !== 'acp') {
+			throw new Error(
+				`Only an ACP Agent tab has modes; tab ${entry.tabId} belongs to a ${entry.toolType} agent.`
+			);
+		}
+		result = await sendSimpleCommand<SimpleResult & Partial<AcpTabMode>>(
+			{
+				type: 'acp_tab_mode',
+				sessionId: entry.agentId,
+				tabId: entry.tabId,
+				...(modeId ? { modeId } : {}),
+			},
+			'acp_tab_mode_result'
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	const { modes = [], current = null } = result;
+	if (result.success && !modeId && !options.json) {
+		if (modes.length === 0) console.log(`No modes are known for tab ${entry.tabId}.`);
+		for (const { id, name } of modes) {
+			// The agent chose these texts, and a terminal acts on control characters.
+			const shown = revealHiddenCharacters(name === id ? id : `${id}  (${name})`).text;
+			console.log(`${id === current ? '*' : ' '} ${shown}`);
+		}
+		return;
+	}
+	reportResult(result, {
+		json: options.json,
+		successMessage: `Set tab ${entry.tabId} mode to ${modeId}`,
+		jsonExtra: { tabId: entry.tabId, agentId: entry.agentId, modes, current },
+	});
 }
 
 /**

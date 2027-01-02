@@ -19,7 +19,7 @@
  * bare binary.
  */
 
-import { checkCustomPath } from './path-prober';
+import { checkBinaryExists, checkCustomPath } from './path-prober';
 
 export interface ResolveAgentBinaryInput {
 	/** The agent's own custom path (`Session.customPath`). */
@@ -33,6 +33,28 @@ export interface ResolveAgentBinaryInput {
 	onWarn?: (message: string) => void;
 	/** Injected by tests. */
 	checkPath?: typeof checkCustomPath;
+}
+
+/**
+ * The file on this machine that a typed command runs, a path or a bare name to find on
+ * PATH, or undefined when there is none.
+ */
+export async function findAgentOwnCommand(command: string): Promise<string | undefined> {
+	const wanted = command.trim();
+	if (!wanted) return undefined;
+	const isPath = /[\\/]/.test(wanted);
+	const found = await (isPath ? checkCustomPath(wanted) : checkBinaryExists(wanted));
+	return found.exists ? found.path || wanted : undefined;
+}
+
+/**
+ * The local executable of a provider with no program of its own (`acp`), from the command
+ * its agent names. There is no provider binary to fall back to, so a command that is not
+ * found comes back as typed. The turn then fails naming it, instead of running something
+ * else.
+ */
+export async function resolveAgentOwnCommand(command: string): Promise<string> {
+	return (await findAgentOwnCommand(command)) ?? command.trim();
 }
 
 /**

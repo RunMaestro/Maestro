@@ -38,7 +38,9 @@ export function useAgentSessionsActivityEntries({
 			(!showSearchPanel && activityEntries.length === 0 && filteredSessions.length > 0);
 
 		if (shouldUpdate) {
-			setActivityEntries(filteredSessions.map((s) => ({ timestamp: s.modifiedAt })));
+			setActivityEntries(
+				filteredSessions.flatMap((s) => (s.modifiedAt ? [{ timestamp: s.modifiedAt }] : []))
+			);
 		}
 	}, [showSearchPanel, namedOnly, showAllSessions, filteredSessions, activityEntries.length]);
 

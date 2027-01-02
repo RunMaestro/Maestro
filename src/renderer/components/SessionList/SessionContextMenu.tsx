@@ -44,6 +44,7 @@ import { GitChangeCounts } from '../ui/GitChangeCounts';
 import { GitRunningBadge, PR_RUNNING_TITLE } from '../ui/GitRunningBadge';
 import { formatGitChangeSummary } from '../../../shared/gitUtils';
 import { duplicateAgentBlocker } from '../../../shared/newAgentRecord';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import type { WindowMoveTarget } from '../../utils/windowTargets';
@@ -147,6 +148,7 @@ export function SessionContextMenu({
 	// flyout must NOT auto-close on mouse-leave (it would unmount the input
 	// mid-edit), so the container's close is guarded on this being null.
 	const [renamingWindowId, setRenamingWindowId] = useState<string | null>(null);
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 
 	// Same ordering the Left Bar uses for its group headers, so the submenu
 	// reads in the order the user already scans the sidebar in.
@@ -249,7 +251,7 @@ export function SessionContextMenu({
 				Edit {noun}...
 			</button>
 
-			{duplicateAgentBlocker(session) === null && (
+			{duplicateAgentBlocker(session, encoreFeatures) === null && (
 				<button
 					type="button"
 					onClick={() => {

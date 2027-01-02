@@ -8,8 +8,9 @@
  */
 
 import { AGENT_DEFINITIONS } from '../../../agents/definitions';
+import { providerDisabledReason } from '../../../../shared/providerEncoreGate';
 import { discoverAgentModels } from '../../../agents/model-discovery';
-import { getSshRemoteById } from '../../../stores/getters';
+import { getLiveSessions, getSettingsStore, getSshRemoteById } from '../../../stores/getters';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 export async function handleListAgentModels(
@@ -26,17 +27,30 @@ export async function handleListAgentModels(
 		if (!AGENT_DEFINITIONS.some((agent) => agent.id === agentId)) {
 			throw new Error(`Unknown provider "${agentId}".`);
 		}
+		const providerOff = providerDisabledReason(agentId, () =>
+			getSettingsStore().get('encoreFeatures')
+		);
+		if (providerOff) throw new Error(providerOff);
 		const sshRemoteId =
 			typeof message.sshRemoteId === 'string' && message.sshRemoteId.trim()
 				? message.sshRemoteId.trim()
 				: undefined;
+		// An ACP agent's models are its own, so that provider is listed for one agent.
+		const agentSessionId =
+			typeof message.agentSessionId === 'string' ? message.agentSessionId.trim() : '';
+		const agent = agentSessionId
+			? getLiveSessions().find((session) => session.id === agentSessionId)
+			: undefined;
+		if (agentSessionId && agent?.toolType !== agentId) {
+			throw new Error(`Agent "${agentSessionId}" is not a ${agentId} agent.`);
+		}
 
 		const models = await discoverAgentModels(
 			{
 				getAgentDetector: () => ctx.callbacks.getDebugPackageDeps?.()?.getAgentDetector() ?? null,
 				getSshRemote: getSshRemoteById,
 			},
-			{ agentId, forceRefresh: message.refresh === true, sshRemoteId }
+			{ agentId, forceRefresh: message.refresh === true, sshRemoteId, agent }
 		);
 		ctx.send(client, {
 			type,
