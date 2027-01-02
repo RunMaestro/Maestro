@@ -538,6 +538,31 @@ describe('PeerMirrorService', () => {
 		expect(h.service.snapshot().peers[0].agents).toHaveLength(1);
 	});
 
+	// Automatic Federation starts a host again only for `host-down` (`ensureHost()`): a host that
+	// crashed while connected used to read `lost` and stayed down.
+	it.each(['not-running', 'host-gone'] as const)(
+		'says host-down, whatever the client reports after it, when a connected host is gone (%s)',
+		async (code) => {
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 100 });
+			a.emitLease({
+				status: 'down',
+				error: new SshForwardError(code, 'No maestro-cli host is running on a.'),
+				attempt: 1,
+				retryInMs: 1000,
+			});
+			a.emit({ type: 'host.lost', reason: 'gave up' });
+			expect(h.service.peers()[0]).toMatchObject({
+				connection: 'host-down',
+				error: 'No maestro-cli host is running on a.',
+				agentCount: 1,
+			});
+		}
+	);
+
 	it('reads a transcript lazily, serves a second read from cache, and re-reads a stale tab', async () => {
 		const a = fakeHost('a');
 		const h = harness([remoteOf('a')], { a });

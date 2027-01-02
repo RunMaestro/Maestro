@@ -37,6 +37,7 @@ import {
 import { liveTurnKey, type LiveTurn } from '../../shared/maestro-lib/client/live-turn';
 import {
 	hostReportIsCurrent,
+	isLinkGivenUp,
 	type PeerMirrorConnection,
 } from '../../shared/maestro-lib/client/peer-mirror';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
@@ -97,14 +98,14 @@ const linkErrors = new Map<string, { since: number; error: AgentError }>();
 /**
  * The error a hosted record's running turns end with while the link to its host is down, or
  * undefined while it is up. Down: an outage of the agent's remote is confirmed (ssh itself, or the
- * host behind it), or the mirror gave the connection up (`lost`). A reconnect in progress is not
+ * host behind it), or the mirror gave the connection up (`isLinkGivenUp()`). A reconnect in progress is not
  * down yet: the client may resume and the turn with it. Connected is up, whatever outage is still
  * on record: an SSH-cause outage clears only on its own re-probe, and the host's report while
  * connected is the real state of its turns.
  */
 export function hostLinkLostError(session: Session, link: HostLink): AgentError | undefined {
 	const outage = useSshOutageStore.getState().outages[link.remoteId]?.event;
-	if (link.connection === 'connected' || (!outage && link.connection !== 'lost')) {
+	if (link.connection === 'connected' || (!outage && !isLinkGivenUp(link.connection))) {
 		linkErrors.delete(session.id);
 		return undefined;
 	}

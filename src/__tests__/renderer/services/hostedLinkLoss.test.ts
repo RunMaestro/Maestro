@@ -263,12 +263,15 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 		expect(record()).toBe(before);
 	});
 
-	it('also ends the tab when the mirror gives the connection up', () => {
-		hostReports('busy', 'lost');
-		syncHostedAgents();
-		expect(tab().state).toBe('idle');
-		expect(tab().agentError?.source).toBe('host-link');
-	});
+	it.each(['lost', 'host-down'] as const)(
+		'also ends the tab when the link is given up (%s)',
+		(connection) => {
+			hostReports('busy', connection);
+			syncHostedAgents();
+			expect(tab().state).toBe('idle');
+			expect(tab().agentError?.source).toBe('host-link');
+		}
+	);
 
 	it('draws one link card for one cut, reworded when the outage is confirmed after the connection was lost (R12)', () => {
 		const linkNotes = () => tab().logs.filter((entry) => entry.agentError?.source === 'host-link');
