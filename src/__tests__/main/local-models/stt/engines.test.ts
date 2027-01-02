@@ -13,13 +13,14 @@ const store = vi.hoisted(() => ({ installed: true }));
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/maestro-test' } }));
 vi.mock('../../../../main/local-models/model-store', () => ({
 	isInstalled: vi.fn(async () => store.installed),
-	modelFilePath: (id: string, relative: string) => `/models/${id}/${relative}`,
+	modelDir: (id: string) => `/models/${id}`,
 }));
 
 import {
 	hasSpeechToTextEngine,
 	resolveInstalledSpeechToTextModel,
 } from '../../../../main/local-models/stt/engines';
+import { HostedSpeechToTextEngine } from '../../../../main/local-models/stt/hosted-engine';
 import { PARAKEET_MAX_SAMPLES } from '../../../../main/local-models/stt/parakeet/engine';
 import { WHISPER_MAX_SAMPLES } from '../../../../main/local-models/stt/whisper/engine';
 import {
@@ -46,6 +47,11 @@ describe('speech-to-text engine bindings', () => {
 		expect(parakeet.maxSamples).toBe(PARAKEET_MAX_SAMPLES);
 		expect(whisper.maxSamples).toBe(WHISPER_MAX_SAMPLES);
 		expect(parakeet.entry.id).toBe(PARAKEET_TDT_V2_ID);
+	});
+
+	it('builds an engine that runs outside the app', async () => {
+		const model = await resolveInstalledSpeechToTextModel(WHISPER_BASE_EN_ID, 'test');
+		expect(await model.createEngine()).toBeInstanceOf(HostedSpeechToTextEngine);
 	});
 
 	it('refuses a model that is not a speech-to-text model, by name', async () => {

@@ -23,7 +23,7 @@
 
 import { OPENWAKEWORD_BASE_ID } from '../../../shared/local-models/model-catalog';
 import { modelFilePath } from '../../local-models/model-store';
-import { loadOnnxWorkerRuntime } from '../../local-models/runtime/onnx-worker-session';
+import { loadOnnxHostRuntime } from '../../local-models/runtime/onnx-host';
 import {
 	ALWAYS_ON_ONNX_SESSION_OPTIONS,
 	type OnnxSessionOptions,
@@ -100,7 +100,7 @@ export interface WakeFrontEndModels {
 /**
  * Load the runtime and both graphs, or null when either is missing.
  *
- * Each graph runs in its own worker thread. The runtime's promise API infers
+ * The graphs run in one ONNX host process. The runtime's promise API infers
  * synchronously, so on the main thread these graphs took a fifth of its busy
  * time for as long as hands-free was on.
  *
@@ -111,7 +111,7 @@ export interface WakeFrontEndModels {
 export async function loadWakeFrontEndModels(): Promise<WakeFrontEndModels | null> {
 	let ort: OnnxRuntime;
 	try {
-		ort = (await loadOnnxWorkerRuntime(WAKE_WORD_PROVIDER_ID)) as OnnxRuntime;
+		ort = (await loadOnnxHostRuntime(WAKE_WORD_PROVIDER_ID)) as OnnxRuntime;
 	} catch (err) {
 		logger.info(`Wake word runtime unavailable: ${(err as Error).message}`, LOG_CONTEXT);
 		return null;
@@ -129,7 +129,7 @@ export async function loadWakeFrontEndModels(): Promise<WakeFrontEndModels | nul
 		return { ort, mel, embedding };
 	} catch (err) {
 		logger.info(`Wake word models unavailable: ${(err as Error).message}`, LOG_CONTEXT);
-		// The first graph may already hold a worker thread.
+		// The first graph may already hold a host process.
 		await mel?.release?.();
 		return null;
 	}

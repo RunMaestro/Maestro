@@ -33,8 +33,8 @@ const graphs = vi.hoisted(() => ({
 	failOpen: false,
 }));
 
-vi.mock('../../../../main/local-models/runtime/onnx-worker-session', () => ({
-	loadOnnxWorkerRuntime: vi.fn(async () => ({
+vi.mock('../../../../main/local-models/runtime/onnx-host', () => ({
+	loadOnnxHostRuntime: vi.fn(async () => ({
 		Tensor: class {
 			constructor(
 				_type: string,

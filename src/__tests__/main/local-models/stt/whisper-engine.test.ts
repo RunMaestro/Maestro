@@ -30,12 +30,8 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:fs/promises')>()),
 	readFile: vi.fn(),
 }));
-vi.mock('../../../../main/local-models/model-store', () => ({
-	isInstalled: vi.fn(async () => true),
-	modelFilePath: (id: string, relative: string) => path.join(modelRoot, id, relative),
-}));
 
-import { resolveInstalledSpeechToTextModel } from '../../../../main/local-models/stt/engines';
+import { createSpeechToTextEngine } from '../../../../main/local-models/stt/bindings';
 import { ONNX_SESSION_OPTIONS } from '../../../../main/local-models/runtime/onnx-types';
 
 import {
@@ -270,8 +266,11 @@ describe('WhisperEngine', () => {
 							specialTokens: WHISPER_MULTILINGUAL_SPECIAL_TOKENS,
 						})
 					);
-					const model = await resolveInstalledSpeechToTextModel(modelId, 'dictation');
-					const engine = await model.createEngine();
+					const engine = await createSpeechToTextEngine(
+						modelId,
+						path.join(modelRoot, modelId),
+						'dictation'
+					);
 					const fake = fakeOnnx([0, 3, 50257], [], geometry);
 					await engine.load(fake.module);
 					try {
@@ -317,8 +316,11 @@ describe('WhisperEngine', () => {
 					multilingual ? { specialTokens: WHISPER_MULTILINGUAL_SPECIAL_TOKENS } : {}
 				)
 			);
-			const model = await resolveInstalledSpeechToTextModel(modelId, 'dictation');
-			const engine = await model.createEngine();
+			const engine = await createSpeechToTextEngine(
+				modelId,
+				path.join(modelRoot, modelId),
+				'dictation'
+			);
 			const fake = fakeOnnx(
 				[0, 3, eos],
 				multilingual
@@ -357,8 +359,11 @@ describe('WhisperEngine', () => {
 			vi.mocked(readFile).mockResolvedValue(
 				tokenizerFor(pieces, { specialTokens: WHISPER_MULTILINGUAL_SPECIAL_TOKENS })
 			);
-			const model = await resolveInstalledSpeechToTextModel('whisper-small', 'dictation');
-			const engine = await model.createEngine();
+			const engine = await createSpeechToTextEngine(
+				'whisper-small',
+				path.join(modelRoot, 'whisper-small'),
+				'dictation'
+			);
 			const sequence =
 				boundary === 'budget'
 					? Array.from({ length: 60 }, (_, i) => 5000 + i)

@@ -44,8 +44,9 @@ const ENGINE_FUNCTIONS = new Set([
 const ENGINE_CLASSES = new Set([
 	'LocalTextEngine',
 	'LlamaTextSession',
+	'HostedSpeechToTextEngine',
 	'OnnxEncoderPool',
-	'OnnxWorkerSession',
+	'OnnxHostSession',
 	'SpeechToTextPool',
 ]);
 
@@ -109,9 +110,13 @@ export const ALLOWED = {
 		uses: ['LlamaTextSession'],
 	},
 	[`${LM}/runtime/load-runtime.ts`]: { why: 'Defines the loader.', uses: ['loadLocalRuntime'] },
-	[`${LM}/runtime/onnx-worker-session.ts`]: {
+	[`${LM}/runtime/onnx-host.ts`]: {
 		why: 'The ONNX engine itself.',
-		uses: ['loadLocalRuntime', 'OnnxWorkerSession'],
+		uses: ['loadLocalRuntime', 'OnnxHostSession'],
+	},
+	[`${LM}/stt/engines.ts`]: {
+		why: 'Builds the engine the speech-to-text pool holds.',
+		uses: ['HostedSpeechToTextEngine'],
 	},
 	[`${LM}/endpoint-client.ts`]: {
 		why: 'The client for the servers the user added.',

@@ -25,8 +25,8 @@ const create = vi.fn(async () => ({
 	run: vi.fn(),
 	release,
 }));
-vi.mock('../../../../main/local-models/runtime/onnx-worker-session', () => ({
-	loadOnnxWorkerRuntime: vi.fn(async () => ({ InferenceSession: { create }, Tensor: class {} })),
+vi.mock('../../../../main/local-models/runtime/onnx-host', () => ({
+	loadOnnxHostRuntime: vi.fn(async () => ({ InferenceSession: { create }, Tensor: class {} })),
 }));
 
 import { loadWakeFrontEndModels } from '../../../../main/acappella/wake/wake-front-end';

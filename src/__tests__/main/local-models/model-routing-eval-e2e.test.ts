@@ -87,6 +87,11 @@ vi.mock('electron', () => ({
 	app: { getPath: () => DATA_DIR },
 	safeStorage: { isEncryptionAvailable: () => false },
 }));
+vi.mock('../../../main/utils/worker-isolation', async (importOriginal) =>
+	(await import('../../helpers/onnxHostProcess')).workerIsolationWithBuiltOnnxHost(
+		await importOriginal<typeof import('../../../main/utils/worker-isolation')>()
+	)
+);
 vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({
 		get: (key: string, fallback?: unknown) => (settings.has(key) ? settings.get(key) : fallback),

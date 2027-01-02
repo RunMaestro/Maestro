@@ -624,9 +624,10 @@ installed and of the right kind (`resolveInstalledEncoder`), ONNX Runtime throug
 `loadLocalRuntime`, the graph opened from its install location (so an external `.onnx_data` file
 resolves), and the model's tokenizer. Sessions are one per model, several may be resident (encoders
 are tens to hundreds of MB, not gigabytes), and each is freed after 5 idle minutes. A model of
-500 MiB or more (the DeBERTa classifier) is freed after 1 idle minute: its weights count against
-the main process (two resident classifiers measured about 840 MB), and it reopens in its worker in
-about a second. Work on one model is serialized through a keyed queue; different models run
+500 MiB or more (the DeBERTa classifier) is freed after 1 idle minute: two resident
+classifiers measured about 840 MB, and it reopens in about a second. Every graph runs in a child
+process (`loadOnnxHostRuntime`), never in main: a native abort there fails one call instead of
+ending the app, and the next call reopens the graph. Work on one model is serialized through a keyed queue; different models run
 concurrently. Inputs are fed by the
 names the graph declares (`encoderFeeds`): BERT takes `token_type_ids` and Gemma does not, and a
 graph asking for anything else is refused by name.

@@ -12,8 +12,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../../../../main/local-models/runtime/load-runtime', () => ({
 	loadLocalRuntime: vi.fn(),
 }));
+vi.mock('../../../../main/local-models/runtime/onnx-host', () => ({
+	loadOnnxHostRuntime: vi.fn(),
+}));
 
 import { loadLocalRuntime } from '../../../../main/local-models/runtime/load-runtime';
+import { loadOnnxHostRuntime } from '../../../../main/local-models/runtime/onnx-host';
 import { LocalModelError } from '../../../../main/local-models/errors';
 import {
 	loadVoiceRuntime,
@@ -35,18 +39,28 @@ function coreError(): LocalModelError {
 describe('voice runtime adapter', () => {
 	beforeEach(() => {
 		vi.mocked(loadLocalRuntime).mockReset();
+		vi.mocked(loadOnnxHostRuntime).mockReset();
 	});
 
 	it('passes a loaded module straight through', async () => {
 		const module = { InferenceSession: {} };
 		vi.mocked(loadLocalRuntime).mockResolvedValue(module);
 
-		await expect(loadVoiceRuntime('onnx', 'local-parakeet')).resolves.toBe(module);
-		expect(loadLocalRuntime).toHaveBeenCalledWith('onnx', 'local-parakeet');
+		await expect(loadVoiceRuntime('llama', 'local-brain')).resolves.toBe(module);
+		expect(loadLocalRuntime).toHaveBeenCalledWith('llama', 'local-brain');
+	});
+
+	it('runs ONNX in a host process, never on the runtime loaded in the app', async () => {
+		const hosted = { InferenceSession: {} } as never;
+		vi.mocked(loadOnnxHostRuntime).mockResolvedValue(hosted);
+
+		await expect(loadVoiceRuntime('onnx', 'local-kokoro')).resolves.toBe(hosted);
+		expect(loadOnnxHostRuntime).toHaveBeenCalledWith('local-kokoro');
+		expect(loadLocalRuntime).not.toHaveBeenCalled();
 	});
 
 	it('restates a core failure as an unavailable voice provider error', async () => {
-		vi.mocked(loadLocalRuntime).mockRejectedValue(coreError());
+		vi.mocked(loadOnnxHostRuntime).mockRejectedValue(coreError());
 
 		const caught: unknown = await loadVoiceRuntime('onnx', 'local-parakeet').catch((e) => e);
 
@@ -61,7 +75,7 @@ describe('voice runtime adapter', () => {
 
 	it('lets anything that is not a core failure through untouched, so bugs reach Sentry as bugs', async () => {
 		const bug = new TypeError('undefined is not a function');
-		vi.mocked(loadLocalRuntime).mockRejectedValue(bug);
+		vi.mocked(loadOnnxHostRuntime).mockRejectedValue(bug);
 
 		await expect(loadVoiceRuntime('onnx', 'local-parakeet')).rejects.toBe(bug);
 	});

@@ -670,6 +670,25 @@ describe('KokoroTtsProvider', () => {
 		});
 	});
 
+	it('opens no graph when the voice pack cannot be read', async () => {
+		const create = vi.fn();
+		const provider = new KokoroTtsProvider({
+			phonemize,
+			loadRuntime: async () => ({ InferenceSession: { create }, Tensor: class {} }) as never,
+			modelPath: '/tmp/kokoro.onnx',
+			voicePackPath: '/tmp/voice.bin',
+			readVoicePack: async () => {
+				throw new Error('ENOENT');
+			},
+		});
+
+		await expect(collect(provider.speak('Hello.', { utteranceId: 'u1' }))).rejects.toMatchObject({
+			kind: 'unavailable',
+		});
+		// An open graph holds a process, which nothing would have released.
+		expect(create).not.toHaveBeenCalled();
+	});
+
 	it('synthesises one chunk per sentence at the model rate', async () => {
 		const runtime = onnxRuntime();
 		const provider = new KokoroTtsProvider({

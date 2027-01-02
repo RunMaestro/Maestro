@@ -110,7 +110,7 @@ const realImport: (specifier: string) => Promise<unknown> = new Function(
  * A downloaded runtime is imported by absolute path, and ESM `import()` takes a
  * URL: `/Users/...` happens to parse as one, `C:\Users\...` does not (Node
  * rejects the `c:` scheme), so the path goes through `pathToFileURL` first.
- * Also used by an encoder worker after the core loader has validated its entry
+ * Also used by the host processes after the core loader has validated its entry
  * on main. Keeping that import here preserves the single native import path.
  */
 export const importNativeRuntimeEntry = (specifier: string): Promise<unknown> =>

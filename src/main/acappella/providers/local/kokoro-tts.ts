@@ -224,11 +224,11 @@ export class KokoroTtsProvider implements TtsProvider {
 			this.voicePackPathOverride ?? modelFilePath(KOKORO_82M_ID, BUNDLED_VOICE.file);
 
 		try {
+			// The pack first: it is a small file, and an open graph holds a process.
+			this.voicePack = await this.readVoicePack(voicePath);
 			this.session = await module.InferenceSession.create(modelPath, ONNX_SESSION_OPTIONS);
 			this.tensorFactory = module.Tensor;
-			this.voicePack = await this.readVoicePack(voicePath);
 		} catch (error) {
-			this.session = null;
 			throw new VoiceProviderError(
 				`The Kokoro voice could not be opened. Re-verify it in ${modelsSettingsLocation('library')}.`,
 				{ kind: 'unavailable', providerId: this.id, cause: error }

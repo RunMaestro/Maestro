@@ -4,8 +4,9 @@
  * Parakeet and Whisper are different models with the same shape at this seam:
  * each opens a few ONNX graphs and transcribes a BUFFER of 16 kHz mono audio.
  * The inference lives beside this file (`parakeet/engine.ts`,
- * `whisper/engine.ts`); this is the one table that binds a catalog model id to
- * its engine, its files, and the longest buffer one pass accepts.
+ * `whisper/engine.ts`) and `bindings.ts` is the one table that binds a catalog
+ * model id to its engine, its files, and the longest buffer one pass accepts.
+ * The engine itself runs in an ONNX host process, never in the app's.
  *
  * One table, because three consumers open these models (a voice session's
  * recogniser, the transcription wake word, a dictated clip) and they must not
@@ -13,23 +14,16 @@
  * pool in `speech-to-text.ts`, never directly.
  */
 
-import { readFile } from 'node:fs/promises';
-
-import {
-	getLocalModel,
-	PARAKEET_TDT_V2_ID,
-	WHISPER_BASE_EN_ID,
-	WHISPER_BASE_ID,
-	WHISPER_SMALL_ID,
-} from '../../../shared/local-models/model-catalog';
+import { getLocalModel } from '../../../shared/local-models/model-catalog';
 import type { LocalModelEntry } from '../../../shared/local-models/types';
 import { LocalModelError } from '../errors';
-import { isInstalled, modelFilePath } from '../model-store';
+import { isInstalled, modelDir } from '../model-store';
 import type { OnnxModule } from '../runtime/onnx-types';
 import { runtimeSetupLocation } from '../runtime/runtime-consumers';
-import { ParakeetEngine, PARAKEET_MAX_SAMPLES } from './parakeet/engine';
-import { WhisperEngine, WHISPER_MAX_SAMPLES } from './whisper/engine';
-import { WHISPER_MULTILINGUAL_SPECIAL_TOKENS } from './whisper/tokenizer';
+import { speechToTextMaxSamples } from './bindings';
+import { HostedSpeechToTextEngine } from './hosted-engine';
+
+export { hasSpeechToTextEngine } from './bindings';
 
 /** Options belong to one decode, never to the shared resident engine. */
 export interface SpeechToTextDecodeOptions {
@@ -45,71 +39,6 @@ export interface SpeechToTextEngine {
 	unload(): Promise<void>;
 	/** Transcribe 16 kHz mono audio. Returns trimmed text, empty for nothing. */
 	transcribe(audio: Float32Array, options?: SpeechToTextDecodeOptions): Promise<string>;
-}
-
-interface SpeechToTextBinding {
-	/** The longest buffer one pass accepts, in samples at 16 kHz. */
-	readonly maxSamples: number;
-	/** Build the engine over the model's files. `file` resolves a catalog path. */
-	create(file: (relative: string) => string, consumerId: string): Promise<SpeechToTextEngine>;
-}
-
-/**
- * The catalog files each engine loads, by their path inside the model
- * directory. Named here rather than inlined so the set a decode needs and the
- * set the catalog downloads can be compared at a glance when either changes.
- */
-const BINDINGS: Readonly<Record<string, SpeechToTextBinding>> = Object.freeze({
-	[PARAKEET_TDT_V2_ID]: {
-		maxSamples: PARAKEET_MAX_SAMPLES,
-		create: async (file, consumerId) =>
-			new ParakeetEngine({
-				preprocessorPath: file('nemo128.onnx'),
-				encoderPath: file('encoder-model.int8.onnx'),
-				decoderJointPath: file('decoder_joint-model.int8.onnx'),
-				vocabText: await readFile(file('vocab.txt'), 'utf8'),
-				consumerId,
-			}),
-	},
-	[WHISPER_BASE_EN_ID]: {
-		// One encoder pass covers a fixed 30 s window.
-		maxSamples: WHISPER_MAX_SAMPLES,
-		create: async (file, consumerId) =>
-			new WhisperEngine({
-				encoderPath: file('onnx/encoder_model.onnx'),
-				decoderPath: file('onnx/decoder_model_merged_q4.onnx'),
-				tokenizerJson: await readFile(file('tokenizer.json'), 'utf8'),
-				consumerId,
-			}),
-	},
-	[WHISPER_BASE_ID]: {
-		maxSamples: WHISPER_MAX_SAMPLES,
-		create: async (file, consumerId) =>
-			new WhisperEngine({
-				encoderPath: file('onnx/encoder_model.onnx'),
-				decoderPath: file('onnx/decoder_model_merged_q4.onnx'),
-				tokenizerJson: await readFile(file('tokenizer.json'), 'utf8'),
-				specialTokens: WHISPER_MULTILINGUAL_SPECIAL_TOKENS,
-				consumerId,
-			}),
-	},
-	[WHISPER_SMALL_ID]: {
-		maxSamples: WHISPER_MAX_SAMPLES,
-		create: async (file, consumerId) =>
-			new WhisperEngine({
-				encoderPath: file('onnx/encoder_model.onnx'),
-				decoderPath: file('onnx/decoder_model_merged_q4.onnx'),
-				tokenizerJson: await readFile(file('tokenizer.json'), 'utf8'),
-				geometry: { layers: 12, heads: 12, headDim: 64 },
-				specialTokens: WHISPER_MULTILINGUAL_SPECIAL_TOKENS,
-				consumerId,
-			}),
-	},
-});
-
-/** Whether this build has an engine for a catalog speech-to-text model. */
-export function hasSpeechToTextEngine(modelId: string): boolean {
-	return Object.prototype.hasOwnProperty.call(BINDINGS, modelId);
 }
 
 /** An installed speech-to-text model, ready to have its engine built. */
@@ -133,8 +62,8 @@ export async function resolveInstalledSpeechToTextModel(
 	consumerId: string
 ): Promise<InstalledSpeechToTextModel> {
 	const entry = getLocalModel(modelId);
-	const binding = hasSpeechToTextEngine(modelId) ? BINDINGS[modelId] : undefined;
-	if (!entry || entry.kind !== 'stt' || !binding) {
+	const maxSamples = speechToTextMaxSamples(modelId);
+	if (!entry || entry.kind !== 'stt' || maxSamples === undefined) {
 		throw new LocalModelError(`"${modelId}" is not a local speech-to-text model.`, {
 			code: 'model-unsupported',
 			recovery: 'Choose a speech-to-text model from the Local Models catalog.',
@@ -157,7 +86,8 @@ export async function resolveInstalledSpeechToTextModel(
 	}
 	return {
 		entry,
-		maxSamples: binding.maxSamples,
-		createEngine: () => binding.create((relative) => modelFilePath(modelId, relative), consumerId),
+		maxSamples,
+		createEngine: async () =>
+			new HostedSpeechToTextEngine({ modelId, modelDir: modelDir(modelId), consumerId }),
 	};
 }

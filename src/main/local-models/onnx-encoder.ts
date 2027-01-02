@@ -17,8 +17,8 @@
  *     {@link DEFAULT_ENCODER_IDLE_UNLOAD_MS} without a call. Semantic search is
  *     bursty: an index pass, then nothing for an hour. A large graph
  *     ({@link LARGE_ENCODER_BYTES} and up) leaves after
- *     {@link LARGE_ENCODER_IDLE_UNLOAD_MS}: its memory counts against the app,
- *     and it reopens in its worker in about a second.
+ *     {@link LARGE_ENCODER_IDLE_UNLOAD_MS}: its process holds hundreds of MB,
+ *     and it reopens in about a second.
  *
  * Work on one model is serialized through a keyed queue (a load, the runs that
  * follow it, and an idle unload can never interleave); different models run
@@ -32,7 +32,7 @@ import type { LocalEncoderGraph, LocalModelEntry } from '../../shared/local-mode
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { LocalModelError } from './errors';
 import { isInstalled, modelFilePath } from './model-store';
-import { loadOnnxWorkerRuntime } from './runtime/onnx-worker-session';
+import { loadOnnxHostRuntime } from './runtime/onnx-host';
 import type { OnnxModule, OnnxSession, OnnxTensor } from './runtime/onnx-types';
 import { VARIABLE_SHAPE_ONNX_SESSION_OPTIONS } from './runtime/onnx-types';
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
@@ -152,7 +152,7 @@ export class OnnxEncoderPool {
 	constructor(options: OnnxEncoderPoolOptions = {}) {
 		this.idleUnloadMs = options.idleUnloadMs ?? DEFAULT_ENCODER_IDLE_UNLOAD_MS;
 		this.loadRuntime =
-			options.loadRuntime ?? ((_id, consumerId) => loadOnnxWorkerRuntime(consumerId));
+			options.loadRuntime ?? ((_id, consumerId) => loadOnnxHostRuntime(consumerId));
 		this.resolveModel = options.resolveModel ?? resolveInstalledEncoder;
 		this.loadTokenizer = options.loadTokenizer ?? loadTokenizer;
 	}
@@ -224,7 +224,7 @@ export class OnnxEncoderPool {
 		try {
 			// An external-weights graph (`.onnx_data`) is opened by a path relative
 			// to the graph, so the graph is always opened from its install location.
-			// Keep encoder pools from consuming every physical core. The worker
+			// Keep encoder pools from consuming every physical core. The host process
 			// isolates native inference from main; this cap also leaves CPU for UI.
 			session = await ort.InferenceSession.create(installed.modelPath, {
 				...VARIABLE_SHAPE_ONNX_SESSION_OPTIONS,

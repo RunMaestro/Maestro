@@ -16,6 +16,7 @@ import type { NativeRuntimeId } from '../../../../shared/local-models/native-run
 import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
 import { isLocalModelError, type LocalModelError } from '../../../local-models/errors';
 import { loadLocalRuntime } from '../../../local-models/runtime/load-runtime';
+import { loadOnnxHostRuntime } from '../../../local-models/runtime/onnx-host';
 
 /** A core Local Models failure, restated as the voice provider that hit it. */
 export function voiceErrorFromLocalModel(
@@ -42,6 +43,8 @@ export async function loadVoiceRuntime<T>(
 	providerId: string
 ): Promise<T> {
 	try {
+		// ONNX graphs never run in the app's own process: see `onnx-host-entry.ts`.
+		if (runtimeId === 'onnx') return (await loadOnnxHostRuntime(providerId)) as T;
 		return await loadLocalRuntime<T>(runtimeId, providerId);
 	} catch (error) {
 		if (isLocalModelError(error)) throw voiceErrorFromLocalModel(error, providerId);

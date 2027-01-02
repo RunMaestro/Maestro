@@ -40,6 +40,11 @@ const DATA_DIR =
 vi.mock('electron', () => ({
 	app: { getPath: () => DATA_DIR },
 }));
+vi.mock('../../../../main/utils/worker-isolation', async (importOriginal) =>
+	(await import('../../../helpers/onnxHostProcess')).workerIsolationWithBuiltOnnxHost(
+		await importOriginal<typeof import('../../../../main/utils/worker-isolation')>()
+	)
+);
 
 import { installLocalModel, verifyLocalModel } from '../../../../main/local-models/service';
 import { __setNativeImporter } from '../../../../main/local-models/runtime/native-loader';
