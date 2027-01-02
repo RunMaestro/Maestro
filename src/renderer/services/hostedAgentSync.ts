@@ -89,6 +89,7 @@ import {
 	hostedCutsKept,
 	noteHostedTurnsCut,
 	pruneHostedLinkLoss,
+	noteHostAway,
 	settleCutHostedTurns,
 	cutTurnUndecided,
 	type HostLink,
@@ -413,6 +414,7 @@ export function syncHostedAgents(): void {
 		if (!readOnlyProjection) {
 			if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
 			else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
+			if (!hosted.connected) noteHostAway(session.id);
 			// A tab opened here while the host was down is made there once the link is back (R15).
 			if (hosted.connected) {
 				createPendingHostTabs(session);
