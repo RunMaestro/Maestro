@@ -31,6 +31,7 @@ env:
 jobs:
   lint-and-format:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -99,6 +100,7 @@ jobs:
             shard: 6
             shards: 6
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
