@@ -529,6 +529,40 @@ describe('ClaudePlanUsage - hide/show accounts', () => {
 		expect(screen.queryByTestId('claude-plan-account-work')).toBeNull();
 		expect(screen.getByTestId('claude-plan-show-all')).toHaveTextContent('Show all (1)');
 	});
+
+	it('leaves hidden accounts out of the footer totals, even while they are revealed', () => {
+		const account = (key: string, percent: number) => ({
+			sampledAt: '2026-05-15T00:00:00.000Z',
+			configDirKey: key,
+			authState: 'authenticated',
+			session: { percent },
+			weekAllModels: { percent },
+			weekSonnetOnly: { percent },
+		});
+		seedSnapshots({
+			'/Users/me/.claude': account('/Users/me/.claude', 30),
+			'/Users/me/.claude-work': account('/Users/me/.claude-work', 90),
+			'/Users/me/.claude-old': {
+				...account('/Users/me/.claude-old', 0),
+				authState: 'unauthenticated',
+			},
+		});
+		const footer = () => useFooterSummaryStore.getState().summaries['anthropic-usage']?.text ?? '';
+		render(<ClaudePlanUsage theme={theme} />);
+		expect(footer()).toContain('3 accounts');
+		expect(footer()).toContain('1 needs login');
+		expect(footer()).toContain('peak window 90%');
+
+		fireEvent.click(screen.getByTestId('claude-plan-visibility-work'));
+		fireEvent.click(screen.getByTestId('claude-plan-visibility-old'));
+		expect(footer()).toMatch(/^1 account\b/);
+		expect(footer()).not.toContain('needs login');
+		expect(footer()).toContain('peak window 30%');
+
+		fireEvent.click(screen.getByTestId('claude-plan-show-all'));
+		expect(footer()).toMatch(/^1 account\b/);
+		expect(footer()).toContain('peak window 30%');
+	});
 });
 
 describe('ClaudePlanUsage - stale row chip', () => {
