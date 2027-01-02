@@ -257,6 +257,50 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 		expect(forceRefreshMock).toHaveBeenCalledTimes(1);
 	});
 
+	it.each(['docked', 'floating'])(
+		'closes Workspace Posture before parking %s Crew HQ on Escape',
+		(mode) => {
+			const onClose = vi.fn();
+			useCrewStore.setState({
+				posture: {
+					workspaceId: 'ws-posture',
+					rigor: 'full',
+					autonomy: 'strategic',
+					personaRigorOverrides: {},
+					persistenceTarget: 'maestro-cache',
+					source: 'default',
+					updatedAtMs: null,
+					updatedBy: null,
+				},
+				postureLoading: false,
+			});
+			renderWithLayerStack(
+				<CrewModal
+					theme={mockTheme}
+					isOpen
+					onClose={onClose}
+					rosterTabSlot={<div>Roster content</div>}
+				/>
+			);
+			if (mode === 'floating') fireEvent.click(screen.getByTestId('crew-float-toggle'));
+			fireEvent.click(screen.getByTestId('crew-modal-tabs-roster'));
+
+			const trigger = screen.getByTestId('crew-posture-compact-trigger');
+			fireEvent.click(trigger);
+			const autonomyOption = screen.getByTestId('crew-posture-autonomy-control-strategic');
+			autonomyOption.focus();
+			fireEvent.keyDown(autonomyOption, { key: 'Escape' });
+
+			expect(screen.queryByTestId('crew-posture-compact-popover')).toBeNull();
+			expect(screen.getByText('Roster content')).toBeTruthy();
+			expect(document.activeElement).toBe(trigger);
+			expect(onClose).not.toHaveBeenCalled();
+
+			fireEvent.keyDown(trigger, { key: 'Escape' });
+			expect(onClose).toHaveBeenCalledTimes(1);
+		}
+	);
+
 	it('executes the 5-rung capture-phase Escape ladder before parking Crew HQ', () => {
 		const onClose = vi.fn();
 		useCrewStore.setState({

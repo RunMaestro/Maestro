@@ -423,6 +423,9 @@ export const MODAL_PRIORITIES = {
 	/** Crew HQ persona dossier detail sub-modal (above CREW_HQ so Escape unwinds Dossier -> Crew HQ) */
 	CREW_DOSSIER_DETAIL: 549,
 
+	/** Workspace Posture popover, above Crew HQ but below its sub-modals */
+	CREW_POSTURE_POPOVER: 548.5,
+
 	/** Crew HQ live stage, roster & watercooler modal */
 	CREW_HQ: 548,
 
