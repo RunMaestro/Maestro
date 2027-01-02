@@ -29,6 +29,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-member-count"
 					title="Show group member count"
 					description={
 						<>
@@ -60,6 +61,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<SliderSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-pills-per-row"
 					title="Collapsed group pills per row"
 					description="When a group is collapsed, its agents render as a row of activity pills. Pills wrap to a new row once this many are shown, so large groups stay readable instead of condensing into invisible slivers."
 					min={5}
@@ -73,6 +75,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-location-pills"
 					title="Show location pills"
 					description="Display the GIT badge next to git repository agents in the left side bar. The LOCAL / REMOTE / HOSTED mode pill always shows. Turn off to simplify the agent rows."
 					checked={s.showLeftPanelLocationPills}
@@ -82,6 +85,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-git-indicator"
 					title="Show git change indicator"
 					description="Display the branch icon and dirty file count next to git repository agents."
 					checked={s.showLeftPanelGitIndicator}
@@ -92,6 +96,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				{maestroCueEnabled && (
 					<ToggleSettingRow
 						theme={theme}
+						data-setting-id="display-left-panel-cue-indicator"
 						title="Show Cue indicator"
 						description="Display the lightning-bolt indicator next to agents with active Maestro Cue subscriptions."
 						checked={s.showLeftPanelCueIndicator}
@@ -102,6 +107,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				)}
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-startup-indicator"
 					title="Show terminal startup-command indicator"
 					description={
 						<>
@@ -116,6 +122,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-group-label"
 					title="Show group label on bookmarked agents"
 					description={
 						<>
@@ -130,6 +137,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-full-group-label"
 					title="Show full group label on bookmarked agents"
 					description={
 						<>
@@ -148,6 +156,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-worktree-pill"
 					title={
 						<span className="flex items-center gap-2">
 							Show <WorktreePill theme={theme} /> pill in subagent list
@@ -161,6 +170,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-worktree-branch"
 					title="Show worktree branch name in subagent list"
 					description="Display the worktree branch name beneath the agent name in the left panel."
 					checked={s.showWorktreeBranchName}
@@ -170,6 +180,7 @@ export function LeftSidePanelSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-left-panel-worktree-provider"
 					title="Show provider in subagent list"
 					description="Display the provider backing each worktree agent beneath its name in the left panel."
 					checked={s.showWorktreeProvider}

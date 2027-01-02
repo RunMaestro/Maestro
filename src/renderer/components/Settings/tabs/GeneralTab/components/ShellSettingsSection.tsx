@@ -146,87 +146,89 @@ export function ShellSettingsSection({ theme }: SettingsSectionProps) {
 				</div>
 			)}
 
-			<button
-				onClick={() => setShellConfigExpanded(!shellConfigExpanded)}
-				className="w-full flex items-center justify-between p-3 rounded border mt-3 hover:bg-white/5 transition-colors"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-			>
-				<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Shell Configuration
-				</span>
-				<ChevronDown
-					className={`w-4 h-4 transition-transform ${shellConfigExpanded ? 'rotate-180' : ''}`}
-					style={{ color: theme.colors.textDim }}
-				/>
-			</button>
-
-			{shellConfigExpanded && (
-				<div
-					className="mt-2 space-y-3 p-3 rounded border"
-					style={{
-						borderColor: theme.colors.border,
-						backgroundColor: theme.colors.bgMain,
-					}}
+			<div data-setting-id="general-shell-configuration">
+				<button
+					onClick={() => setShellConfigExpanded(!shellConfigExpanded)}
+					className="w-full flex items-center justify-between p-3 rounded border mt-3 hover:bg-white/5 transition-colors"
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 				>
-					<div>
-						<div className="block text-xs opacity-70 mb-1">Custom Path (optional)</div>
-						<div className="flex gap-2">
-							<input
-								type="text"
-								value={customShellPath}
-								onChange={(e) => setCustomShellPath(e.target.value)}
-								placeholder="/path/to/shell"
-								className="flex-1 p-2 rounded border bg-transparent outline-none text-sm font-mono"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							/>
-							{customShellPath && (
-								<button
-									onClick={() => setCustomShellPath('')}
-									className="px-2 py-1.5 rounded text-xs"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										color: theme.colors.textDim,
-									}}
-								>
-									Clear
-								</button>
-							)}
-						</div>
-						<p className="text-xs opacity-70 mt-1">
-							Override the auto-detected shell path. Leave empty to use the detected path.
-						</p>
-					</div>
+					<span className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Shell Configuration
+					</span>
+					<ChevronDown
+						className={`w-4 h-4 transition-transform ${shellConfigExpanded ? 'rotate-180' : ''}`}
+						style={{ color: theme.colors.textDim }}
+					/>
+				</button>
 
-					<div>
-						<div className="block text-xs opacity-70 mb-1">Additional Arguments (optional)</div>
-						<div className="flex gap-2">
-							<input
-								type="text"
-								value={shellArgs}
-								onChange={(e) => setShellArgs(e.target.value)}
-								placeholder="--flag value"
-								className="flex-1 p-2 rounded border bg-transparent outline-none text-sm font-mono"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-							/>
-							{shellArgs && (
-								<button
-									onClick={() => setShellArgs('')}
-									className="px-2 py-1.5 rounded text-xs"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										color: theme.colors.textDim,
-									}}
-								>
-									Clear
-								</button>
-							)}
+				{shellConfigExpanded && (
+					<div
+						className="mt-2 space-y-3 p-3 rounded border"
+						style={{
+							borderColor: theme.colors.border,
+							backgroundColor: theme.colors.bgMain,
+						}}
+					>
+						<div data-setting-id="general-shell-path">
+							<div className="block text-xs opacity-70 mb-1">Custom Path (optional)</div>
+							<div className="flex gap-2">
+								<input
+									type="text"
+									value={customShellPath}
+									onChange={(e) => setCustomShellPath(e.target.value)}
+									placeholder="/path/to/shell"
+									className="flex-1 p-2 rounded border bg-transparent outline-none text-sm font-mono"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								/>
+								{customShellPath && (
+									<button
+										onClick={() => setCustomShellPath('')}
+										className="px-2 py-1.5 rounded text-xs"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											color: theme.colors.textDim,
+										}}
+									>
+										Clear
+									</button>
+								)}
+							</div>
+							<p className="text-xs opacity-70 mt-1">
+								Override the auto-detected shell path. Leave empty to use the detected path.
+							</p>
 						</div>
-						<p className="text-xs opacity-70 mt-1">
-							Additional CLI arguments passed to every shell session (e.g., --login, -c).
-						</p>
+
+						<div data-setting-id="general-shell-arguments">
+							<div className="block text-xs opacity-70 mb-1">Additional Arguments (optional)</div>
+							<div className="flex gap-2">
+								<input
+									type="text"
+									value={shellArgs}
+									onChange={(e) => setShellArgs(e.target.value)}
+									placeholder="--flag value"
+									className="flex-1 p-2 rounded border bg-transparent outline-none text-sm font-mono"
+									style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								/>
+								{shellArgs && (
+									<button
+										onClick={() => setShellArgs('')}
+										className="px-2 py-1.5 rounded text-xs"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											color: theme.colors.textDim,
+										}}
+									>
+										Clear
+									</button>
+								)}
+							</div>
+							<p className="text-xs opacity-70 mt-1">
+								Additional CLI arguments passed to every shell session (e.g., --login, -c).
+							</p>
+						</div>
 					</div>
-				</div>
-			)}
+				)}
+			</div>
 		</div>
 	);
 }

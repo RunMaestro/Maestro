@@ -621,7 +621,7 @@ function FlashMobRuntimeCard(p: { theme: Theme; palette: Palette; isOpen: boolea
 	};
 
 	return (
-		<SectionCard theme={theme}>
+		<SectionCard theme={theme} data-setting-id="encore-crew-flashmob-runtime">
 			<div className="space-y-3" data-testid="crew-settings-flashmob-runtime">
 				<button
 					type="button"

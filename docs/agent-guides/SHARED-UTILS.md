@@ -1230,6 +1230,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 
 #### Formatting, IDs, and pricing
 
+- **Comparing two short strings for a typo:** `editDistance(a, b)` in `src/shared/editDistance.ts`
 - **Fencing text that may hold a code fence of its own:** `markdownFenceFor(content)` in `src/shared/stringUtils.ts`.
 - **ID generation:** `generateId()` in `src/renderer/utils/ids.ts`, `generateUUID()` in `src/shared/uuid.ts`
 - **Browser relay text chunks:** `chunkBrowserRelayText()` in `src/shared/browserRelay.ts`

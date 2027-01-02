@@ -1,3 +1,6 @@
+import { editDistance } from '../../shared/editDistance';
+import { isSubsequence } from '../../shared/fuzzyMatch';
+
 /** The shortest stem that still says which word was typed. */
 const MIN_STEM_LENGTH = 3;
 
@@ -40,4 +43,26 @@ export function wordFormsPattern(word: string): RegExp | null {
 		`${single}${single.slice(-1)}?`,
 		openStem ? '(?:s|e|es|ed|ing)?' : '(?:s|es|ed|ing)?'
 	);
+}
+
+/**
+ * Whether `term` is `word` with a small typing mistake, or with letters left
+ * out ("slep" and "slp" for "sleep", "prvnt" for "prevent"). The first letter
+ * must be right. In a short word a wrong letter makes another word ("clone",
+ * "close"), so there only a missing, extra, or swapped one counts.
+ */
+export function isWordTypo(term: string, word: string): boolean {
+	if (term[0] !== word[0] || word.length < 4) return false;
+	if (term.length >= 4 && editDistance(term, word) === 1) {
+		return term.length !== word.length || term.length >= 6 || sameLetters(term, word);
+	}
+	return (
+		term.length >= word.length * 0.6 &&
+		term[term.length - 1] === word[word.length - 1] &&
+		isSubsequence(word, term)
+	);
+}
+
+function sameLetters(a: string, b: string): boolean {
+	return [...a].sort().join('') === [...b].sort().join('');
 }

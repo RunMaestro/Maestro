@@ -14,6 +14,8 @@ import { ToggleSettingRow } from './ToggleSettingRow';
 export type ToggleRowSpec = {
 	kind: 'toggle';
 	key: string;
+	/** Anchor for this one control, so Settings search can land on it. */
+	'data-setting-id'?: string;
 	title: ReactNode | ((settings: SettingsStore, theme: Theme) => ReactNode);
 	description?: ReactNode | ((settings: SettingsStore) => ReactNode);
 	getValue: (settings: SettingsStore) => boolean;
@@ -30,6 +32,8 @@ export type ToggleRowSpec = {
 export type SliderRowSpec = {
 	kind: 'slider';
 	key: string;
+	/** Anchor for this one control, so Settings search can land on it. */
+	'data-setting-id'?: string;
 	id?: string;
 	title?: ReactNode;
 	description?: ReactNode;
@@ -149,6 +153,7 @@ export function DeclarativeSettingsSection({
 			return (
 				<ToggleSettingRow
 					key={row.key}
+					data-setting-id={row['data-setting-id']}
 					theme={theme}
 					title={title}
 					description={description}
@@ -168,6 +173,7 @@ export function DeclarativeSettingsSection({
 			return (
 				<SliderSettingRow
 					key={row.key}
+					data-setting-id={row['data-setting-id']}
 					theme={theme}
 					id={row.id}
 					title={row.title}

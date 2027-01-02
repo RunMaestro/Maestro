@@ -23,7 +23,7 @@ export function WakatimeSettings({
 }: WakatimeSettingsProps) {
 	return (
 		<>
-			<div className="flex items-center justify-between">
+			<div className="flex items-center justify-between" data-setting-id="encore-wakatime">
 				<div>
 					<p className="text-sm flex items-center gap-2" style={{ color: theme.colors.textMain }}>
 						<Timer className="w-3.5 h-3.5 opacity-60" />
@@ -60,7 +60,10 @@ export function WakatimeSettings({
 				)}
 
 			{wakatimeEnabled && (
-				<div className="flex items-center justify-between">
+				<div
+					className="flex items-center justify-between"
+					data-setting-id="encore-wakatime-detailed"
+				>
 					<div>
 						<p className="text-sm" style={{ color: theme.colors.textMain }}>
 							Detailed file tracking
@@ -92,7 +95,7 @@ export function WakatimeSettings({
 			)}
 
 			{wakatimeEnabled && (
-				<div>
+				<div data-setting-id="encore-wakatime-api-key">
 					<label htmlFor="wakatime-api-key" className="block text-xs opacity-70 mb-1">
 						API Key
 					</label>

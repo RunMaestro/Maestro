@@ -130,12 +130,37 @@ export const SSH_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'ssh-run-on-host',
+		tab: 'ssh',
+		tabLabel: 'SSH Hosts',
+		label: 'Run hosted agents on their host',
+		description: 'Connect to each SSH remote to find its Maestro host and run hosted agents there',
+		keywords: ['federation', 'hosted agents'],
+	},
+	{
+		id: 'ssh-move-to-host',
+		tab: 'ssh',
+		tabLabel: 'SSH Hosts',
+		label: 'Move SSH agents to their host automatically',
+		description:
+			'Install, upgrade, and start the Maestro host on a remote, and move SSH agents onto it',
+		keywords: ['federation', 'hosted agents', 'migrate'],
+	},
+	{
 		id: 'ssh-ignore-patterns',
 		tab: 'ssh',
 		tabLabel: 'SSH Hosts',
 		label: 'SSH Remote Ignore Patterns',
 		description: 'Glob patterns for folders to exclude when indexing remote files',
 		keywords: ['ssh', 'ignore', 'patterns', 'remote', 'glob', 'gitignore'],
+	},
+	{
+		id: 'ssh-honor-gitignore',
+		tab: 'ssh',
+		tabLabel: 'SSH Hosts',
+		label: 'Honor .gitignore on SSH remotes',
+		description: 'Also leave out what .gitignore files name when indexing remote files',
+		keywords: ['file indexing', 'ignore patterns', 'exclude'],
 	},
 ];
 

@@ -29,15 +29,17 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 
 	return (
 		<div data-setting-id="general-browser">
-			<SettingCheckbox
-				icon={ExternalLink}
-				sectionLabel="Default Browser"
-				title="Use system browser for links"
-				description={`Controls the default browser for clicking links. ${formatMetaKeyName()}+Click a link to use the other browser for that one link, or right-click it to choose. A link written as maestro+https://... or system+https://... always opens in that browser.`}
-				checked={useSystemBrowser}
-				onChange={setUseSystemBrowser}
-				theme={theme}
-			/>
+			<div data-setting-id="general-system-browser">
+				<SettingCheckbox
+					icon={ExternalLink}
+					sectionLabel="Default Browser"
+					title="Use system browser for links"
+					description={`Controls the default browser for clicking links. ${formatMetaKeyName()}+Click a link to use the other browser for that one link, or right-click it to choose. A link written as maestro+https://... or system+https://... always opens in that browser.`}
+					checked={useSystemBrowser}
+					onChange={setUseSystemBrowser}
+					theme={theme}
+				/>
+			</div>
 			<SectionCard
 				theme={theme}
 				data-setting-id="general-html-double-click"
@@ -54,7 +56,7 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 					clickableRow
 				/>
 			</SectionCard>
-			<SectionCard theme={theme} className="mt-3">
+			<SectionCard theme={theme} data-setting-id="general-browser-home-url" className="mt-3">
 				<div className="block text-xs opacity-70 mb-1">Browser Home URL</div>
 				<div className="flex gap-2">
 					<input
@@ -99,6 +101,7 @@ export function BrowserSection({ theme }: SettingsSectionProps) {
 				{browserTabKeepAlive === 'recent' && (
 					<NumberSettingRow
 						theme={theme}
+						data-setting-id="general-browser-keepalive-limit"
 						label="Keep this many recent tabs alive"
 						min={1}
 						max={100}

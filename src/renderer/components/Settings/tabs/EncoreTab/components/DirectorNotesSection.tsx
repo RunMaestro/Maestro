@@ -53,6 +53,7 @@ export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
 				{/* Auto-selection. On by default; turning it off un-ghosts the
 				    picker below and pins the synopsis to one provider. */}
 				<button
+					data-setting-id="encore-director-notes-auto-provider"
 					type="button"
 					onClick={() =>
 						setDirectorNotesSettings({
@@ -228,7 +229,7 @@ export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
 				</p>
 			</div>
 
-			<div>
+			<div data-setting-id="encore-director-notes-lookback">
 				<label
 					htmlFor="director-notes-default-lookback-days"
 					className="block text-xs font-bold mb-2"

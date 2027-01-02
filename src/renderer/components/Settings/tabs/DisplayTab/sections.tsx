@@ -32,6 +32,11 @@ import {
 	type SettingsSectionSpec,
 } from '../../primitives';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
+import {
+	FONT_SURFACE_SETTING_IDS,
+	HEADING_SETTING_IDS,
+	TOOLBAR_BUTTON_SETTING_IDS,
+} from '../../searchableSettingsDisplay';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
 	AccessibilitySection,
@@ -149,6 +154,7 @@ const WINDOW_CHROME_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'useNativeTitleBar',
+			'data-setting-id': 'display-native-title-bar',
 			title: 'Use native title bar',
 			description:
 				"Use the OS native title bar instead of Maestro's custom title bar. Requires restart.",
@@ -158,6 +164,7 @@ const WINDOW_CHROME_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'autoHideMenuBar',
+			'data-setting-id': 'display-auto-hide-menu-bar',
 			title: 'Auto-hide menu bar',
 			description:
 				'Hide the application menu bar. Press Alt to toggle visibility. Applies to Windows and Linux. Requires restart.',
@@ -194,6 +201,7 @@ const MAIN_HEADER_PANEL_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'showAgentName',
+			'data-setting-id': 'display-header-agent-name',
 			title: 'Show agent name',
 			description: 'Display the agent name in the main header.',
 			getValue: (s) => s.showAgentName,
@@ -203,6 +211,7 @@ const MAIN_HEADER_PANEL_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'showSessionIdPill',
+			'data-setting-id': 'display-header-session-id',
 			title: 'Show session ID pill',
 			description:
 				'Display the provider session ID pill (short hash, e.g. "B778BF42") in the main header. Click the pill to copy the full ID.',
@@ -214,6 +223,7 @@ const MAIN_HEADER_PANEL_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'showSessionCostPill',
+			'data-setting-id': 'display-header-session-cost',
 			title: 'Show session cost pill',
 			description:
 				'Display the per-session running cost (e.g. "$21.33") in the main header, and the total cost in the group chat header.',
@@ -250,6 +260,7 @@ const DOCUMENT_GRAPH_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'documentGraphShowExternalLinks',
+			'data-setting-id': 'display-graph-external-links',
 			title: 'Show external links by default',
 			description: 'Display external website links as nodes. Can be toggled in the graph view.',
 			getValue: (s) => s.documentGraphShowExternalLinks,
@@ -258,6 +269,7 @@ const DOCUMENT_GRAPH_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'documentGraphConfirmClose',
+			'data-setting-id': 'display-graph-confirm-close',
 			title: 'Confirm before closing',
 			description:
 				'Ask before Escape discards the layout, depth, and node positions you set up. A graph opened from the Memories viewer never asks, since closing returns there.',
@@ -267,6 +279,7 @@ const DOCUMENT_GRAPH_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'slider',
 			key: 'documentGraphMaxNodes',
+			'data-setting-id': 'display-graph-max-nodes',
 			id: 'document-graph-max-nodes',
 			title: 'Maximum nodes to display',
 			min: 50,
@@ -365,6 +378,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showStarredInUnreadFilter',
+						'data-setting-id': 'display-unread-filter-starred',
 						title: 'Show starred tabs when filtering by unread',
 						description:
 							'When the unread filter is active, starred tabs and the Starred Sessions section in the Left Bar remain visible even if they have no unread messages.',
@@ -375,6 +389,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showFilePreviewsInUnreadFilter',
+						'data-setting-id': 'display-unread-filter-files',
 						title: 'Show file preview tabs when filtering by unread',
 						description:
 							'When the unread filter is active, file preview tabs remain visible instead of being hidden.',
@@ -386,6 +401,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showTerminalTabsInUnreadFilter',
+						'data-setting-id': 'display-unread-filter-terminals',
 						title: 'Show terminal tabs when filtering by unread',
 						description:
 							'When the unread filter is active, terminal tabs remain visible instead of being hidden.',
@@ -397,6 +413,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showBrowserTabsInUnreadFilter',
+						'data-setting-id': 'display-unread-filter-browsers',
 						title: 'Show browser tabs when filtering by unread',
 						description:
 							'When the unread filter is active, browser tabs remain visible instead of being hidden.',
@@ -408,6 +425,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'useCmd0AsLastTab',
+						'data-setting-id': 'display-last-tab-shortcut',
 						title: `Treat ${shortcutPrefix}+0 as the last tab`,
 						description: `Maestro-style: ${shortcutPrefix}+1-9 jump to tabs 1-9, and ${shortcutPrefix}+0 jumps to the last tab. Disable to use browser-style: ${shortcutPrefix}+1-8 jump to tabs 1-8, and ${shortcutPrefix}+9 jumps to the last tab.`,
 						getValue: (s) => s.useCmd0AsLastTab,
@@ -418,6 +436,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showBrowserTabDomain',
+						'data-setting-id': 'display-browser-tab-domain',
 						title: 'Show domain on browser tabs',
 						description:
 							'Display a small domain pill (e.g. www.google.com) next to the page title on browser tabs. Disable to hide it.',
@@ -429,6 +448,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'showTabCountBadge',
+						'data-setting-id': 'display-tab-count-badge',
 						title: 'Show tab count on the search icon',
 						description:
 							'Display the number of open tabs as a small badge on the tab bar search (magnifier) icon. When off, the count is still shown next to "Search Tabs" in the popover that opens when you click the icon.',
@@ -440,6 +460,7 @@ function TabOptions({ theme }: SettingsSectionProps) {
 					{
 						kind: 'toggle',
 						key: 'tabBarWheelScroll',
+						'data-setting-id': 'display-tab-wheel-scroll',
 						title: 'Scroll tabs with the mouse wheel',
 						description:
 							'When the tab strip overflows, hover over it and scroll the mouse wheel to pan the tabs left and right. Disable to stop translating vertical wheel movement into tab scrolling; native horizontal gestures like trackpad swipes are unaffected.',
@@ -543,8 +564,16 @@ export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 		settingIds: ['display-typography-snapshot'],
 		Component: SavedTypographySection,
 	},
-	{ key: 'fonts', settingIds: ['display-fonts', 'display-custom-fonts'], Component: FontsSection },
-	{ key: 'headings', settingIds: ['display-heading-typography'], Component: HeadingsSection },
+	{
+		key: 'fonts',
+		settingIds: ['display-fonts', 'display-custom-fonts', ...FONT_SURFACE_SETTING_IDS],
+		Component: FontsSection,
+	},
+	{
+		key: 'headings',
+		settingIds: ['display-heading-typography', ...HEADING_SETTING_IDS],
+		Component: HeadingsSection,
+	},
 	{ key: 'fontZoom', settingIds: ['display-font-zoom'], Component: FontZoom },
 	{ key: 'maxLogBuffer', settingIds: ['display-max-log-buffer'], Component: MaxLogBuffer },
 	{ key: 'maxOutputLines', settingIds: ['display-max-output-lines'], Component: MaxOutputLines },
@@ -565,13 +594,37 @@ export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 		Component: AgentTaskList,
 	},
 	{ key: 'iconTheme', settingIds: ['display-icon-theme'], Component: IconTheme },
-	{ key: 'windowChrome', settingIds: ['display-window-chrome'], Component: WindowChrome },
+	{
+		key: 'windowChrome',
+		settingIds: ['display-window-chrome', 'display-native-title-bar', 'display-auto-hide-menu-bar'],
+		Component: WindowChrome,
+	},
 	{ key: 'curtains', settingIds: ['display-curtains'], Component: Curtains },
-	{ key: 'mainHeaderPanel', settingIds: ['display-main-header-panel'], Component: MainHeaderPanel },
+	{
+		key: 'mainHeaderPanel',
+		settingIds: [
+			'display-main-header-panel',
+			'display-header-agent-name',
+			'display-header-session-id',
+			'display-header-session-cost',
+		],
+		Component: MainHeaderPanel,
+	},
 	{
 		key: 'leftSidePanel',
 		settingIds: [
 			'display-left-side-panel',
+			'display-left-panel-member-count',
+			'display-left-panel-pills-per-row',
+			'display-left-panel-location-pills',
+			'display-left-panel-git-indicator',
+			'display-left-panel-cue-indicator',
+			'display-left-panel-startup-indicator',
+			'display-left-panel-group-label',
+			'display-left-panel-full-group-label',
+			'display-left-panel-worktree-pill',
+			'display-left-panel-worktree-branch',
+			'display-left-panel-worktree-provider',
 			'display-left-panel-starred-sessions',
 			'display-left-panel-collapsed-initials',
 		],
@@ -580,20 +633,71 @@ export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 	{ key: 'modalLayout', settingIds: ['display-modal-layout'], Component: ModalLayout },
 	{
 		key: 'fileEditPreview',
-		settingIds: ['display-file-edit-preview'],
+		settingIds: [
+			'display-file-edit-preview',
+			'display-editor-line-numbers',
+			'display-editor-word-wrap',
+			'display-editor-vim-mode',
+			...TOOLBAR_BUTTON_SETTING_IDS,
+		],
 		Component: FileEditPreviewSection,
 	},
-	{ key: 'tabOptions', settingIds: ['display-tab-filtering'], Component: TabOptions },
-	{ key: 'documentGraph', settingIds: ['display-document-graph'], Component: DocumentGraph },
+	{
+		key: 'tabOptions',
+		settingIds: [
+			'display-tab-filtering',
+			'display-unread-filter-starred',
+			'display-unread-filter-files',
+			'display-unread-filter-terminals',
+			'display-unread-filter-browsers',
+			'display-last-tab-shortcut',
+			'display-browser-tab-domain',
+			'display-tab-count-badge',
+			'display-tab-wheel-scroll',
+		],
+		Component: TabOptions,
+	},
+	{
+		key: 'documentGraph',
+		settingIds: [
+			'display-document-graph',
+			'display-graph-external-links',
+			'display-graph-confirm-close',
+			'display-graph-max-nodes',
+		],
+		Component: DocumentGraph,
+	},
 	{
 		key: 'contextWarnings',
-		settingIds: ['display-context-warnings'],
+		settingIds: [
+			'display-context-warnings',
+			'display-context-warnings-enabled',
+			'display-context-warning-yellow',
+			'display-context-warning-red',
+		],
 		Component: ContextWarningsSection,
 	},
 	{
 		key: 'accessibility',
-		settingIds: ['display-colorblind-mode', 'display-bionify-reading-mode'],
+		settingIds: [
+			'display-colorblind-mode',
+			'display-bionify-reading-mode',
+			'display-bionify-intensity',
+			'display-bionify-algorithm',
+		],
 		Component: AccessibilitySection,
 	},
-	{ key: 'fileIndexing', settingIds: ['display-file-indexing'], Component: FileIndexingSection },
+	{
+		key: 'fileIndexing',
+		settingIds: [
+			'display-file-indexing',
+			'display-file-index-ignore',
+			'display-file-index-gitignore',
+			'display-file-index-max-depth',
+			'display-file-index-max-entries',
+			'display-file-index-ssh-cap',
+			'display-file-index-ssh-fraction',
+		],
+		Component: FileIndexingSection,
+	},
 ];

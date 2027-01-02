@@ -44,8 +44,12 @@ import { useSettingsSearch, SettingsSearchInput, SettingsSearchResults } from '.
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { pluginSettingsId } from '../../../shared/plugins/panel-host';
 import { PluginSettingsCard } from './PluginSettingsCard';
-import { pluginPanelSettings, type SearchableSetting } from './searchableSettings';
-import { encoreTileForSetting } from './searchableSettings';
+import {
+	encoreTileForSetting,
+	findSearchableSetting,
+	pluginPanelSettings,
+	type SearchableSetting,
+} from './searchableSettings';
 import type { EncoreTileRequest } from './tabs/EncoreTab/types';
 import type { SettingsModalData } from '../../stores/modalStore';
 
@@ -134,6 +138,9 @@ function SettingsTabButton({
 // modal still defaults to General on a fresh launch. Honors any explicit
 // `initialTab` prop (e.g. when a caller deep-links into a specific tab).
 let lastOpenSettingsTab: SettingsTabId | null = null;
+
+/** Animation frames a jump waits for a control before it lands on the control's parent. */
+const PARENT_JUMP_ATTEMPTS = 15;
 
 // In-memory only - last vertical scroll position per tab. Pairs with
 // lastOpenSettingsTab so the user can reopen Settings (or flip between tabs)
@@ -360,8 +367,14 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 		const clearPending = () => {
 			pendingScrollIdRef.current = null;
 		};
-		return jumpToElement(
-			() => contentRef.current?.querySelector<HTMLElement>(`[data-setting-id="${targetId}"]`),
+		const anchor = (id: string) =>
+			contentRef.current?.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
+		const parentId = findSearchableSetting(targetId)?.parentId;
+		let attempts = 0;
+		const cancelJump = jumpToElement(
+			() =>
+				anchor(targetId) ??
+				(parentId && attempts++ >= PARENT_JUMP_ATTEMPTS ? anchor(parentId) : null),
 			{
 				color: jumpAccentRef.current,
 				arrow: true,
@@ -369,6 +382,11 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 				onTimeout: clearPending,
 			}
 		);
+		return () => {
+			// Opening Settings re-runs this effect once more, sometimes just after the
+			// jump landed. Nothing is pending then, so leave the highlight to run out.
+			if (pendingScrollIdRef.current !== null) cancelJump();
+		};
 	}, [searchActive, activeTab, deepLinkJump]);
 
 	const search = useSettingsSearch({

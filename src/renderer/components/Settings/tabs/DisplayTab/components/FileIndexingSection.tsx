@@ -14,6 +14,8 @@ export function FileIndexingSection({ theme }: SettingsSectionProps) {
 			<div className="space-y-3">
 				<IgnorePatternsSection
 					theme={theme}
+					data-setting-id="display-file-index-ignore"
+					gitignoreSettingId="display-file-index-gitignore"
 					title="Local Ignore Patterns"
 					description="Configure glob patterns for folders to exclude when indexing local files in the file explorer. Excluding large directories (like .git) reduces memory usage and speeds up file tree loading."
 					ignorePatterns={s.localIgnorePatterns}

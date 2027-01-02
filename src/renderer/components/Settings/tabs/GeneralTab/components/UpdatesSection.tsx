@@ -104,6 +104,7 @@ export function UpdatesSection({ theme }: SettingsSectionProps) {
 							<NumberSettingRow
 								theme={theme}
 								id="auto-install-updates-max-wait"
+								data-setting-id="general-auto-install-max-wait"
 								label="Wait for Auto Runs that finish within (hours)"
 								min={0}
 								value={autoInstallUpdatesMaxWaitHours}

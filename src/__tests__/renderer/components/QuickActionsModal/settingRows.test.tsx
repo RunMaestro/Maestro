@@ -42,7 +42,7 @@ describe('settings in the command palette', () => {
 	it('finds the sleep setting for "prevent sleeping" and Enter opens it', () => {
 		const { input, type, setQuickActionOpen } = openPalette();
 		type('prevent sleeping');
-		expect(settingRows()[0]).toContain('Prevent Sleep While Working');
+		expect(settingRows()[0]).toContain('Settings: Prevent Sleep While Working');
 
 		fireEvent.keyDown(input, { key: 'Enter' });
 		expect(useModalStore.getState().getData('settings')).toEqual({
@@ -59,24 +59,51 @@ describe('settings in the command palette', () => {
 		expect(settingRows().length).toBeGreaterThan(0);
 	});
 
+	it.each([
+		'slep',
+		'stop sleeping',
+		'how do i prevent sleep',
+		'*sleep*',
+		'prev sle',
+		'sleep prevent',
+	])('finds the sleep setting for "%s", with the conversation search last', (query) => {
+		const { type } = openPalette();
+		type(query);
+		expect(settingRows()[0]).toContain('Settings: Prevent Sleep While Working');
+		expect(rowTexts().at(-1)).toContain(`Search for "${query}"`);
+	});
+
+	it('opens Settings itself first for "settings"', () => {
+		const { type } = openPalette();
+		type('settings');
+		expect(rowTexts()[0]).not.toContain('Settings > ');
+		expect(settingRows().length).toBeGreaterThan(0);
+	});
+
+	it('offers only the conversation search when no setting or command matches', () => {
+		const { type } = openPalette();
+		type('zzqx vvkw');
+		expect(settingRows()).toEqual([]);
+		expect(rowTexts().at(-1)).toContain('Search for "zzqx vvkw"');
+	});
+
 	it('leaves the agent switcher to agents', () => {
 		const { type } = openPalette('agents');
 		type('sleep');
 		expect(settingRows()).toEqual([]);
 	});
 
-	it('keeps settings under every command and agent that matched', () => {
+	it('keeps settings under the agent that was typed, and over loose matches', () => {
 		const { type } = openPalette();
 		type('sleep');
 		const rows = rowTexts();
 		const firstSetting = rows.findIndex((text) => text.includes('Settings > '));
 		const lastSetting = rows.findLastIndex((text) => text.includes('Settings > '));
 		const agent = rows.findIndex((text) => text.includes('Sleep Lab'));
-		const searchRow = rows.findIndex((text) => text.includes('Search for "sleep"'));
 		expect(agent).toBeGreaterThanOrEqual(0);
 		expect(agent).toBeLessThan(firstSetting);
-		// One unbroken block, then the search row.
+		// One unbroken block, then the rows that only share letters, then the search row.
 		expect(lastSetting - firstSetting + 1).toBe(settingRows().length);
-		expect(searchRow).toBe(lastSetting + 1);
+		expect(rows.at(-1)).toContain('Search for "sleep"');
 	});
 });

@@ -7,9 +7,66 @@
  */
 
 import { formatMetaKeyName } from '../../utils/shortcutFormatter';
+import {
+	HEADING_LEVELS,
+	TYPOGRAPHY_SURFACE_LIST,
+	type HeadingLevel,
+	type TypographySurface,
+} from '../../../shared/typography';
+import { getRevealLabel } from '../../utils/platformUtils';
+import type { FilePreviewToolbarButton } from '../../stores/settingsStore';
 import type { SearchableSetting } from './searchableSettings';
+import { TOOLBAR_BUTTON_LABELS } from './tabs/DisplayTab/utils/filePreviewToolbar';
 
 const META_KEY_NAME = formatMetaKeyName();
+
+// Controls drawn from a list get their anchor and their entry from that same
+// list, so a new surface, heading level, or toolbar button is searchable too.
+
+export const fontSurfaceSettingId = (surface: TypographySurface) => `display-font-${surface}`;
+export const headingSettingId = (level: HeadingLevel) => `display-heading-${level}`;
+export const filePreviewToolbarSettingId = (button: FilePreviewToolbarButton) =>
+	`display-toolbar-button-${button}`;
+
+const FONT_SURFACE_SETTINGS: SearchableSetting[] = TYPOGRAPHY_SURFACE_LIST.map((spec) => ({
+	id: fontSurfaceSettingId(spec.id),
+	tab: 'display',
+	tabLabel: 'Display',
+	label: `${spec.label} Font`,
+	description: `Font and font size. ${spec.description}`,
+	keywords: ['typeface', 'typography', 'text size'],
+}));
+
+const HEADING_SETTINGS: SearchableSetting[] = HEADING_LEVELS.map((level) => ({
+	id: headingSettingId(level),
+	tab: 'display',
+	tabLabel: 'Display',
+	label: `Heading ${level.slice(1)} Font`,
+	description: 'Font and font size of this markdown heading level',
+	keywords: [level, 'headings', 'typeface', 'typography', 'text size'],
+}));
+
+const TOOLBAR_BUTTON_SETTINGS: SearchableSetting[] = (
+	Object.keys(TOOLBAR_BUTTON_LABELS) as FilePreviewToolbarButton[]
+).map((button) => {
+	const name =
+		button === 'revealInFolder'
+			? getRevealLabel(window.maestro?.platform ?? '')
+			: TOOLBAR_BUTTON_LABELS[button];
+	return {
+		id: filePreviewToolbarSettingId(button),
+		tab: 'display',
+		tabLabel: 'Display',
+		label: `File Preview Toolbar: ${name}`,
+		description: 'Show or hide this button in the file preview toolbar',
+		keywords: ['file edit & preview', 'toolbar buttons'],
+	};
+});
+
+/** The entries whose anchors are computed, for the sections that render them. */
+export const FONT_SURFACE_SETTING_IDS = FONT_SURFACE_SETTINGS.map((s) => s.id);
+export const HEADING_SETTING_IDS = HEADING_SETTINGS.map((s) => s.id);
+export const TOOLBAR_BUTTON_SETTING_IDS = TOOLBAR_BUTTON_SETTINGS.map((s) => s.id);
 
 export const DISPLAY_SETTINGS: SearchableSetting[] = [
 	{
@@ -95,6 +152,7 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'font size',
 		],
 	},
+	...FONT_SURFACE_SETTINGS,
 	{
 		id: 'display-heading-typography',
 		tab: 'display',
@@ -121,6 +179,7 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'same as surrounding text',
 		],
 	},
+	...HEADING_SETTINGS,
 	{
 		id: 'display-font-zoom',
 		tab: 'display',
@@ -293,6 +352,22 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'display-bionify-intensity',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Bionify Intensity',
+		description: 'How strong the reading emphasis is: Soft, Default, or Strong',
+		keywords: ['bionic', 'reading mode', 'emphasis', 'accessibility'],
+	},
+	{
+		id: 'display-bionify-algorithm',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Bionify Algorithm',
+		description: 'The word-length rules that decide how many letters are emphasized',
+		keywords: ['bionic', 'reading mode', 'fixation', 'formula', 'accessibility'],
+	},
+	{
 		id: 'display-icon-theme',
 		tab: 'display',
 		tabLabel: 'Display',
@@ -367,6 +442,23 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'display-native-title-bar',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Use native title bar',
+		description: "Use the OS title bar instead of Maestro's own. Requires a restart.",
+		keywords: ['titlebar', 'window chrome', 'frameless', 'custom title bar'],
+	},
+	{
+		id: 'display-auto-hide-menu-bar',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Auto-hide menu bar',
+		description:
+			'Hide the application menu bar until you press Alt, on Windows and Linux. Requires a restart.',
+		keywords: ['menubar', 'window chrome', 'autohide'],
+	},
+	{
 		id: 'display-main-header-panel',
 		tab: 'display',
 		tabLabel: 'Display',
@@ -390,6 +482,30 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'top bar',
 			'title bar',
 		],
+	},
+	{
+		id: 'display-header-agent-name',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show agent name',
+		description: 'Display the agent name in the main header',
+		keywords: ['main header panel', 'top bar', 'session name'],
+	},
+	{
+		id: 'display-header-session-id',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show session ID pill',
+		description: 'Display the provider session ID in the main header; click it to copy the full ID',
+		keywords: ['main header panel', 'top bar', 'uuid'],
+	},
+	{
+		id: 'display-header-session-cost',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show session cost pill',
+		description: 'Display the running cost in the main header and in the group chat header',
+		keywords: ['main header panel', 'top bar', 'dollars', 'spend', 'price'],
 	},
 	{
 		id: 'display-left-panel-starred-sessions',
@@ -524,6 +640,98 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 		encoreKeywords: { maestroCue: ['cue', 'cue indicator'] },
 	},
 	{
+		id: 'display-left-panel-member-count',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show group member count',
+		description: 'Display the number of agents after each group name in the left side bar',
+		keywords: ['left side panel', 'sidebar', 'ungrouped'],
+	},
+	{
+		id: 'display-left-panel-pills-per-row',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Collapsed group pills per row',
+		description: 'How many activity pills a collapsed group shows before they wrap to a new row',
+		keywords: ['left side panel', 'sidebar', 'density'],
+	},
+	{
+		id: 'display-left-panel-location-pills',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show location pills',
+		description: 'Display the GIT badge next to git repository agents in the left side bar',
+		keywords: ['left side panel', 'sidebar', 'local', 'remote'],
+	},
+	{
+		id: 'display-left-panel-git-indicator',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show git change indicator',
+		description: 'Display the branch icon and dirty file count next to git repository agents',
+		keywords: ['left side panel', 'sidebar', 'changes'],
+	},
+	{
+		id: 'display-left-panel-cue-indicator',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show Cue indicator',
+		description: 'Display the lightning bolt next to agents with active Maestro Cue subscriptions',
+		keywords: ['left side panel', 'sidebar'],
+		requiresEncore: 'maestroCue',
+	},
+	{
+		id: 'display-left-panel-startup-indicator',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show terminal startup-command indicator',
+		description:
+			'Display the >_ glyph next to agents with a terminal tab that has a saved startup command',
+		keywords: ['left side panel', 'sidebar'],
+	},
+	{
+		id: 'display-left-panel-group-label',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show group label on bookmarked agents',
+		description: 'Display the group badge next to bookmarked agents',
+		keywords: ['left side panel', 'sidebar', 'bookmarks', 'pill'],
+	},
+	{
+		id: 'display-left-panel-full-group-label',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show full group label on bookmarked agents',
+		description:
+			'Display the whole group name instead of its short badge next to bookmarked agents',
+		keywords: ['left side panel', 'sidebar', 'bookmarks', 'abbreviated'],
+	},
+	{
+		id: 'display-left-panel-worktree-pill',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show worktree pill in subagent list',
+		description: 'Display the worktree badge next to worktree child agents in the left side bar',
+		keywords: ['left side panel', 'sidebar', 'work tree'],
+	},
+	{
+		id: 'display-left-panel-worktree-branch',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show worktree branch name in subagent list',
+		description: 'Display the worktree branch name beneath the agent name in the left side bar',
+		keywords: ['left side panel', 'sidebar', 'work tree'],
+	},
+	{
+		id: 'display-left-panel-worktree-provider',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show provider in subagent list',
+		description:
+			'Display the provider of each worktree agent beneath its name in the left side bar',
+		keywords: ['left side panel', 'sidebar', 'work tree'],
+	},
+	{
 		id: 'display-modal-layout',
 		tab: 'display',
 		tabLabel: 'Display',
@@ -560,6 +768,31 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'maestro://',
 		],
 	},
+	{
+		id: 'display-editor-line-numbers',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show line numbers in the editor',
+		description: 'Render a line-number gutter on the left edge of the file editor',
+		keywords: ['file edit & preview', 'deep link'],
+	},
+	{
+		id: 'display-editor-word-wrap',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Wrap long lines in the editor',
+		description: 'Wrap long lines at whitespace instead of scrolling horizontally',
+		keywords: ['file edit & preview', 'word wrap', 'soft wrap', 'horizontal scroll'],
+	},
+	{
+		id: 'display-editor-vim-mode',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Vim keybindings in the editor',
+		description: 'Normal, insert, and visual modes, plus :commands, in the file editor',
+		keywords: ['file edit & preview', 'vi', 'modal editing', 'key bindings'],
+	},
+	...TOOLBAR_BUTTON_SETTINGS,
 	{
 		id: 'display-tab-filtering',
 		tab: 'display',
@@ -606,6 +839,71 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'display-unread-filter-starred',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show starred tabs when filtering by unread',
+		description:
+			'Starred tabs and the Starred Sessions section stay visible while the unread filter is on',
+		keywords: ['tab options'],
+	},
+	{
+		id: 'display-unread-filter-files',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show file preview tabs when filtering by unread',
+		description: 'File preview tabs stay visible while the unread filter is on',
+		keywords: ['tab options'],
+	},
+	{
+		id: 'display-unread-filter-terminals',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show terminal tabs when filtering by unread',
+		description: 'Terminal tabs stay visible while the unread filter is on',
+		keywords: ['tab options'],
+	},
+	{
+		id: 'display-unread-filter-browsers',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show browser tabs when filtering by unread',
+		description: 'Browser tabs stay visible while the unread filter is on',
+		keywords: ['tab options'],
+	},
+	{
+		id: 'display-last-tab-shortcut',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: `Treat ${META_KEY_NAME}+0 as the last tab`,
+		description: `${META_KEY_NAME}+0 jumps to the last tab, or ${META_KEY_NAME}+9 does, as in a browser`,
+		keywords: ['tab options', 'cmd 0', 'cmd 9', 'ctrl 0', 'ctrl 9', 'shortcut', 'keyboard'],
+	},
+	{
+		id: 'display-browser-tab-domain',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show domain on browser tabs',
+		description: 'Display a small domain pill next to the page title on browser tabs',
+		keywords: ['tab options', 'hostname', 'url'],
+	},
+	{
+		id: 'display-tab-count-badge',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show tab count on the search icon',
+		description: 'Display the number of open tabs as a badge on the tab bar search icon',
+		keywords: ['tab options', 'magnifier', 'open tabs'],
+	},
+	{
+		id: 'display-tab-wheel-scroll',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Scroll tabs with the mouse wheel',
+		description: 'Turn the mouse wheel over a full tab strip to move it left and right',
+		keywords: ['tab options', 'tab bar', 'tab strip', 'pan'],
+	},
+	{
 		id: 'display-document-graph',
 		tab: 'display',
 		tabLabel: 'Display',
@@ -624,6 +922,30 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'wiki',
 			'backlinks',
 		],
+	},
+	{
+		id: 'display-graph-external-links',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Document Graph: Show external links by default',
+		description: 'Display external website links as nodes',
+		keywords: ['urls', 'websites'],
+	},
+	{
+		id: 'display-graph-confirm-close',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Document Graph: Confirm before closing',
+		description: 'Ask before Escape discards the layout, depth, and node positions you set up',
+		keywords: ['warning', 'escape'],
+	},
+	{
+		id: 'display-graph-max-nodes',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Document Graph: Maximum nodes to display',
+		description: 'Limits the initial graph size for performance',
+		keywords: ['limit', 'load more'],
 	},
 	{
 		id: 'display-context-warnings',
@@ -645,6 +967,30 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'usage',
 			'compaction',
 		],
+	},
+	{
+		id: 'display-context-warnings-enabled',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Show context consumption warnings',
+		description: 'Display warning banners when context window usage reaches a threshold',
+		keywords: ['context window warnings', 'banner'],
+	},
+	{
+		id: 'display-context-warning-yellow',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Yellow context warning threshold',
+		description: 'The context window usage that shows the yellow warning',
+		keywords: ['context window warnings', 'percent'],
+	},
+	{
+		id: 'display-context-warning-red',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Red context warning threshold',
+		description: 'The context window usage that shows the red warning',
+		keywords: ['context window warnings', 'percent', 'compaction'],
 	},
 	{
 		id: 'display-file-indexing',
@@ -691,5 +1037,54 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'cap',
 			'budget',
 		],
+	},
+	{
+		id: 'display-file-index-ignore',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Local Ignore Patterns',
+		description: 'Folders to leave out when indexing local files for the Files panel',
+		keywords: ['file indexing', 'glob', 'exclude', 'node_modules'],
+	},
+	{
+		id: 'display-file-index-gitignore',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Honor .gitignore',
+		description: 'Also leave out what .gitignore files name when indexing local files',
+		keywords: ['file indexing', 'ignore patterns', 'exclude'],
+	},
+	{
+		id: 'display-file-index-max-depth',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Max recursion depth',
+		description: 'How many folder levels the Files panel scans',
+		keywords: ['file indexing', 'file panel settings', 'files panel'],
+	},
+	{
+		id: 'display-file-index-max-entries',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Max file entries',
+		description: 'How many files the Files panel scans before it offers Load More',
+		keywords: ['file indexing', 'file panel settings', 'files panel', 'limit'],
+	},
+	{
+		id: 'display-file-index-ssh-cap',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Reduce entry cap on SSH remotes',
+		description: 'Scan fewer files on SSH remotes, where each folder is a separate round trip',
+		keywords: ['file indexing', 'file panel settings', 'files panel'],
+	},
+	{
+		id: 'display-file-index-ssh-fraction',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'SSH cap fraction',
+		description: 'How much of the file entry cap applies to SSH remotes',
+		keywords: ['file indexing', 'file panel settings', 'files panel', 'percent'],
+		parentId: 'display-file-index-ssh-cap',
 	},
 ];

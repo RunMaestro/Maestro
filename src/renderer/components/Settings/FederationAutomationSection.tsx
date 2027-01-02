@@ -125,6 +125,7 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 			<SectionCard theme={theme}>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="ssh-run-on-host"
 					title="Run hosted agents on their host"
 					description="Off by default: on, Maestro connects to each SSH remote to find its Maestro host and runs hosted agents there; off, it opens no connection to a remote on its own."
 					checked={hostedAgents}
@@ -135,6 +136,7 @@ export function FederationAutomationSection({ theme }: { theme: Theme }) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="ssh-move-to-host"
 					title="Move SSH agents to their host automatically"
 					description="Off by default: on, Maestro installs, upgrades, and starts the Maestro host on a remote by itself and moves SSH agents onto it; off, it changes nothing on a remote unless you use Move to Host or Start Host."
 					checked={autoMove}

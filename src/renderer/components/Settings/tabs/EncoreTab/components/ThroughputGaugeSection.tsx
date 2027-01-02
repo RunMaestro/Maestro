@@ -7,6 +7,7 @@ import {
 import { useSettingsStore } from '../../../../../stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../../../stores/throughputGaugeStore';
 import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
+import { throughputGaugeSettingId } from '../../../searchableSettingsEncore';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import type { SettingsSectionProps } from '../../../settingsSections';
 import { ActionButton } from './ActionButton';
@@ -70,7 +71,11 @@ export function ThroughputGaugeSection({ theme }: SettingsSectionProps) {
 				{THROUGHPUT_GAUGE_SETTING_CONTROLS.map((control) => {
 					const copy = FIELD_COPY[control.field];
 					return (
-						<div key={control.field} data-testid={`throughput-gauge-section-${control.field}`}>
+						<div
+							key={control.field}
+							data-setting-id={throughputGaugeSettingId(control.field)}
+							data-testid={`throughput-gauge-section-${control.field}`}
+						>
 							<SettingsSectionHeading icon={copy.icon} description={copy.description}>
 								{control.label}
 							</SettingsSectionHeading>

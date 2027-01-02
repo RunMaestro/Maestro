@@ -8,6 +8,7 @@
 import { lazy, Suspense } from 'react';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
+import { THROUGHPUT_GAUGE_SETTING_IDS } from '../../searchableSettingsEncore';
 import { CoworkingSetup } from '../../CoworkingSetup';
 import {
 	ComputerHistorySection,
@@ -68,11 +69,33 @@ function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
  */
 export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 	encoreSection('pianola', ['encore-pianola-web-owner', 'encore-pianola-auto-fix'], PianolaSection),
-	encoreSection('usageStats', ['encore-usage-stats'], UsageStatsSection),
+	encoreSection(
+		'usageStats',
+		[
+			'encore-usage-stats',
+			'encore-usage-stats-lookback',
+			'encore-wakatime',
+			'encore-wakatime-detailed',
+			'encore-wakatime-api-key',
+		],
+		UsageStatsSection
+	),
 	encoreSection('symphony', ['encore-symphony'], SymphonyRegistrySection),
 	encoreSection(
 		'maestroCue',
-		['encore-cue', 'encore-cue-safety', 'encore-cue-command-lane'],
+		[
+			'encore-cue',
+			'encore-cue-safety',
+			'encore-cue-boundary-preset',
+			'encore-cue-susfactor',
+			'encore-cue-susfactor-fail-mode',
+			'encore-cue-custom-limits',
+			'encore-cue-timeout',
+			'encore-cue-source-failure',
+			'encore-cue-max-concurrent',
+			'encore-cue-queue-size',
+			'encore-cue-command-lane',
+		],
 		CueSettingsSection
 	),
 	encoreSection(
@@ -80,6 +103,8 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		[
 			'encore-director-notes',
 			'encore-director-notes-provider',
+			'encore-director-notes-auto-provider',
+			'encore-director-notes-lookback',
 			'encore-director-notes-default-mode',
 			'encore-director-notes-ideal-end-state',
 			'encore-director-notes-computer-history',
@@ -92,10 +117,28 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-coworking',
 			'coworking-background-browsers',
 			'coworking-browser-typing-without-confirmation',
+			'coworking-browser-interaction',
+			'coworking-ask-before-actions',
 		],
 		Coworking
 	),
-	encoreSection('computerHistory', ['encore-computer-history'], ComputerHistorySection),
+	encoreSection(
+		'computerHistory',
+		[
+			'encore-computer-history',
+			'encore-computer-history-recorder',
+			'encore-computer-history-permission',
+			'encore-computer-history-keep-days',
+			'encore-computer-history-max-size',
+			'encore-computer-history-window-text',
+			'encore-computer-history-rules',
+			'encore-computer-history-digests',
+			'encore-computer-history-digest-agent',
+			'encore-computer-history-rollups',
+			'encore-computer-history-clear',
+		],
+		ComputerHistorySection
+	),
 	encoreSection('maestroRun', ['encore-maestro-run'], MaestroRunSection),
 	encoreSection(
 		'quickChat',
@@ -112,7 +155,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 	),
 	encoreSection(
 		'throughputGauge',
-		['encore-throughput-gauge', 'encore-throughput-gauge-display'],
+		['encore-throughput-gauge', 'encore-throughput-gauge-display', ...THROUGHPUT_GAUGE_SETTING_IDS],
 		ThroughputGaugeSection
 	),
 	encoreSection(
@@ -131,6 +174,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-crew-ai-polish',
 			'encore-crew-local-inference',
 			'encore-crew-power-user',
+			'encore-crew-flashmob-runtime',
 			'encore-crew-sanitized-share',
 			'encore-crew-status-bar',
 			'encore-crew-chaos-drill',

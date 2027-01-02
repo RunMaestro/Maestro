@@ -64,6 +64,7 @@ import { getActiveTabInfo } from './utils/activeTabInfo';
 import {
 	filterAndSortQuickActions,
 	isDestructiveAction,
+	insertSettingRows,
 	withSearchForQueryAction,
 	shouldShowAgentBucketHeaders,
 } from './utils/quickActionSorting';
@@ -1725,8 +1726,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		() => pluginPanelSettings(pluginContributions.panels),
 		[pluginContributions.panels]
 	);
-	// Kept out of `actions` so they follow every command and agent that matched:
-	// a setting must never take the place of a row people already reach by typing.
+	// Kept out of `actions`: they are matched by the Settings search, and follow
+	// every command and agent the query names, so a setting never takes the place
+	// of a row people already reach by typing.
 	const settingActions = useMemo(
 		() =>
 			mode === 'main'
@@ -1743,7 +1745,12 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const filtered = useMemo(
 		() =>
 			withSearchForQueryAction(
-				[...filterAndSortQuickActions(actions, search, mode, studio), ...settingActions],
+				insertSettingRows(
+					filterAndSortQuickActions(actions, search, mode, studio),
+					settingActions,
+					search,
+					studio
+				),
 				search,
 				mode,
 				(query) => useModalStore.getState().openModal('recall', { query }),

@@ -3,6 +3,7 @@ import type { QuickAction } from '../../../../../renderer/components/QuickAction
 import {
 	alphabetizeKey,
 	filterAndSortQuickActions,
+	insertSettingRows,
 	shouldShowAgentBucketHeaders,
 	withSearchForQueryAction,
 	SEARCH_FOR_QUERY_ACTION_ID,
@@ -223,5 +224,68 @@ describe('withSearchForQueryAction (Cmd+K "Search for" row)', () => {
 		expect(withSearchForQueryAction(matched, '   ', 'main', vi.fn())).toBe(matched);
 		expect(withSearchForQueryAction(matched, 'a', 'agents', vi.fn())).toBe(matched);
 		expect(withSearchForQueryAction(matched, 'a', 'move-to-group', vi.fn())).toBe(matched);
+	});
+
+	describe('insertSettingRows', () => {
+		const setting = action({ id: 'setting:x', label: 'Settings: X' });
+		const place = (query: string, label: string, subtext?: string) => {
+			const sorted = filterAndSortQuickActions(
+				[action({ id: 'row', label, subtext })],
+				query,
+				'main'
+			);
+			expect(sorted, 'the fuzzy filter keeps the row').toHaveLength(1);
+			return insertSettingRows(sorted, [setting], query).map((a) => a.id);
+		};
+
+		it.each([
+			['sidebar', 'Toggle Sidebar', undefined],
+			['bundle', 'Import Agents', 'Add agents from a bundle'],
+			['create agent', 'Create New Agent', undefined],
+			// Initials and the starts of words, run together.
+			['cdp', 'Create Debug Package', undefined],
+			['togsid', 'Toggle Sidebar', undefined],
+			// A typo.
+			['togle sidbar', 'Toggle Sidebar', undefined],
+		])('puts settings under the row that "%s" names', (query, label, subtext) => {
+			expect(place(query, label, subtext)).toEqual(['row', 'setting:x']);
+		});
+
+		it.each([
+			[
+				'sleep',
+				'Roles, Modes & Agents',
+				'Switch configured model roles, thinking effort, or people',
+			],
+			['slep', 'Create Prompt Link', 'A maestro://run link that sends a prompt to Notes'],
+			['slep', 'Collapse All Agent Groups', undefined],
+		])('puts settings over a row that only has the letters of "%s"', (query, label, subtext) => {
+			expect(place(query, label, subtext)).toEqual(['setting:x', 'row']);
+		});
+
+		it('leaves the order alone when no setting matched', () => {
+			const rows = [
+				action({ id: 'a', label: 'Create Prompt Link' }),
+				action({ id: 'b', label: 'Sleep' }),
+			];
+			expect(insertSettingRows(rows, [], 'slep')).toBe(rows);
+		});
+
+		it("goes above Studio's other matches, so each heading stays in one piece", () => {
+			const rows = filterAndSortQuickActions(
+				[
+					action({ id: 'loose', label: 'Collapse All Agent Groups' }),
+					action({ id: 'named', label: 'Slept Well' }),
+				],
+				'slep',
+				'main',
+				true
+			);
+			expect(insertSettingRows(rows, [setting], 'slep', true).map((a) => a.id)).toEqual([
+				'named',
+				'setting:x',
+				'loose',
+			]);
+		});
 	});
 });

@@ -51,6 +51,7 @@ export function InputBehaviorSection({ theme }: SettingsSectionProps) {
 			</p>
 
 			<div
+				data-setting-id="general-send-key"
 				className="mb-4 p-3 rounded border"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 			>
@@ -80,6 +81,7 @@ export function InputBehaviorSection({ theme }: SettingsSectionProps) {
 			</div>
 
 			<div
+				data-setting-id="general-send-key-expanded"
 				className="mb-4 p-3 rounded border"
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 			>
@@ -192,7 +194,7 @@ export function InputBehaviorSection({ theme }: SettingsSectionProps) {
 				</div>
 
 				{forcedParallelExecution && (
-					<div className="mt-3">
+					<div className="mt-3" data-setting-id="general-forced-parallel-trigger">
 						<div className="font-medium mb-2" style={{ color: theme.colors.textMain }}>
 							Send trigger
 						</div>

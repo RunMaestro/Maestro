@@ -93,7 +93,7 @@ export function AccessibilitySection({ theme }: SettingsSectionProps) {
 							pointerEvents: bionifyReadingMode ? 'auto' : 'none',
 						}}
 					>
-						<div>
+						<div data-setting-id="display-bionify-intensity">
 							<div className="block text-xs font-bold opacity-70 uppercase mb-2">Intensity</div>
 							<ToggleButtonGroup
 								options={[
@@ -112,7 +112,7 @@ export function AccessibilitySection({ theme }: SettingsSectionProps) {
 							</p>
 						</div>
 
-						<div>
+						<div data-setting-id="display-bionify-algorithm">
 							<label
 								htmlFor="bionify-algorithm-input"
 								className="block text-xs font-bold opacity-70 uppercase mb-2"

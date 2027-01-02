@@ -29,6 +29,7 @@
  * unknown predicate excludes the row. Only `is null` matches a null.
  */
 
+import { editDistance } from '../editDistance';
 import type { ParquetFilterProblem, ParquetValueKind } from './types';
 
 /**
@@ -754,25 +755,6 @@ function coerceLiteral(token: Token, kind: ParquetValueKind, now: number): Bound
 		default:
 			return { text, value: text, isNull: false };
 	}
-}
-
-/** Levenshtein distance, capped for the short strings column names always are. */
-function editDistance(a: string, b: string): number {
-	const rows = a.length + 1;
-	const cols = b.length + 1;
-	let previous = Array.from({ length: cols }, (_, i) => i);
-	for (let i = 1; i < rows; i++) {
-		const current = [i];
-		for (let j = 1; j < cols; j++) {
-			current[j] = Math.min(
-				previous[j] + 1,
-				current[j - 1] + 1,
-				previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
-			);
-		}
-		previous = current;
-	}
-	return previous[cols - 1];
 }
 
 /** Closest column name to a typo, or `undefined` when nothing is close enough. */

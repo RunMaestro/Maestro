@@ -6,6 +6,7 @@ import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard, ToggleSettingRow } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
+import { filePreviewToolbarSettingId } from '../../../searchableSettingsDisplay';
 import { TOOLBAR_BUTTON_LABELS } from '../utils';
 
 export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
@@ -26,6 +27,7 @@ export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
 			<SectionCard theme={theme}>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-editor-line-numbers"
 					title="Show line numbers in the editor"
 					description="Render a line-number gutter on the left edge of the file editor. Right-clicking a line copies a maestro:// deep link to that line."
 					checked={fileEditShowLineNumbers}
@@ -34,6 +36,7 @@ export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-editor-word-wrap"
 					title="Wrap long lines in the editor"
 					description="When on, long lines wrap at whitespace. When off, the editor scrolls horizontally. Toggle live from the editor toolbar."
 					checked={fileEditWordWrap}
@@ -43,6 +46,7 @@ export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
 				/>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-editor-vim-mode"
 					title="Vim keybindings in the editor"
 					description="Normal, insert, and visual modes, plus :commands, in the file editor. Escape returns to normal mode instead of leaving the editor; use Cmd+E / Ctrl+E to go back to the preview."
 					checked={fileEditVimMode}
@@ -69,6 +73,7 @@ export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
 							return (
 								<label
 									key={key}
+									data-setting-id={filePreviewToolbarSettingId(key)}
 									className="flex items-center justify-between gap-2 px-2 py-1 rounded cursor-pointer hover:bg-white/5 transition-colors"
 								>
 									<span className="text-xs" style={{ color: theme.colors.textMain }}>

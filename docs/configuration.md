@@ -8,7 +8,15 @@ icon: gear
 
 Open Settings with `Cmd+,` / `Ctrl+,` or via **Quick Actions** (`Cmd+K` / `Ctrl+K`) → "Open Settings".
 
-To go straight to one setting, type what it does in Quick Actions. "prevent sleeping" lists **Prevent Sleep While Working** under the commands and agents that match, and `Enter` opens Settings at that control. The search bar at the top of Settings finds the same settings. Both match other forms of a word, so "sleep", "sleeps" and "sleeping" give the same result.
+Every setting is also a command in Quick Actions, named `Settings:` and then the setting, such as **Settings: Prevent Sleep While Working**. `Enter` opens Settings at that control. Type `Settings:` to list them all, or type only what the setting does: you do not need the prefix. Settings come after the commands and agents you name, and before those that only share letters with what you typed.
+
+The search bar at the top of Settings finds the same settings. In both places:
+
+- Words match in any order, and the start of a word is enough: "prev sle".
+- Other forms of a word match too: "sleep" and "sleeping" give the same result.
+- Extra words and small typos are fine: "how do i prevent sleep", "stop sleeping", "slep".
+- There are no wildcards. An asterisk counts as a space.
+- The settings inside a plugin are left out while that plugin is off.
 
 Settings are organized into tabs:
 
