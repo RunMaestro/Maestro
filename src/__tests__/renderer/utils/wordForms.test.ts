@@ -20,6 +20,10 @@ describe('wordFormsPattern', () => {
 		['played', 'play'],
 		['matches', 'match'],
 		['themes', 'theme'],
+		['sizes', 'size'],
+		['pauses', 'pause'],
+		['caches', 'cache'],
+		['boxes', 'box'],
 		['notifications', 'notification'],
 	])('%s finds "%s"', (typed, text) => {
 		expect(finds(typed, text)).toBe(true);

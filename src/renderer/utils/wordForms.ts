@@ -24,14 +24,11 @@ export function wordFormsPattern(word: string): RegExp | null {
 	const yStem = withoutEnding(word, /(?:ies|ied|y|ying)$/);
 	if (yStem) return forms(yStem, '(?:y|ys|yed|ying|ies|ied)');
 
-	// "ing" and "ed" hide whether the word ends in "e": "saving" is from "save",
-	// "sleeping" from "sleep". Both are tried.
-	const verbStem = withoutEnding(word, /(?:ing|ed)$/);
-	const base =
-		verbStem ??
-		withoutEnding(word, /(?<=s|x|z|ch|sh)es$/) ??
-		withoutEnding(word, /(?<!s)s$/) ??
-		word;
+	// These endings hide whether the word ends in "e": "saving" is from "save" and
+	// "sizes" from "size", but "sleeping" from "sleep" and "boxes" from "box". Both
+	// are tried.
+	const openStem = withoutEnding(word, /(?:ing|ed|(?<=s|x|z|ch|sh)es)$/);
+	const base = openStem ?? withoutEnding(word, /(?<!s)s$/) ?? word;
 	// The stem alone is a different word here: "theme" must not find "them".
 	const eStem = withoutEnding(base, /e$/);
 	if (eStem) return forms(eStem, '(?:e|es|ed|ing)');
@@ -40,6 +37,6 @@ export function wordFormsPattern(word: string): RegExp | null {
 	const single = base.replace(/([^aeiou])\1$/, '$1');
 	return forms(
 		`${single}${single.slice(-1)}?`,
-		verbStem ? '(?:s|e|es|ed|ing)?' : '(?:s|es|ed|ing)?'
+		openStem ? '(?:s|e|es|ed|ing)?' : '(?:s|es|ed|ing)?'
 	);
 }
