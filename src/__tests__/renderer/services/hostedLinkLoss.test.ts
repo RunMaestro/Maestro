@@ -403,6 +403,28 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 		expect(raised[0].error.message).toContain('stopped before this turn finished');
 	});
 
+	it('waits for a read still out from before the reconnect, then reads for the cut', async () => {
+		useSessionStore.setState({ activeSessionId: 'another' });
+		await flush();
+		hostReports('busy', 'reconnecting');
+		confirmOutage();
+		syncHostedAgents();
+		const mirror = usePeerMirrorStore.getState();
+		mirror.beginTranscriptRead('box', 'h1', 't1');
+		transcript.mockClear();
+		transcript.mockResolvedValue([QUESTION]);
+		useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+		hostReports('idle', 'connected');
+		syncHostedAgents();
+		await flush();
+		expect(transcript).not.toHaveBeenCalled();
+
+		mirror.failTranscriptRead('box', 'h1', 't1', 'the link closed');
+		syncHostedAgents();
+		await flush();
+		expect(raised).toHaveLength(1);
+	});
+
 	it.each([
 		['once', 1, 1],
 		['every time', Number.POSITIVE_INFINITY, 0],

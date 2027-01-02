@@ -965,6 +965,10 @@ export function settleCutHostedTurns(sessionId: string, link: HostLink): void {
 			continue;
 		}
 		if (cut.hostAway) {
+			// A read from before the reconnect is still out, and its failure would hide this one's
+			// answer. Its end brings this pass again.
+			const slots = usePeerMirrorStore.getState().transcripts[link.peerId];
+			if (slots?.[liveTurnKey(link.agentId, cut.tabId)]?.loading) continue;
 			cut.hostAway = false;
 			cut.awaitingReport = false;
 			cut.rereads = 0;
