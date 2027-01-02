@@ -653,7 +653,8 @@ export class MemoryEngine {
 			query.query,
 			intent,
 			limit,
-			Boolean(query.allProjects)
+			Boolean(query.allProjects),
+			query.states
 		);
 		const memories = hits.map((h) => h.memory);
 		const packet = buildMemoryPacket(memories, MEMORY_ENGINE_SPACE, query.maxCharacters);
@@ -785,6 +786,13 @@ export class MemoryEngine {
 					req.id,
 					req.actor === 'agent'
 				);
+			case 'approve': {
+				const config = this.store.config();
+				await this.prepareVisibility(config);
+				if (!this.platformEnabled() || !config.enabled)
+					throw new Error('Pianola memory is disabled');
+				return this.store.approve(config.userId, req.id);
+			}
 			case 'pin': {
 				const config = this.store.config();
 				return this.store.pin(config.userId, req.id, req.pinned);

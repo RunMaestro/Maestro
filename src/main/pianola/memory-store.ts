@@ -17,6 +17,7 @@ import type {
 	MemoryProgress,
 	MemoryRecallIntent,
 	MemorySource,
+	MemoryStatus,
 } from '../../shared/pianola/memory';
 import { isAbsolutePath } from '../../shared/formatters';
 import {
@@ -950,6 +951,31 @@ export class MemoryStore {
 		return next;
 	}
 
+	/** Promote a proposed or contested memory to current using its full stored text and clear surviving conflicts. */
+	approve(userId: string, uuid: string): ContextualMemory {
+		const row = this.db
+			.prepare('SELECT id, data FROM memories WHERE uuid = ? AND user_id = ? AND excluded = 0')
+			.get(uuid, userId) as { id: number; data: string } | undefined;
+		if (!row) throw new Error('Memory not found');
+		const existing = JSON.parse(row.data) as ContextualMemory;
+		if (existing.status === 'superseded') {
+			throw new Error('Cannot approve an outdated memory');
+		}
+		const next: ContextualMemory = {
+			...existing,
+			status: 'current',
+			support: 'explicit',
+			validTo: null,
+			related: [],
+			conflicts: undefined,
+		};
+		this.db
+			.prepare("UPDATE memories SET state = 'current', valid_to = NULL, data = ? WHERE id = ?")
+			.run(JSON.stringify(next), row.id);
+		this.syncFts(row.id, next);
+		return next;
+	}
+
 	forget(userId: string, uuid: string): boolean {
 		const row = this.db
 			.prepare(
@@ -1020,11 +1046,11 @@ export class MemoryStore {
 		const category = opts.category ?? 'all';
 		const limit = Math.min(Math.max(Math.floor(opts.limit ?? 300), 1), 1000);
 
-		const stateClause = includeHistory
-			? ''
-			: includeProposed
-				? "AND state != 'superseded'"
-				: "AND state IN ('current', 'contested')";
+		const allowedStates: MemoryStatus[] = ['current', 'contested'];
+		if (includeProposed) allowedStates.push('proposed');
+		if (includeHistory) allowedStates.push('superseded');
+		const statePlaceholders = allowedStates.map(() => '?').join(', ');
+		const stateClause = `AND state IN (${statePlaceholders})`;
 
 		let categoryClause = '';
 		if (category === 'pinned') {
@@ -1043,12 +1069,12 @@ export class MemoryStore {
 						.prepare(
 							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 AND project_id IN ('', ?) ${stateClause} ${categoryClause} ORDER BY pinned DESC, id DESC LIMIT ?`
 						)
-						.all(userId, projectId, limit)
+						.all(userId, projectId, ...allowedStates, limit)
 				: this.db
 						.prepare(
 							`SELECT data FROM memories WHERE user_id = ? AND excluded = 0 ${stateClause} ${categoryClause} ORDER BY pinned DESC, id DESC LIMIT ?`
 						)
-						.all(userId, limit)
+						.all(userId, ...allowedStates, limit)
 		) as Array<{ data: string }>;
 		const parsed = rows.map((r) => JSON.parse(r.data) as ContextualMemory);
 		return parsed.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.learnedAt - a.learnedAt);
@@ -1064,9 +1090,20 @@ export class MemoryStore {
 		query: string,
 		intent: MemoryRecallIntent = { mode: 'current' },
 		limit = 10,
-		allProjects = false
+		allProjects = false,
+		states?: readonly MemoryStatus[]
 	): Array<{ memory: ContextualMemory; score: number }> {
 		const normalizedIntent = validateMemoryRecallIntent(intent);
+		const validStates =
+			states && states.length > 0
+				? [
+						...new Set(
+							states.filter((s): s is MemoryStatus =>
+								['current', 'proposed', 'contested', 'superseded'].includes(s)
+							)
+						),
+					]
+				: null;
 		const ftsQuery = buildFtsQuery(query);
 		const wantedPaths = extractPaths(query);
 		const now = Date.now();
@@ -1092,8 +1129,14 @@ export class MemoryStore {
 		let intentSql: string;
 		let intentParams: string[];
 		if (normalizedIntent.mode === 'history') {
-			intentSql = '(m.valid_from IS NULL OR m.valid_from <= ?)';
-			intentParams = [atIso];
+			if (validStates && validStates.length > 0) {
+				const placeholders = validStates.map(() => '?').join(', ');
+				intentSql = `(m.valid_from IS NULL OR m.valid_from <= ?) AND m.state IN (${placeholders})`;
+				intentParams = [atIso, ...validStates];
+			} else {
+				intentSql = '(m.valid_from IS NULL OR m.valid_from <= ?)';
+				intentParams = [atIso];
+			}
 		} else if (normalizedIntent.mode === 'previous') {
 			intentSql =
 				"(m.valid_from IS NULL OR m.valid_from <= ?) AND (m.state = 'superseded' OR (m.state = 'current' AND m.valid_to IS NOT NULL AND m.valid_to <= ?))";
@@ -1146,29 +1189,34 @@ export class MemoryStore {
 		}
 
 		// Always include pinned rules via the partial index (O(pinned), zero JSON scan).
-		const pinnedRows = this.db
-			.prepare(
-				`SELECT id, data FROM memories
-				WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current' AND pinned = 1
-				ORDER BY id DESC LIMIT 40`
-			)
-			.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
+		if (!validStates || validStates.includes('current')) {
+			const pinnedRows = this.db
+				.prepare(
+					`SELECT id, data FROM memories
+					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current' AND pinned = 1
+					ORDER BY id DESC LIMIT 40`
+				)
+				.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
 
-		for (const row of pinnedRows) {
-			if (!candidates.has(row.id)) {
-				candidates.set(row.id, { memory: JSON.parse(row.data) as ContextualMemory, bm25: 0 });
+			for (const row of pinnedRows) {
+				if (!candidates.has(row.id)) {
+					candidates.set(row.id, { memory: JSON.parse(row.data) as ContextualMemory, bm25: 0 });
+				}
 			}
 		}
 
-		// When browsing without a lexical query, also include the most recent current rows.
+		// When browsing without a lexical query, also include the most recent matching rows.
 		if (!ftsQuery) {
+			const browseStates =
+				validStates && validStates.length > 0 ? validStates : (['current'] as MemoryStatus[]);
+			const browsePlaceholders = browseStates.map(() => '?').join(', ');
 			const recentRows = this.db
 				.prepare(
 					`SELECT id, data FROM memories
-					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current'
+					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state IN (${browsePlaceholders})
 					ORDER BY pinned DESC, id DESC LIMIT 40`
 				)
-				.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
+				.all(userId, ...scopeParams, ...browseStates) as Array<{ id: number; data: string }>;
 
 			for (const row of recentRows) {
 				if (!candidates.has(row.id)) {
@@ -1181,6 +1229,7 @@ export class MemoryStore {
 
 		for (const { memory, bm25 } of candidates.values()) {
 			if (!memoryIsEligible(memory, normalizedIntent, now)) continue;
+			if (validStates && !validStates.includes(memory.status)) continue;
 
 			// BM25 is negative (more negative = better match). Convert to positive [0, 1].
 			const lexical = bm25 < 0 ? Math.min(1, -bm25 / (-bm25 + 3)) : 0;

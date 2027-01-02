@@ -14,6 +14,7 @@ import type {
 	MemoryPacket,
 	MemoryRequest,
 	MemorySource,
+	MemoryStatus,
 } from '../../../shared/pianola/memory';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { openConfirmModal } from '../../stores/modalStore';
@@ -74,6 +75,7 @@ export function MemoryBank({
 	activeCount,
 	proposedCount = 0,
 	bankRevision,
+	onMutated,
 	request,
 }: {
 	theme: Theme;
@@ -81,6 +83,7 @@ export function MemoryBank({
 	activeCount?: number;
 	proposedCount?: number;
 	bankRevision?: string;
+	onMutated?: () => void;
 	request: <T>(payload: MemoryRequest) => Promise<T>;
 }) {
 	const [query, setQuery] = useState('');
@@ -129,9 +132,10 @@ export function MemoryBank({
 			if (seq === loadSeqRef.current) setMemories(next);
 			return;
 		}
-		// Match search scope to the active view toggles so anything visible in the list is searchable.
-		const intent =
-			showHistory || showProposed ? { mode: 'history' as const } : { mode: 'current' as const };
+		// Match search states directly in SQL before LIMIT so active/suggestions/outdated toggles agree.
+		const states: MemoryStatus[] = ['current', 'contested'];
+		if (showProposed) states.push('proposed');
+		if (showHistory) states.push('superseded');
 		const packet = await request<MemoryPacket>({
 			action: 'recall',
 			query: {
@@ -139,13 +143,11 @@ export function MemoryBank({
 				projectPath,
 				allProjects: !projectPath,
 				limit: 50,
-				intent,
+				intent: { mode: 'history' },
+				states,
 			},
 		});
-		const scoped = showHistory
-			? packet.memories
-			: packet.memories.filter((m) => m.status !== 'superseded');
-		if (seq === loadSeqRef.current) setMemories(scoped);
+		if (seq === loadSeqRef.current) setMemories(packet.memories);
 	}, [category, listLimit, project, query, request, showHistory, showProposed]);
 
 	// Instant sub-5ms FTS5 recall updates live as you type and refreshes when new memories arrive.
@@ -224,6 +226,7 @@ export function MemoryBank({
 							setNote('');
 							setCategory('all');
 							await load();
+							onMutated?.();
 							if (created?.id) open(created);
 						});
 					}
@@ -427,18 +430,18 @@ export function MemoryBank({
 												})
 											);
 											await load();
+											onMutated?.();
 										});
 									}}
 									onApprove={() =>
 										void run(async () => {
 											const promoted = await request<ContextualMemory>({
-												action: 'correct',
+												action: 'approve',
 												id: activeSelected.id,
-												text: activeSelected.text,
-												projectPath: project || undefined,
 											});
 											open(promoted);
 											await load();
+											onMutated?.();
 										})
 									}
 									onPin={() =>
@@ -460,6 +463,7 @@ export function MemoryBank({
 													await request({ action: 'forget', id: activeSelected.id });
 													open(null);
 													await load();
+													onMutated?.();
 												})
 										)
 									}

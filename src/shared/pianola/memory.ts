@@ -184,6 +184,8 @@ export interface MemoryRecall {
 	rerank?: boolean;
 	/** Evidence defaults to current; opt-in review may infer intent when omitted. */
 	intent?: MemoryRecallIntent;
+	/** Optional explicit status subset applied in SQL before LIMIT (used with history intent). */
+	states?: MemoryStatus[];
 	limit?: number;
 	/** Includes framing/overflow report; minimum 256 characters. */
 	maxCharacters?: number;
@@ -253,6 +255,7 @@ export type MemoryRequest =
 	| { action: 'evidence'; id: string }
 	| { action: 'remember'; text: string; projectPath?: string; kind?: MemoryKind; actor?: 'agent' }
 	| { action: 'correct'; id: string; text: string; projectPath?: string; actor?: 'agent' }
+	| { action: 'approve'; id: string }
 	| { action: 'pin'; id: string; pinned: boolean }
 	| { action: 'forget'; id: string }
 	| { action: 'export' };
