@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../../hooks/settings/useSettings';
 import { handleTablistKeyDown } from '../../utils/tablistKeys';
-import type { Theme } from '../../types';
+import type { SettingsTab, Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useBracketTabCycle } from '../../hooks/utils/useBracketTabCycle';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
@@ -44,7 +44,7 @@ import { useSettingsSearch, SettingsSearchInput, SettingsSearchResults } from '.
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { pluginSettingsId } from '../../../shared/plugins/panel-host';
 import { PluginSettingsCard } from './PluginSettingsCard';
-import type { SearchableSetting } from './searchableSettings';
+import { pluginPanelSettings, type SearchableSetting } from './searchableSettings';
 import { encoreTileForSetting } from './searchableSettings';
 import type { EncoreTileRequest } from './tabs/EncoreTab/types';
 import type { SettingsModalData } from '../../stores/modalStore';
@@ -153,17 +153,7 @@ interface SettingsModalProps {
 	onClose: () => void;
 	theme: Theme;
 	themes: Record<string, Theme>;
-	initialTab?:
-		| 'general'
-		| 'display'
-		| 'shortcuts'
-		| 'theme'
-		| 'notifications'
-		| 'aicommands'
-		| 'ssh'
-		| 'environment'
-		| 'encore'
-		| 'prompts';
+	initialTab?: SettingsTab;
 	initialSelectedPromptId?: string;
 	/** A `data-setting-id` to scroll to and flash on open (deep link from outside Settings). */
 	initialSettingId?: string;
@@ -231,18 +221,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 		() => contributions.panels.filter((p) => p.placement === 'settings'),
 		[contributions.panels]
 	);
-	const pluginSettings = useMemo<SearchableSetting[]>(
-		() =>
-			settingsPanels.map((panel) => ({
-				id: pluginSettingsId(panel.id),
-				tab: pluginSettingsId(panel.id),
-				tabLabel: 'Plugin settings',
-				label: panel.title,
-				description: `Settings from ${panel.pluginId}.`,
-				keywords: [panel.pluginId, panel.localId],
-			})),
-		[settingsPanels]
-	);
+	const pluginSettings = useMemo(() => pluginPanelSettings(settingsPanels), [settingsPanels]);
 	const tabItems = useMemo(
 		() => [
 			...TAB_ITEMS,

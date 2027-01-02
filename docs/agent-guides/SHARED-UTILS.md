@@ -287,6 +287,12 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `highlightMatches(text, query, accentColor)` | `(string, string, string) => ReactNode` | Wrap every case-insensitive occurrence of `query` in an accent-colored `<mark>`. Used by the CSV table and its row detail modal.                                                               |
 | `searchMatchRanges(text, query)`             | `(string, string) => { from, to }[]`    | The same hits as byte ranges, for `MarkdownEditorHandle.setSearchMatches`. Use it rather than re-deriving offsets, or a pane's rendered half and its source half disagree about what is a hit. |
 
+### Word Forms (`src/renderer/utils/wordForms.ts` - Renderer)
+
+| Function                 | Signature                    | Purpose                                                                                                                                                                  |
+| ------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `wordFormsPattern(word)` | `(string) => RegExp \| null` | Match the plain English forms of a typed search term, so "sleeping" finds "sleep". Try the term as typed first and rank a form match below it, as `searchSettings` does. |
+
 ### ANSI Stripping (`src/shared/stringUtils.ts`)
 
 Use `stripAnsiCodes(str)` from `src/shared/stringUtils.ts` in both main and renderer processes.
