@@ -63,12 +63,9 @@
  */
 
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { randomBytes } from 'crypto';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
-import type { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { WebSocketServer } from 'ws';
 
 const RUN = process.env.MAESTRO_TOKEN_PROXY_E2E === '1';
 const RUN_CODEX = RUN && process.env.MAESTRO_TOKEN_PROXY_E2E_CODEX !== '0';
@@ -114,32 +111,10 @@ import {
 	configureTokenProxy,
 	ensureTokenProxyForGateway,
 	ensureTokenProxyPort,
-	registerTokenProxyRecoveryLaunch,
 	resetTokenProxyForTests,
 	tokenProxyLaunchGatewayUrl,
 } from '../../../../main/local-models/proxy/service';
-import {
-	createPluginRunProofFile,
-	pluginToolRunIdentity,
-	removePluginRunProofFile,
-} from '../../../../main/plugins/plugin-tool-run-identity';
-import {
-	handlePluginsCallTool,
-	handlePluginsListTools,
-} from '../../../../main/web-server/handlers/messageHandlers/plugins';
-import type {
-	MessageHandlerContext,
-	WebClient,
-	WebClientMessage,
-} from '../../../../main/web-server/handlers/messageHandlers/types';
-import { writeCliServerInfoTo } from '../../../../shared/maestro-lib/client/discovery';
-import {
-	buildMcpInjection,
-	MCP_CONFIG_BY_AGENT,
-	MCP_SERVER_NAME,
-	mergeMcpInjectionArgs,
-} from '../../../../shared/plugins/mcp-agent-config';
-import { TOKEN_PROXY_RETRIEVE_TOOL_NAME } from '../../../../shared/local-models/token-proxy-retrieve-tool';
+import { MCP_SERVER_NAME } from '../../../../shared/plugins/mcp-agent-config';
 import { configureAgentRunOn, resetAgentRunOnForTests } from '../../../../main/local-models/run-on';
 import { modelServerForHarness } from '../../../../main/local-models/server/server-endpoint';
 import { getModelServerReport } from '../../../../main/local-models/server/service';
@@ -156,12 +131,26 @@ import {
 	tokenProxyGatewayUrl,
 	type TokenProxyRequestMode,
 } from '../../../../shared/local-models/token-proxy';
+import { BUILD_LOG_TURNS, buildLog } from '../../../fixtures/token-trial/build-log';
+import {
+	answeredUsage,
+	blockText,
+	CLAUDE_TURN_TIMEOUT_MS,
+	claudeTurn,
+	type ClaudeTurn,
+	type RequestUsage,
+} from '../../../helpers/claudeTurn';
 import { providerCliEnv, runProviderCli } from '../../../helpers/providerCli';
 import {
 	startRecordingRelay,
 	type RecordingRelay,
 	type RelayedExchange,
 } from '../../../helpers/recordingRelay';
+import {
+	bindRetrievalLaunch,
+	RETRIEVE_TOOL,
+	startBridgeHost,
+} from '../../../helpers/retrievalLaunch';
 
 if (RUN_BACKGROUND) {
 	// `paths.ts` prefers MAESTRO_USER_DATA over Electron. Nothing resolves a path
@@ -169,241 +158,9 @@ if (RUN_BACKGROUND) {
 	process.env.MAESTRO_USER_DATA = MODELS_DIR;
 }
 
-const TURN_TIMEOUT_MS = 4 * 60_000;
 const SESSION_TIMEOUT_MS = 20 * 60_000;
 
 const MODES: TokenProxyRequestMode[] = ['passthrough', 'compress', 'compress-early'];
-
-const TURNS = [
-	'Run exactly `cat build.log` with the Bash tool (no pipe, no other command), then tell me in one sentence which module failed to build.',
-	'Run exactly `cat build.log` again with the Bash tool (no pipe, no other command), then tell me in one sentence which file and line the TypeScript error is on.',
-	'Reply with the single word: ok',
-	'Reply with the single word: done',
-];
-
-/**
- * A build log the `logs` compressor has something to do with: repeated lines
- * and a repeated stack block, about 24 KB. Fixed text, so every mode and every
- * run reads the same bytes.
- */
-function buildLog(): string {
-	const lines: string[] = ['$ npm run build', '> app@1.0.0 build', '> tsc -p tsconfig.json', ''];
-	const stack = [
-		'    at compile (/work/app/node_modules/typescript/lib/tsc.js:118204:21)',
-		'    at emitFiles (/work/app/node_modules/typescript/lib/tsc.js:109432:9)',
-		'    at Object.executeCommandLine (/work/app/node_modules/typescript/lib/tsc.js:122008:5)',
-	];
-	for (let i = 0; i < 40; i++) {
-		lines.push(`[build] compiling module core/util-${i % 4}.ts`);
-		lines.push('[build] warning: retrying after transient cache miss (attempt 1 of 3)');
-		lines.push('[build] warning: retrying after transient cache miss (attempt 1 of 3)');
-		lines.push(
-			'[build] warning: retrying after transient cache miss (attempt 1 of 3)',
-			...stack,
-			''
-		);
-	}
-	lines.push(
-		"src/billing/invoice.ts(212,17): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.",
-		'[build] module billing failed to build',
-		...stack,
-		'npm ERR! code ELIFECYCLE',
-		'npm ERR! errno 2'
-	);
-	return `${lines.join('\n')}\n`;
-}
-
-/** One request to the provider, by the provider's own count. */
-interface RequestUsage {
-	/** `cache_creation_input_tokens`: prompt tokens written to the cache. */
-	write: number;
-	/** `cache_read_input_tokens`: prompt tokens read from it. */
-	read: number;
-	/** Uncached prompt tokens. */
-	input: number;
-	output: number;
-	/** The Bash commands this response asked for. */
-	commands: string[];
-}
-
-interface StreamLine {
-	type?: string;
-	subtype?: string;
-	session_id?: string;
-	is_error?: boolean;
-	/** The turn's answer, on the `result` line. */
-	result?: string;
-	/** On the `system` `init` line: every tool the model is given, and the MCP servers. */
-	tools?: string[];
-	mcp_servers?: Array<{ name?: string; status?: string }>;
-	message?: {
-		id?: string;
-		usage?: {
-			input_tokens?: number;
-			output_tokens?: number;
-			cache_creation_input_tokens?: number;
-			cache_read_input_tokens?: number;
-		};
-		content?: Array<{
-			type?: string;
-			id?: string;
-			name?: string;
-			input?: { command?: string } & Record<string, unknown>;
-			/** On a `tool_result` block, in a `user` line. */
-			tool_use_id?: string;
-			content?: unknown;
-			is_error?: boolean;
-		}>;
-	};
-}
-
-/** One tool call the model made, and what came back to it. */
-interface ToolCall {
-	id: string;
-	name: string;
-	input: Record<string, unknown>;
-	result?: { text: string; isError: boolean };
-}
-
-/** One finished turn: its session, each request it made, and its answer. */
-interface ClaudeTurn {
-	sessionId: string;
-	requests: RequestUsage[];
-	reply: string;
-	/** Every tool call of the turn, in order. */
-	toolCalls: ToolCall[];
-	/** From the `init` line: the tools offered and each MCP server as `<name>:<status>`. */
-	tools: string[];
-	mcpServers: string[];
-}
-
-/**
- * One turn, as the stream of JSON lines `--output-format stream-json` prints.
- * Each assistant message is one request; a message printed in several lines
- * (one per content block) carries the same id and the same usage, so it is
- * counted once and its tool calls are gathered.
- */
-function parseTurn(stdout: string): ClaudeTurn {
-	const byMessage = new Map<string, RequestUsage>();
-	let sessionId = '';
-	let failed = false;
-	let reply = '';
-	const toolCalls = new Map<string, ToolCall>();
-	let tools: string[] = [];
-	let mcpServers: string[] = [];
-	for (const raw of stdout.split('\n')) {
-		if (!raw.trim().startsWith('{')) continue;
-		const line = JSON.parse(raw) as StreamLine;
-		if (line.session_id) sessionId = line.session_id;
-		if (line.type === 'result' && line.is_error) failed = true;
-		if (line.type === 'result' && typeof line.result === 'string') reply = line.result;
-		if (line.type === 'system' && line.subtype === 'init') {
-			tools = line.tools ?? [];
-			mcpServers = (line.mcp_servers ?? []).map((server) => `${server.name}:${server.status}`);
-		}
-		if (line.type === 'user') {
-			for (const block of line.message?.content ?? []) {
-				const call = block.tool_use_id ? toolCalls.get(block.tool_use_id) : undefined;
-				if (block.type !== 'tool_result' || !call) continue;
-				call.result = { text: blockText(block.content), isError: block.is_error === true };
-			}
-		}
-		if (line.type !== 'assistant' || !line.message?.id) continue;
-		const usage = line.message.usage;
-		const request = byMessage.get(line.message.id) ?? {
-			write: usage?.cache_creation_input_tokens ?? 0,
-			read: usage?.cache_read_input_tokens ?? 0,
-			input: usage?.input_tokens ?? 0,
-			output: 0,
-			commands: [],
-		};
-		// The last line of a message has its final output count.
-		request.output = Math.max(request.output, usage?.output_tokens ?? 0);
-		for (const block of line.message.content ?? []) {
-			if (block.type === 'tool_use' && block.input?.command) {
-				request.commands.push(block.input.command);
-			}
-			if (block.type === 'tool_use' && block.id && block.name && !toolCalls.has(block.id)) {
-				toolCalls.set(block.id, { id: block.id, name: block.name, input: block.input ?? {} });
-			}
-		}
-		byMessage.set(line.message.id, request);
-	}
-	if (failed || !sessionId) throw new Error(`claude reported an error: ${stdout.slice(-2000)}`);
-	return {
-		sessionId,
-		requests: [...byMessage.values()],
-		reply,
-		toolCalls: [...toolCalls.values()],
-		tools,
-		mcpServers,
-	};
-}
-
-async function claudeTurn(
-	prompt: string,
-	options: {
-		cwd: string;
-		baseUrl: string;
-		resume?: string;
-		allowedTools?: string[];
-		/** Tools the turn may not use, even ones an earlier turn of the session allowed. */
-		disallowedTools?: string[];
-		/** Run the turn in Claude Code's TUI, through this `maestro-p.js`. */
-		maestroP?: string;
-		/** The MCP bridge arguments a launch was given (`buildMcpInjection`). */
-		mcpArgs?: string[];
-	}
-): Promise<ClaudeTurn> {
-	const base = [
-		// Only the MCP servers this turn names: the user's own would add tools
-		// and requests that differ between machines.
-		...(options.mcpArgs ? ['--strict-mcp-config'] : []),
-		'--print',
-		'--verbose',
-		'--model',
-		'haiku',
-		// No user hooks or plugins: the request is the CLI's own, the same for every mode.
-		'--setting-sources',
-		'local',
-		'--output-format',
-		'stream-json',
-		// One argument: maestro-p gives an option it does not know one value.
-		'--allowedTools',
-		(options.allowedTools ?? ['Bash(cat:*)']).join(','),
-		...(options.disallowedTools ? ['--disallowedTools', options.disallowedTools.join(',')] : []),
-		...(options.resume ? ['--resume', options.resume] : []),
-	];
-	// Where the spawn puts them: `--mcp-config` takes several values, so it goes first.
-	const args = mergeMcpInjectionArgs(
-		MCP_CONFIG_BY_AGENT['claude-code'],
-		base,
-		options.mcpArgs ?? []
-	);
-	// The prompt goes on stdin: `--allowedTools` takes a list, so a prompt placed
-	// after it is read as one more tool name.
-	const tui = options.maestroP;
-	const result = await runProviderCli(
-		tui ? process.execPath : 'claude',
-		tui ? [tui, ...args] : args,
-		{
-			cwd: options.cwd,
-			timeoutMs: TURN_TIMEOUT_MS,
-			env: providerCliEnv({
-				ANTHROPIC_BASE_URL: options.baseUrl,
-				// A scratch directory is one the TUI has never been told to trust.
-				...(tui ? { MAESTRO_P_ACCEPT_WORKSPACE_TRUST: '1' } : {}),
-			}),
-			stdin: prompt,
-		}
-	);
-	if (result.code !== 0) {
-		throw new Error(
-			`${tui ? 'maestro-p' : 'claude'} exited ${result.code}: ${(result.stderr || result.stdout).slice(-2000)}`
-		);
-	}
-	return parseTurn(result.stdout);
-}
 
 /**
  * Prompt cost in units of one uncached input token, by Anthropic's published
@@ -434,9 +191,9 @@ interface ModeResult {
 
 /** The turns of the background session: a shell result, a fetched page, one word. */
 const BACKGROUND_TURNS = [
-	TURNS[0],
+	BUILD_LOG_TURNS[0],
 	'Use the WebFetch tool on https://example.com/ and tell me in one sentence what the page says the domain is for.',
-	TURNS[2],
+	BUILD_LOG_TURNS[2],
 ];
 const BACKGROUND_ALLOWED_TOOLS = ['Bash(cat:*)', 'WebFetch(domain:example.com)'];
 
@@ -531,50 +288,6 @@ const RETRIEVAL_TURNS = [
 	`What is the word of the item with id ${RETRIEVAL_ASKED_ID} in that file? Reply with the word only.`,
 ];
 
-/** The retrieve tool as Claude Code names a tool of the bridge's server. */
-const RETRIEVE_TOOL = `mcp__${MCP_SERVER_NAME}__${TOKEN_PROXY_RETRIEVE_TOOL_NAME}`;
-
-/**
- * A stand-in for the app's CLI WebSocket: the discovery file and the socket
- * `maestro-cli mcp serve` dials, answering its two messages with the app's own
- * handlers. Anything else the client sends is recorded and left unanswered.
- */
-async function startBridgeHost(dataDir: string): Promise<{
-	seen: string[];
-	close: () => Promise<void>;
-}> {
-	const token = randomBytes(16).toString('hex');
-	const seen: string[] = [];
-	const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: `/${token}/ws` });
-	await new Promise<void>((resolve, reject) => {
-		wss.once('listening', resolve);
-		wss.once('error', reject);
-	});
-	wss.on('connection', (socket) => {
-		const client = { socket } as unknown as WebClient;
-		const ctx = {
-			send: (_client: WebClient, data: Record<string, unknown>) =>
-				socket.send(JSON.stringify(data)),
-		} as unknown as MessageHandlerContext;
-		socket.on('message', (raw) => {
-			const message = JSON.parse(String(raw)) as WebClientMessage;
-			seen.push(message.type);
-			if (message.type === 'plugins_list_tools') void handlePluginsListTools(ctx, client, message);
-			if (message.type === 'plugins_call_tool') void handlePluginsCallTool(ctx, client, message);
-		});
-	});
-	const { port } = wss.address() as AddressInfo;
-	writeCliServerInfoTo(dataDir, { port, token, pid: process.pid, startedAt: Date.now() });
-	return {
-		seen,
-		close: () =>
-			new Promise<void>((resolve) => {
-				for (const socket of wss.clients) socket.terminate();
-				wss.close(() => resolve());
-			}),
-	};
-}
-
 /** The text of the tool result answering one tool call, in a Messages request body. */
 function toolResultText(requestBody: string, toolUseId: string): string | null {
 	const body = JSON.parse(requestBody) as {
@@ -623,59 +336,6 @@ const seal = scratchKeySeal();
 /** The start of a text, on one line, for a record a person reads. */
 function head(text: string, length: number): string {
 	return text.replace(/\s+/g, ' ').trim().slice(0, length);
-}
-
-/** The text of a `system` or `content` value: a string, or the text blocks of a list. */
-function blockText(value: unknown): string {
-	if (typeof value === 'string') return value;
-	if (!Array.isArray(value)) return '';
-	return value
-		.map((block: { type?: string; text?: string }) => (block?.type === 'text' ? block.text : ''))
-		.filter(Boolean)
-		.join(' | ');
-}
-
-type StatedUsage = NonNullable<NonNullable<StreamLine['message']>['usage']>;
-
-/**
- * What the provider (or a target that speaks its API) said one request cost.
- * A streamed answer states the prompt on `message_start` and the final output
- * on the last `message_delta`; a plain one states both in its `usage`.
- */
-function answeredUsage(responseBody: string): { usage: RequestUsage; text: string } {
-	const usage: RequestUsage = { write: 0, read: 0, input: 0, output: 0, commands: [] };
-	let text = '';
-	const read = (value: StatedUsage | undefined): void => {
-		if (!value) return;
-		usage.write = Math.max(usage.write, value.cache_creation_input_tokens ?? 0);
-		usage.read = Math.max(usage.read, value.cache_read_input_tokens ?? 0);
-		usage.input = Math.max(usage.input, value.input_tokens ?? 0);
-		usage.output = Math.max(usage.output, value.output_tokens ?? 0);
-	};
-	const events = responseBody.trimStart().startsWith('{')
-		? [responseBody]
-		: responseBody
-				.split('\n')
-				.filter((line) => line.startsWith('data: {'))
-				.map((line) => line.slice('data: '.length));
-	for (const raw of events) {
-		let event: {
-			usage?: StatedUsage;
-			message?: { usage?: StatedUsage };
-			content?: unknown;
-			delta?: { type?: string; text?: string };
-		};
-		try {
-			event = JSON.parse(raw);
-		} catch {
-			continue;
-		}
-		read(event.message?.usage);
-		read(event.usage);
-		text += blockText(event.content);
-		if (event.delta?.type === 'text_delta') text += event.delta.text ?? '';
-	}
-	return { usage, text };
 }
 
 /** One Messages request a recorder saw: its shape, never its content. */
@@ -843,7 +503,7 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 			const warm = path.join(scratch, 'claude-warm');
 			mkdirSync(warm, { recursive: true });
 			const warmProxy = await startProxy('passthrough', 'warm');
-			await claudeTurn(TURNS[2], {
+			await claudeTurn(BUILD_LOG_TURNS[2], {
 				cwd: warm,
 				baseUrl: `http://127.0.0.1:${warmProxy.port}/anthropic`,
 			});
@@ -859,7 +519,7 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 
 				const turns: RequestUsage[][] = [];
 				let resume: string | undefined;
-				for (const prompt of TURNS) {
+				for (const prompt of BUILD_LOG_TURNS) {
 					const turn = await claudeTurn(prompt, { cwd, baseUrl, resume });
 					resume = turn.sessionId;
 					turns.push(turn.requests);
@@ -897,7 +557,7 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 				};
 
 				// Every turn reached the provider through the proxy and came back whole.
-				expect(messages.length).toBeGreaterThanOrEqual(TURNS.length);
+				expect(messages.length).toBeGreaterThanOrEqual(BUILD_LOG_TURNS.length);
 				for (const entry of messages) {
 					expect(entry.status).toBe(200);
 					expect(entry.mode).toBe(mode);
@@ -1148,30 +808,17 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 
 				let baseUrl = launchUrl;
 				let release = (): void => {};
-				let runToken: string | undefined;
-				let proofFile: string | undefined;
 				// Never the user's own MCP servers: an empty list is `--strict-mcp-config` alone.
 				let mcpArgs: string[] = [];
 				const turns: ClaudeTurn[] = [];
 				try {
 					if (retrieval) {
-						const bound = await registerTokenProxyRecoveryLaunch(agentId, launchUrl, {
-							kind: 'mcp-retrieve-tool',
-						});
-						if (!bound) throw new Error('The launch could not be bound to the proxy.');
-						baseUrl = bound.gatewayUrl;
-						release = bound.release;
-						runToken = pluginToolRunIdentity.issue(agentId);
-						proofFile = createPluginRunProofFile(runToken);
-						mcpArgs = buildMcpInjection(
-							MCP_CONFIG_BY_AGENT['claude-code'],
-							{
-								command: process.execPath,
-								args: [MAESTRO_CLI, 'mcp', 'serve', '--tab', agentId],
-								env: { MAESTRO_PLUGIN_RUN_TOKEN_FILE: proofFile, MAESTRO_USER_DATA: bridgeDataDir },
-							},
-							{ tmpDir: os.tmpdir(), join: path.join }
-						).globalArgs;
+						({ baseUrl, mcpArgs, release } = await bindRetrievalLaunch({
+							agentId,
+							launchUrl,
+							cliPath: MAESTRO_CLI,
+							bridgeDataDir,
+						}));
 					}
 					let resume: string | undefined;
 					for (const [index, prompt] of RETRIEVAL_TURNS.entries()) {
@@ -1193,8 +840,6 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 					}
 				} finally {
 					release();
-					if (runToken) pluginToolRunIdentity.revoke(runToken);
-					if (proofFile) removePluginRunProofFile(proofFile);
 				}
 				// A request the CLI left when it exited is recorded as its socket closes.
 				await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1323,7 +968,7 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 					'--skip-git-repo-check',
 					'Reply with the single word: ok',
 				],
-				{ cwd, timeoutMs: TURN_TIMEOUT_MS, env: providerCliEnv({ OPENAI_BASE_URL: url }) }
+				{ cwd, timeoutMs: CLAUDE_TURN_TIMEOUT_MS, env: providerCliEnv({ OPENAI_BASE_URL: url }) }
 			);
 			await stopProxy();
 
@@ -1350,6 +995,6 @@ describe.skipIf(!RUN)('token proxy against real providers (MAESTRO_TOKEN_PROXY_E
 			);
 			expect(carried.some((entry) => entry.status === 200)).toBe(true);
 		},
-		TURN_TIMEOUT_MS + 30_000
+		CLAUDE_TURN_TIMEOUT_MS + 30_000
 	);
 });

@@ -3,6 +3,8 @@ import {
 	ROLLUP_HOURS,
 	SEGMENT_MINUTES,
 	SEGMENT_MS,
+	dailyDigestRelativePath,
+	digestEndMs,
 	digestRelativePath,
 	parseDigestRelativePath,
 	parseSegmentRelativePath,
@@ -58,5 +60,21 @@ describe('6-hour roll-ups', () => {
 		});
 		expect(parseDigestRelativePath('digests/2026-10-03/notes.md')).toBeNull();
 		expect(parseDigestRelativePath('segments/2026-10-03/1215Z.jsonl')).toBeNull();
+	});
+});
+
+describe('daily digests', () => {
+	it('are filed under the LOCAL day they cover, and parse back to its midnight', () => {
+		const midnight = new Date(2026, 9, 3).getTime();
+		expect(dailyDigestRelativePath(midnight)).toBe('digests/2026-10-03/day.md');
+		expect(parseDigestRelativePath('digests/2026-10-03/day.md')).toEqual({
+			kind: 'day',
+			startMs: midnight,
+		});
+		expect(digestEndMs('day', midnight)).toBe(new Date(2026, 9, 4).getTime());
+	});
+
+	it('refuses a day that does not exist', () => {
+		expect(parseDigestRelativePath('digests/2026-02-31/day.md')).toBeNull();
 	});
 });

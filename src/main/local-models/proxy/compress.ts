@@ -47,8 +47,10 @@
  * `retrievable` profile instead: that model can ask for any original by its
  * hash, so a long command or MCP output is cut to an excerpt (`excerpt.ts`).
  * Text the model asked for by name (a file read, `git diff`) still gets
- * `complete` ({@link mayExcerpt}): cut, it would only be asked for again. The
- * local model is never used, because a fresh result is what the agent waits on.
+ * `complete` ({@link mayExcerpt}): cut, it would only be asked for again. So does
+ * every result when another tool would cut what the retrieve tool returns
+ * ({@link cutsRetrievedOriginals}). The local model is never used, because a
+ * fresh result is what the agent waits on.
  *
  * ## The order of work for one block
  *
@@ -1040,7 +1042,7 @@ const PROFILE_KEY_PREFIX: Record<VerdictProfile, string> = {
 };
 
 /**
- * The profile one request is decided with: `full` in `compress`, and in early
+ * The profile a launch gives its requests: `full` in `compress`, and in early
  * mode `retrievable` when its launch carries the retrieve tool, `complete` when
  * it does not. A launch without the tool never gets a lossy block, whatever an
  * earlier launch of the same conversation was given: the keys differ, so
@@ -1052,6 +1054,37 @@ export function requestProfile(
 ): VerdictProfile {
 	if (options.early !== true) return 'full';
 	return launchHasRetrieveTool(options.recovery) ? 'retrievable' : 'complete';
+}
+
+/** A tool of the context-mode server, installed as a plugin or on its own. */
+const CONTEXT_MODE_TOOL = /^mcp__(?:.+_)?context[-_]mode__ctx_/;
+
+/**
+ * Whether the client cuts the retrieve tool's answers before the model reads
+ * them. context-mode's Claude Code hook replaces an MCP result over 4096 bytes
+ * with a few lines of it, so an excerpt's gap cannot be read back in one call,
+ * and in the token savings trial the model gave up on it
+ * (`docs/research/token-savings-trial-failures-2026-12.md`). Its Codex hook does
+ * not see MCP results, so only Anthropic requests count.
+ *
+ * This reads the request's tool list, which can only TAKE the `retrievable`
+ * profile away: what grants it is still the launch capability alone. The answer
+ * changes only when the tool list does, and that already loses the provider's
+ * cached prefix, so a server that connects late costs no extra cache write.
+ */
+function cutsRetrievedOriginals(
+	kind: TokenProxyRequestKind,
+	body: string,
+	root: JsonSpan
+): boolean {
+	if (kind !== 'anthropic-messages') return false;
+	const tools = memberOf(root, 'tools');
+	return (
+		tools?.kind === 'array' &&
+		tools.items.some((tool) =>
+			CONTEXT_MODE_TOOL.test(stringValue(body, memberOf(tool, 'name')) ?? '')
+		)
+	);
 }
 
 /** The cache key of a tool result under a profile. The marker and the cache both use it. */
@@ -1260,7 +1293,11 @@ export async function compressRequestBody(
 			((text) => summarizeToolResult(text, { onUnavailable: options.onModelUnavailable })),
 	};
 
-	const profile = requestProfile(options);
+	const launchProfile = requestProfile(options);
+	const profile =
+		launchProfile === 'retrievable' && cutsRetrievedOriginals(kind, body, root)
+			? 'complete'
+			: launchProfile;
 	const spans = findToolResultDescriptors(kind, body, root, { early: options.early }).flatMap(
 		(result) => {
 			stats.protected += result.contentSpans.length - result.eligibleSpans.length;

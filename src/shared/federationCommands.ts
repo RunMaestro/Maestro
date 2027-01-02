@@ -12,6 +12,7 @@
 
 import type { MirrorPeerSummary, PeerMirrorConnection } from './maestro-lib/client/peer-mirror';
 import type { AutoFederationSnapshot } from './federationAuto';
+import type { AgentLinkCall, AgentLinkOutcome, AgentLinkSummary } from './agentLinks';
 import type {
 	FederationFieldStatus,
 	LiftSyncConflict,
@@ -36,6 +37,33 @@ export interface PairedStationConfig {
 	transport: PairedStationTransport;
 	enabled: boolean;
 	createdAt: number;
+	/** This computer's side of the agent link (`./agentLinks`). Absent is off; pairing never sets it. */
+	agentLink?: boolean;
+}
+
+/** A computer that paired with this one for Federation, seen from this one (the host). */
+export interface FederationDeviceSummary {
+	id: string;
+	name: string;
+	createdAt: number;
+	/** Whether its browser tabs may open pages through this computer's network. */
+	networkAccess: boolean;
+}
+
+/** `device-network-access` on: a person at the host answers a question first. */
+export const FEDERATION_DEVICE_CONSENT_TIMEOUT_MS = 130_000;
+
+/** The headless host on this computer as a station (`hostAttach.ts`): never paired, never stored. */
+export interface LocalStationConfig extends Omit<PairedStationConfig, 'transport'> {
+	/** `origin` is the host's data directory. */
+	transport: { kind: 'local'; origin: string };
+}
+
+/** A station the mirror reaches without SSH. */
+export type DirectStationConfig = PairedStationConfig | LocalStationConfig;
+
+export function isLocalStation(station: DirectStationConfig): station is LocalStationConfig {
+	return station.transport.kind === 'local';
 }
 
 /**
@@ -108,6 +136,11 @@ export type FederationCommandAction =
 	| 'add-agent'
 	| 'paired-list'
 	| 'paired-remove'
+	| 'device-list'
+	| 'device-network-access'
+	| 'agent-links'
+	| 'agent-link-set'
+	| 'agent-link-call'
 	| 'create-agent'
 	| 'providers'
 	| 'models'
@@ -136,6 +169,11 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'add-agent',
 	'paired-list',
 	'paired-remove',
+	'device-list',
+	'device-network-access',
+	'agent-links',
+	'agent-link-set',
+	'agent-link-call',
 	'pair-status',
 	'pair-start',
 	'pair-stop',
@@ -298,6 +336,13 @@ export interface FederationCommandRequest {
 	silent?: boolean;
 	/** `pair-submit`: pairing PIN shown on the remote host. */
 	pin?: string;
+	/** `device-network-access`: the paired device's ID, and whether its tabs may use this network. */
+	deviceId?: string;
+	allowed?: boolean;
+	/** `agent-link-set`: the linked computer's ID (a paired device's or a paired station's), with `allowed`. */
+	linkId?: string;
+	/** `agent-link-call`: the consult or dispatch to run on the linked computer. */
+	call?: AgentLinkCall;
 	/** `create-agent`: remote agent creation payload. */
 	createInput?: AgentCreateInput;
 	/** `models`: provider ID to list models for on the target peer. */
@@ -326,6 +371,12 @@ export interface FederationCommandResult {
 	stations?: FederationStationSummary[];
 	/** `paired-list`: all paired zero-SSH Federation stations. */
 	pairedStations?: PairedStationConfig[];
+	/** `device-list`: the computers paired with this one. `device-network-access`: the changed one. */
+	devices?: FederationDeviceSummary[];
+	/** `agent-links`: every linked computer. `agent-link-set`: the one that changed. */
+	agentLinks?: AgentLinkSummary[];
+	/** `agent-link-call`: how the consult or dispatch ended. */
+	linkOutcome?: AgentLinkOutcome;
 	/** `paired-remove`: whether a matching paired station was removed. */
 	removed?: boolean;
 	/** `pair-*`: current discovery and pairing session state. */

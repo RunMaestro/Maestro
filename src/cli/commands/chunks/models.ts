@@ -16,7 +16,15 @@ export {
 	modelsEndpointsUpdate,
 } from '../models-endpoints';
 export { modelsConfigSet, modelsConfigShow } from '../models-config';
-export { modelsAssign, modelsMap, modelsTasks } from '../models-assign';
+export {
+	modelsAssign,
+	modelsMap,
+	modelsRefusalAdd,
+	modelsRefusalList,
+	modelsRefusalMove,
+	modelsRefusalRemove,
+	modelsTasks,
+} from '../models-assign';
 export {
 	modelsAddHf,
 	modelsCancel,
@@ -83,6 +91,7 @@ export {
 	voiceInputSet,
 	voiceLatency,
 	voiceDictate,
+	voiceForceSend,
 	voiceListen,
 	voiceListenMode,
 	voiceMute,

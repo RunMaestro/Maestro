@@ -34,7 +34,8 @@ export const REFUSAL_CHECK_TIMEOUT_MS = 90 * 1000;
 
 export interface RefusalCheckRequest {
 	agentId: string;
-	tabId: string;
+	/** Absent for a turn no chat tab owns. */
+	tabId?: string;
 	turn: RefusalCheckTurn;
 }
 
@@ -93,7 +94,7 @@ export async function checkReplyForRefusal(
 			return settle({ status: 'unavailable', reason: answer.reason });
 		case 'ok':
 			return settle(
-				parseRefusalCheckReply(answer.json, turn.reply) ?? {
+				parseRefusalCheckReply(answer.json, turn) ?? {
 					status: 'unavailable',
 					reason: 'The model did not give an answer Maestro could read.',
 				}

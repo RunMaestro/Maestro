@@ -15,6 +15,7 @@ import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
+import { OneTimeAnnouncementModal } from './OneTimeAnnouncementModal';
 import { useSessionStore } from '../stores/sessionStore';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
@@ -47,6 +48,16 @@ import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 
 import { NotificationCenterHost } from './NotificationCenter';
 import { LinkStationModalHost } from './LinkStationModal';
+import { RemoteControlModalHost } from './RemoteControl/RemoteControlModalHost';
+import type { UseLiveModeReturn } from '../hooks/remote/useLiveMode';
+import { useRemoteAccessVisibility } from './RemoteDesktopAccess/useRemoteAccessVisibility';
+const RemoteDesktopAccessModal = createRetryableLazy(async () => ({
+	default: (await import('./RemoteDesktopAccess/RemoteDesktopAccessModal'))
+		.RemoteDesktopAccessModal,
+}));
+const SeasonReviewModal = createRetryableLazy(async () => ({
+	default: (await import('./SeasonReview/SeasonReviewModal')).SeasonReviewModal,
+}));
 const DebugPackageModal = createRetryableLazy(async () => ({
 	default: (await import('./DebugPackageModal')).DebugPackageModal,
 }));
@@ -260,6 +271,9 @@ function WizardLazyErrorFallback({ theme, onRetry }: { theme: Theme; onRetry: ()
 export interface AppStandaloneModalsProps {
 	theme: Theme;
 
+	// --- Remote Control ---
+	liveMode: UseLiveModeReturn;
+
 	// --- Debug / Playground ---
 	onCloseDebugPackage: () => void;
 	setSuppressWindowsWarning: (value: boolean) => void;
@@ -343,6 +357,7 @@ export interface AppStandaloneModalsProps {
 
 function AppStandaloneModalsInner({
 	theme,
+	liveMode,
 	// Debug / Playground
 	onCloseDebugPackage,
 	setSuppressWindowsWarning,
@@ -449,6 +464,9 @@ function AppStandaloneModalsInner({
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
 	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
 	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
+	const remoteDesktopAccessOpen = useModalStore(selectModalOpen('remoteDesktopAccess'));
+	const seasonReviewOpen = useModalStore(selectModalOpen('seasonReview'));
+	useRemoteAccessVisibility();
 	const gitRunnerOpen = useModalStore(selectModalOpen('gitCommandRunner'));
 	const gitRunnerData = useModalStore(selectModalData('gitCommandRunner'));
 	const branchSwitcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
@@ -535,11 +553,43 @@ function AppStandaloneModalsInner({
 			</LazyBoundary>
 			<OffboardingProgressHost theme={theme} />
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			<RemoteControlModalHost
+				theme={theme}
+				{...liveMode}
+				errorFallback={renderLazyModalErrorFallback(
+					theme,
+					'Remote Control',
+					modalCloser('remoteControl')
+				)}
+			/>
+			<LazyBoundary
+				errorFallback={
+					remoteDesktopAccessOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Remote Desktop Access',
+								modalCloser('remoteDesktopAccess')
+							)
+						: null
+				}
+			>
+				{remoteDesktopAccessOpen && <RemoteDesktopAccessModal theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					seasonReviewOpen
+						? renderLazyModalErrorFallback(theme, 'Season in Review', modalCloser('seasonReview'))
+						: null
+				}
+			>
+				{seasonReviewOpen && <SeasonReviewModal theme={theme} />}
+			</LazyBoundary>
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />
 			)}
 			<DraftMessagesModalHost theme={theme} />
 			<SignInEverywhereModalHost theme={theme} />
+			<OneTimeAnnouncementModal theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
 				errorFallback={
@@ -760,7 +810,7 @@ function AppStandaloneModalsInner({
 					declinedStepOpen
 						? renderLazyModalErrorFallback(
 								theme,
-								'Ask the Refusal model',
+								'Ask a Refusal model',
 								modalCloser('declinedStep')
 							)
 						: null

@@ -1,9 +1,8 @@
 /**
  * Preload API for SQLite previews
  *
- * Exposes window.maestro.sqlite: open a database read-only, read its summary,
- * check its integrity, list its schema
- * objects, measure their row counts and sizes, read one object's structure,
+ * Exposes window.maestro.sqlite: open a database read-only, check its
+ * integrity, list its schema objects, measure their row counts and sizes, read one object's structure,
  * read every table's column names for SQL completion,
  * read a window of a table's rows, count its rows, run a read-only statement
  * (and stop it), export a statement's result to a file, read and forget the
@@ -22,7 +21,6 @@ import type {
 	SqliteColumnCatalog,
 	SqliteCountRequest,
 	SqliteDatabaseInfo,
-	SqliteDatabaseSummary,
 	SqliteEditingGrant,
 	SqliteIntegrityMode,
 	SqliteIntegrityResult,
@@ -58,9 +56,6 @@ export function createSqliteApi() {
 	return {
 		/** Open a local SQLite database read-only. Returns a handle used by every subsequent call. */
 		open: invoke<[filePath: string], SqliteDatabaseInfo>('open'),
-
-		/** Database-wide facts from the header: page size and count, free pages, encoding, journal mode, user_version, application_id. */
-		readSummary: invoke<[handle: string], SqliteDatabaseSummary>('readSummary'),
 
 		/** Run `PRAGMA quick_check` (`quick`) or `PRAGMA integrity_check` (`full`) in a child process. */
 		checkIntegrity: invoke<[handle: string, mode: SqliteIntegrityMode], SqliteIntegrityResult>(

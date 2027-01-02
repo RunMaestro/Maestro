@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StudioSessionMenu } from '../../../../renderer/components/SessionList/StudioSessionMenu';
 import { createMockSession } from '../../../helpers/mockSession';
 import { mockTheme } from '../../../helpers/mockTheme';
+import type { AgentError, Session } from '../../../../renderer/types';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 const layout = vi.hoisted(() => ({ phone: false }));
@@ -14,14 +15,19 @@ vi.mock('../../../../renderer/hooks/git/useGitAgentActions', () => ({
 	useGitAgentActions: () => ({ isGitRepo: false, changes: {}, ahead: 0, behind: 0 }),
 }));
 
-const renderMenu = () => {
+const renderMenu = (session: Partial<Session> = {}) => {
 	const handlers = { onToggleBookmark: vi.fn(), onDismiss: vi.fn(), onMoveToGroup: vi.fn() };
 	render(
 		<StudioSessionMenu
 			x={10}
 			y={10}
 			theme={mockTheme}
-			session={createMockSession({ id: 't', name: 'Fix it', sessionKind: 'conversation' })}
+			session={createMockSession({
+				id: 't',
+				name: 'Fix it',
+				sessionKind: 'conversation',
+				...session,
+			})}
 			groups={[{ id: 'g', name: 'Core', emoji: '', collapsed: false }]}
 			hasWorktreeChildren={false}
 			focusOnOpen
@@ -63,6 +69,14 @@ describe('StudioSessionMenu', () => {
 		fireEvent.click(await screen.findByRole('menuitem', { name: 'Core' }));
 		expect(onMoveToGroup).toHaveBeenCalledWith('g');
 		expect(onDismiss).toHaveBeenCalledOnce();
+	});
+
+	it('offers Clear Error only while the thread has an error', () => {
+		renderMenu();
+		expect(screen.queryByRole('menuitem', { name: 'Clear Error' })).not.toBeInTheDocument();
+
+		renderMenu({ agentError: { type: 'agent_crashed', message: 'crash' } as AgentError });
+		expect(screen.getByRole('menuitem', { name: 'Clear Error' })).toBeInTheDocument();
 	});
 
 	it('ignores the click that ends the long-press which opened it on a phone', () => {

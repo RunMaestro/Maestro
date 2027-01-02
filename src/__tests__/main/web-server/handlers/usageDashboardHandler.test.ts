@@ -25,6 +25,7 @@ const reads = {
 	getAgentCountStats: vi.fn(),
 	getUsageActivityStats: vi.fn(),
 	getRefusalStats: vi.fn(),
+	getSeasonReview: vi.fn(),
 };
 vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getDelegationStats: (...args: unknown[]) => reads.getDelegationStats(...args),
@@ -33,6 +34,7 @@ vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getAgentCountStats: (...args: unknown[]) => reads.getAgentCountStats(...args),
 	getUsageActivityStats: (...args: unknown[]) => reads.getUsageActivityStats(...args),
 	getRefusalStats: (...args: unknown[]) => reads.getRefusalStats(...args),
+	getSeasonReview: (...args: unknown[]) => reads.getSeasonReview(...args),
 }));
 
 const mockExportUsageData = vi.fn();
@@ -50,6 +52,7 @@ vi.mock('../../../../main/stats/refusal-import', () => ({
 import { WebSocket } from 'ws';
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
+import { BUSY_SEASON } from '../../../fixtures/seasonReviewStats';
 
 function createMockClient(): WebClient {
 	return {
@@ -160,6 +163,29 @@ describe('Usage Dashboard bridge handlers', () => {
 			type: 'error',
 			message: 'A refusal import is already running',
 		});
+	});
+
+	it('get_season_review answers with the stats and the film made from them', async () => {
+		reads.getSeasonReview.mockReturnValue(BUSY_SEASON);
+		const response = await send({ type: 'get_season_review' });
+		expect(reads.getSeasonReview).toHaveBeenCalledWith(settingsStore);
+		expect(response).toMatchObject({
+			type: 'season_review',
+			requestId: 'r1',
+			data: { stats: { turns: BUSY_SEASON.turns }, film: { year: 2026 } },
+		});
+	});
+
+	it('get_season_review sends no film for a year too short to make one', async () => {
+		reads.getSeasonReview.mockReturnValue({ ...BUSY_SEASON, turns: 3 });
+		const response = await send({ type: 'get_season_review' });
+		expect(response.data.film).toBeNull();
+	});
+
+	it('get_season_review is an error frame when there is no season', async () => {
+		reads.getSeasonReview.mockReturnValue(null);
+		const response = await send({ type: 'get_season_review' });
+		expect(response).toMatchObject({ type: 'error', requestId: 'r1' });
 	});
 
 	it('stats_export runs the same export the dashboard button does', async () => {

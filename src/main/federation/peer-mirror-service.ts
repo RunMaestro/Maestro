@@ -41,6 +41,9 @@ import { generateUUID } from '../../shared/uuid';
 import { isPairedStationRemoteId } from '../../shared/executionTarget';
 import { withOwnHostAsLocal } from '../../shared/history';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
+import type { PairedStationConfig } from '../../shared/federationCommands';
+import type { AgentLinkFrame } from '../../shared/agentLinks';
+import type { StationAgentLink } from './agent-links-runtime';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { ExplicitHostEndpoint } from '../../shared/maestro-lib/client/discovery';
 import {
@@ -97,7 +100,7 @@ import type { SshRemoteConfig } from '../../shared/types';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../shared/projectTokenUsage';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../shared/streamFlushInterval';
 import { takeShellRunEnv } from '../utils/shell-run-env';
-import type { PairedStationConfig } from './paired-stations-store';
+import { isLocalStation, type DirectStationConfig } from '../../shared/federationCommands';
 import { formatPairedConnectError } from './paired-transport';
 
 /**
@@ -162,12 +165,12 @@ export interface PeerMirrorServiceDeps {
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes?(onChange: () => void): () => void;
 	/** Optional paired (zero-SSH) Federation stations. Read on every reconcile when provided. */
-	readPairedStations?(): PairedStationConfig[];
+	readPairedStations?(): DirectStationConfig[];
 	/** Call `onChange` when the stored paired stations change. Returns the unsubscribe. */
 	watchPairedStations?(onChange: () => void): () => void;
 	acquireForward(remote: SshRemoteConfig): SshForwardLease;
 	/** Acquire a transport lease for a paired Federation station. */
-	acquirePairedTransport?(station: PairedStationConfig): PeerTransportLease;
+	acquirePairedTransport?(station: DirectStationConfig): PeerTransportLease;
 	createClient(endpoint: () => Promise<ExplicitHostEndpoint>): MaestroClient;
 	/** Send one change to every window. */
 	push(payload: MirrorPush): void;
@@ -192,6 +195,11 @@ export interface PeerMirrorServiceDeps {
 	 * stays down (`MIRROR_IDLE_REDIAL_MAX_MS`). Absent: every host redials at the forward's own pace.
 	 */
 	hostsAgents?(peerId: string, remoteId: string): boolean;
+	/** Join a connected paired station to the agent link (`agent-links-runtime.ts`). */
+	connectAgentLink?(
+		station: PairedStationConfig,
+		send: (frame: AgentLinkFrame) => boolean
+	): StationAgentLink;
 	/** Settings -> Environment on this machine: a `!command` on an SSH remote's host gets them. */
 	readShellEnvVars?(): Record<string, string>;
 }
@@ -236,7 +244,7 @@ export interface TranscriptReadOptions {
 
 type PeerEntrySource =
 	| { kind: 'ssh'; remote: SshRemoteConfig }
-	| { kind: 'paired'; station: PairedStationConfig };
+	| { kind: 'paired'; station: DirectStationConfig };
 
 /** One mirrored remote or paired station: its state and, while attached, its client. */
 interface PeerEntry {
@@ -245,6 +253,8 @@ interface PeerEntry {
 	source: PeerEntrySource;
 	state: MirroredPeer;
 	connection?: PeerClient;
+	/** The agent link over this connection. It lives exactly as long as the connection does. */
+	agentLink?: StationAgentLink;
 	/** Unsubscribes for the client's events and the lease's state. */
 	unsubscribes: Array<() => void>;
 	/** Set when the entry is dropped, so a queued task or a late event for it does nothing. */
@@ -1450,6 +1460,7 @@ export class PeerMirrorService {
 		// The client reports `host.connected` from inside `connect()`; make sure the state says so.
 		this.commit(entry, setPeerConnection(entry.state, 'connected'));
 		this.learnCapabilities(entry);
+		this.openAgentLink(entry);
 		// The snapshot that came with the attach carries no queues: read what waits.
 		await this.refreshQueues(entry);
 	}
@@ -1471,6 +1482,20 @@ export class PeerMirrorService {
 				);
 			})
 			.catch((error) => this.deps.onError?.(error, 'federation:capabilities'));
+	}
+
+	/** Start the agent link on a connection that just came up. An SSH peer and the local host have none. */
+	private openAgentLink(entry: PeerEntry): void {
+		this.closeAgentLink(entry);
+		const { source } = entry;
+		const api = entry.connection?.client.agentLink;
+		if (source.kind !== 'paired' || isLocalStation(source.station) || !api) return;
+		entry.agentLink = this.deps.connectAgentLink?.(source.station, (frame) => api.send(frame));
+	}
+
+	private closeAgentLink(entry: PeerEntry): void {
+		entry.agentLink?.close();
+		entry.agentLink = undefined;
 	}
 
 	/** Reconnect when needed, then replace the whole agent list and mark every tab stale. */
@@ -1598,6 +1623,11 @@ export class PeerMirrorService {
 
 	private onEvent(entry: PeerEntry, event: Parameters<typeof applyPeerEvent>[1]): void {
 		if (entry.dropped || this.stopped) return;
+		if (event.type === 'agentLink.frame') {
+			entry.agentLink?.receive(event.frame);
+			return;
+		}
+		if (event.type === 'host.lost') this.closeAgentLink(entry);
 		if (event.type === 'queue.changed') {
 			entry.queueVersions.set(event.agentId, (entry.queueVersions.get(event.agentId) ?? 0) + 1);
 		}
@@ -1624,7 +1654,10 @@ export class PeerMirrorService {
 			});
 		}
 		// The client attached again by itself: the host may have come back as another build.
-		if (event.type === 'host.connected' && entry.connection) this.learnCapabilities(entry);
+		if (event.type === 'host.connected' && entry.connection) {
+			this.learnCapabilities(entry);
+			this.openAgentLink(entry);
+		}
 		// A resync after a connection that could not resume: the queues may have moved meanwhile.
 		// The first attach reads them itself, once `connect()` holds the client.
 		if (event.type === 'snapshot' && entry.connection) {
@@ -1887,6 +1920,7 @@ export class PeerMirrorService {
 	private async releaseEntryConnection(entry: PeerEntry): Promise<void> {
 		for (const unsubscribe of entry.unsubscribes) unsubscribe();
 		entry.unsubscribes = [];
+		this.closeAgentLink(entry);
 		const connection = entry.connection;
 		entry.connection = undefined;
 		try {
@@ -1916,12 +1950,14 @@ function describeAttach(event: Extract<MaestroEvent, { type: 'host.connected' }>
 	return `${version}${event.resumed ? 'missed events replayed' : 'full reload'}`;
 }
 
-function samePairedStationTransport(a: PairedStationConfig, b: PairedStationConfig): boolean {
+function samePairedStationTransport(a: DirectStationConfig, b: DirectStationConfig): boolean {
 	return (
 		a.instanceId === b.instanceId &&
 		a.transport.kind === b.transport.kind &&
 		a.transport.origin === b.transport.origin &&
-		a.transport.tailscaleNodeId === b.transport.tailscaleNodeId
+		(isLocalStation(a) ||
+			isLocalStation(b) ||
+			a.transport.tailscaleNodeId === b.transport.tailscaleNodeId)
 	);
 }
 

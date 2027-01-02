@@ -78,7 +78,7 @@ export interface ComposerCapabilities {
 	modelEffort: boolean;
 	/**
 	 * The Enter-to-send toggle in the toolbar row. The AI composer leaves it to
-	 * Settings > General to keep its pill row short; its terminal mode, which
+	 * Settings > Conversations to keep its pill row short; its terminal mode, which
 	 * draws no pills, and a room keep it inline.
 	 */
 	enterToSendToggle: boolean;

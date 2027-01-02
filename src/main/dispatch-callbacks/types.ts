@@ -62,7 +62,10 @@ export interface DispatchCallbackRegistration {
 	callerTabId?: string;
 	/** Overrides the whole default callback prompt body. */
 	callbackPrompt?: string;
-	/** Give up and fire a `timeout` callback after this long. */
+	/**
+	 * Give up and fire a `timeout` callback after this long. A prompt that has to
+	 * queue starts this clock when its turn starts, not while it waits in line.
+	 */
 	timeoutMs: number;
 	/** The prompt that was dispatched (surfaced as {{DISPATCH_PROMPT}}). */
 	prompt: string;
@@ -96,6 +99,15 @@ export interface DispatchCallbackEntry extends DispatchCallbackRegistration {
 	 * other tabs of the same agent never match.
 	 */
 	processSessionId: string;
+	/**
+	 * The execution-queue item the prompt became, when the tab was busy. Several
+	 * queued messages can share one tab, so this is what tells our turn from theirs.
+	 */
+	queueItemId?: string;
+	/** Armed by a turn whose source could not name its message (see `noteSpawn`). */
+	armedByUnnamedTurn?: boolean;
+	/** Until when the item counts as waiting although the saved queue does not list it. */
+	waitingUntil?: number;
 	createdAt: number;
 	expiresAt: number;
 	state: DispatchCallbackState;

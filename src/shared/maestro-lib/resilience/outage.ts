@@ -15,7 +15,7 @@ import {
 } from '../../retryClassification';
 import type { QuotaLimitDetail } from '../../quotaLimitDetail';
 import { isSshTransportError } from '../../sshConnection';
-import type { RefusalSideStep } from '../refusal/side-step';
+import type { RefusalSteps } from '../refusal/side-step';
 
 export type RetryStatus = 'scheduled' | 'in-flight';
 
@@ -48,7 +48,8 @@ export interface ContextCompactionRecovery {
 
 /** The state a `refusal-side-step` entry carries. */
 export interface RefusalRecovery<Settings = unknown> {
-	step: RefusalSideStep<Settings>;
+	/** The Refusal models still to try. Once one answered, it is the first. */
+	steps: RefusalSteps<Settings>;
 	/** True once the refused exchange is out and the message is back in the tab. */
 	removed: boolean;
 	/** The error the refused turn also ended on, masked while the recovery runs. */

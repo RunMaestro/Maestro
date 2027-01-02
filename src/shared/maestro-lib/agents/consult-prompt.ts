@@ -66,7 +66,7 @@ export function cwdGrant(sourceCwd: string, writable: boolean): string {
 		'Do NOT modify or create files: this is a one-shot READ-ONLY consultation, so if changes ' +
 		'are needed, describe them in your reply and let the user apply them. If the user is asking ' +
 		'you to make changes directly, tell them cross-agent mentions are consults (read-only) by ' +
-		'default and they can turn them into delegations in Settings > General > Cross-Agent ' +
+		'default and they can turn them into delegations in Settings > Automation > Cross-Agent ' +
 		'Mentions (set Consult or Delegate to Read/Write).'
 	);
 }
@@ -93,7 +93,7 @@ function handoffGrant(sourceCwd: string | undefined, writable: boolean): string 
 	return (
 		source +
 		'This hand-off is READ-ONLY: do not modify or create files. Describe what you would ' +
-		'change, and tell the user hand-offs can write when Settings > General > Cross-Agent ' +
+		'change, and tell the user hand-offs can write when Settings > Automation > Cross-Agent ' +
 		'Mentions > Hand-offs is set to Read/Write.'
 	);
 }
@@ -161,10 +161,12 @@ export function serializeTranscript(transcript: CrossAgentTranscriptEntry[]): st
  */
 export function buildCrossAgentPrompt(request: CrossAgentRequest, writable = false): string {
 	const transcriptBlock = serializeTranscript(request.transcript);
+	const carried = request.carriedContext ? [request.carriedContext] : [];
 	if (request.handoffAnswer !== undefined) {
 		const intro = handoffHeader(request.sourceAgentName, !!transcriptBlock);
 		const header = `${intro}\n\n${handoffGrant(request.sourceCwd, writable)}`;
 		return [
+			...carried,
 			header,
 			...(transcriptBlock ? [transcriptBlock] : []),
 			`${HANDOFF_INSTRUCTION_PREFIX}\n${request.userPrompt}`,
@@ -173,7 +175,7 @@ export function buildCrossAgentPrompt(request: CrossAgentRequest, writable = fal
 	}
 	const intro = transcriptBlock ? CONSULT_HEADER : CONSULT_HEADER_NO_TRANSCRIPT;
 	const header = request.sourceCwd ? `${intro}\n\n${cwdGrant(request.sourceCwd, writable)}` : intro;
-	const sections = [header];
+	const sections = [...carried, header];
 	if (transcriptBlock) {
 		sections.push(transcriptBlock);
 	}
@@ -198,9 +200,13 @@ export function crossAgentTerminationNote(
 	return null;
 }
 
-/** Label for a consult tab on the target: signals an inbound consult + who from. */
-export function buildConsultTabName(sourceAgentName: string): string {
-	return `↩ ${sourceAgentName}`;
+/**
+ * Label for a consult tab on the target: signals an inbound consult, who it is
+ * from, and (when known) what it is about, e.g. `↩ Pedsidian Refusal Side-Step`.
+ * A tab opened by another agent's `dispatch --new-tab` carries the same label.
+ */
+export function buildConsultTabName(sourceAgentName: string, subject = ''): string {
+	return subject ? `↩ ${sourceAgentName} ${subject}` : `↩ ${sourceAgentName}`;
 }
 
 /** What {@link buildConsultHistoryEntry} derives the target's History entry from. */

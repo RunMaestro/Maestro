@@ -31,6 +31,8 @@ import {
 	deviceChannelForMessage,
 	encodeDeviceMessage,
 	type DeviceChannelKind,
+	type DeviceControlAction,
+	type DeviceControlRequest,
 	type DeviceListenAction,
 	type DeviceMessage,
 	type DeviceIdentity,
@@ -45,6 +47,7 @@ import {
 	type VoiceEvent,
 	type VoiceScope,
 } from '../../shared/acappella/protocol';
+import type { VoiceControlReply } from '../../shared/acappella/voice-control';
 import type {
 	SignalingClientMessage,
 	SignalingServerMessage,
@@ -74,6 +77,18 @@ export const AUDIO_LEVEL_INTERVAL_MS = 50;
  * died, which is worse than one that briefly talks over itself. C-45.
  */
 export const DUCK_TIMEOUT_MS = 500;
+
+/**
+ * How long a control request waits for its answer. Longer than a cold voice
+ * start, because the desktop answers a request made during one after it. A
+ * desktop too old to know the message never answers at all. C-51.
+ */
+export const CONTROL_TIMEOUT_MS = 15_000;
+
+/** What a control request that got no answer reports. */
+export const CONTROL_UNANSWERED_MESSAGE =
+	'The desktop did not answer. Check the connection, or update Maestro on the desktop.';
+export const CONTROL_DISCONNECTED_MESSAGE = 'Voice is not connected to the desktop.';
 
 /** Reconnect backoff, in order. The last value repeats. */
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
@@ -245,6 +260,9 @@ export class ACappellaReferenceClient {
 	private authSent = false;
 	/** One `owner-pair` per socket, mirroring the desktop's own limit. */
 	private ownerPairSent = false;
+	/** Control requests waiting for their `control-reply`, by request id. */
+	private readonly pendingControls = new Map<string, (reply: VoiceControlReply) => void>();
+	private controlCount = 0;
 
 	private state: ClientState = {
 		phase: 'idle',
@@ -326,6 +344,38 @@ export class ACappellaReferenceClient {
 	/** Mute, push-to-talk, or send now, in the session this device is holding. */
 	setListening(action: DeviceListenAction): void {
 		this.send({ type: 'listen', action });
+	}
+
+	/**
+	 * One voice control: switch Tab / Agent / Conductor, the listen mode, the send
+	 * wait, Force Send, dictation, or read the status and the agent roster.
+	 *
+	 * Resolves with the desktop's answer, and never rejects: a refusal, a closed
+	 * channel, and a desktop that never answers all come back as `ok: false` with
+	 * the sentence to show. C-51.
+	 */
+	control<A extends DeviceControlAction>(
+		request: Extract<DeviceControlRequest, { action: A }>
+	): Promise<VoiceControlReply<A>> {
+		if (this.reliable?.readyState !== 'open') {
+			return Promise.resolve({ ok: false, reason: CONTROL_DISCONNECTED_MESSAGE });
+		}
+		this.controlCount += 1;
+		const requestId = `control-${this.controlCount}`;
+		return new Promise((resolve) => {
+			const settle = (reply: VoiceControlReply): void => {
+				clearTimeout(timer);
+				this.pendingControls.delete(requestId);
+				// The desktop answers a request with its own action's result.
+				resolve(reply as VoiceControlReply<A>);
+			};
+			const timer = setTimeout(
+				() => settle({ ok: false, reason: CONTROL_UNANSWERED_MESSAGE }),
+				CONTROL_TIMEOUT_MS
+			);
+			this.pendingControls.set(requestId, settle);
+			this.send({ type: 'control', requestId, request });
+		});
 	}
 
 	/**
@@ -783,6 +833,10 @@ export class ACappellaReferenceClient {
 				return;
 			}
 
+			case 'control-reply':
+				this.pendingControls.get(message.requestId)?.(message.reply);
+				return;
+
 			case 'voice-event':
 				this.noteSequence(message.event, channel);
 				this.reactToVoiceEvent(message.event);
@@ -1015,6 +1069,10 @@ export class ACappellaReferenceClient {
 
 	private closePeer(): void {
 		this.stopStatsPolling();
+		// Their answers can no longer arrive on this channel.
+		for (const settle of [...this.pendingControls.values()]) {
+			settle({ ok: false, reason: CONTROL_DISCONNECTED_MESSAGE });
+		}
 		this.closeFloorAudio();
 		this.reliable?.close();
 		this.unreliable?.close();

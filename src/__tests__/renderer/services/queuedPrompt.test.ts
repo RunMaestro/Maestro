@@ -1108,42 +1108,6 @@ describe('sendQueuedItemNow', () => {
 		expect(sendQueuedItemNow('session-1', item.id, dispatch)).toBe(true);
 		await Promise.resolve();
 	});
-
-	it('refuses a message held on a translation review aloud, and leaves it held', async () => {
-		// A forced send went back through the same translation gate, was held again, and said
-		// nothing: the card looked like a dead Force Send button.
-		const held: QueuedItem = {
-			id: 'held',
-			timestamp: 0,
-			tabId: 'b',
-			type: 'message',
-			text: 'hi',
-			paused: true,
-			translationHold: { provider: 'claude-code', reason: 'instruction-conflict: resolve it.' },
-		};
-		seed({ executionQueue: [held] });
-		useNotificationStore.setState({ toasts: [] });
-		const dispatch = vi.fn().mockResolvedValue(true);
-
-		expect(sendQueuedItemNow('session-1', held.id, dispatch)).toBe(false);
-		expect(dispatch).not.toHaveBeenCalled();
-		expect(currentQueue()).toEqual([held]);
-		expect(useNotificationStore.getState().toasts).toEqual([
-			expect.objectContaining({
-				title: 'Review the context translation first',
-				message: expect.stringContaining('instruction-conflict: resolve it.'),
-				clickAction: {
-					kind: 'review-translation',
-					sessionId: 'session-1',
-					tabId: 'b',
-					provider: 'claude-code',
-				},
-			}),
-		]);
-		// `maestro-cli queue send-now` asks the same rule and is refused (NOT_SENT).
-		expect(await sendQueuedItemNowSettled('session-1', held.id)).toBe(false);
-		expect(currentQueue()).toEqual([held]);
-	});
 });
 
 it('preserves a submitted provider capture across asynchronous queueing', () => {
@@ -1335,6 +1299,34 @@ describe('settled queue actions (maestro-cli queue, a hosted card reaching its h
 		expect(answers[2]).toEqual(answers[0]);
 		expect(editMirrorQueuedItem).toHaveBeenCalledWith('box', 'h1', 'q1', { text: 'edited' });
 		expect(moveMirrorQueuedItem).toHaveBeenCalledWith('box', 'h1', 'q3', 0, undefined);
+	});
+
+	it('keeps the source a message froze through a wire edit, until the edit names the provider', async () => {
+		seedMode('local');
+		const source = { type: 'source' as const, endpointId: 'ep-ollama', model: 'qwen3:latest' };
+		const frozen = { provider: 'claude-code' as const, model: 'opus', runOn: source };
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((s) => ({
+				...s,
+				executionQueue: s.executionQueue.map((i) => ({ ...i, turnSettings: frozen })),
+			})),
+		}));
+
+		await editQueuedItemSettled('session-1', 'q1', {
+			text: 'edited',
+			turnSettings: { model: 'opus' },
+		});
+		expect(currentQueue()[0]).toMatchObject({ text: 'edited', turnSettings: frozen });
+
+		await editQueuedItemSettled('session-1', 'q1', {
+			text: 'edited',
+			turnSettings: { model: 'sonnet', runOn: { type: 'provider' } },
+		});
+		expect(currentQueue()[0].turnSettings).toMatchObject({
+			provider: 'claude-code',
+			model: 'sonnet',
+			runOn: { type: 'provider' },
+		});
 	});
 
 	it("reports a hosted host's refusal instead of a false success", async () => {

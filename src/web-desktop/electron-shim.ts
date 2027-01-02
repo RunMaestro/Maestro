@@ -29,6 +29,7 @@ import {
 } from '../shared/webClientConfig';
 import { WEB_LOGIN_PATHS, WEB_LOGIN_WS_CLOSE_CODE } from '../shared/webLogin';
 import { SQLITE_EXPORT_TIMEOUT_MS } from '../shared/sqlite/query';
+import { GOAL_VERIFY_TIMEOUT_MS } from '../shared/goalDriven/goalVerification';
 import { SIDE_QUESTION_TIMEOUT_MS } from '../shared/sideQuestion';
 import { selectHostFolder, selectHostSaveFile } from './remote-file-dialog';
 import {
@@ -45,7 +46,10 @@ const UNCERTAIN_SUBMISSION_KEY = 'maestro:web-desktop:uncertain-submission:v3';
 // IPC queries follow the preload getter/list/read naming convention. The
 // non-prefixed query methods below are explicit exceptions, not error filters.
 const READ_ONLY_CHANNELS = new Set([
+	'acappella:hotkey-status',
 	'acappella:input-devices',
+	'acappella:last-turn',
+	'acappella:voice-studio-status',
 	'cross-agent:consultBudget',
 	'plugins:contributions',
 	'agentRun:events',
@@ -104,6 +108,9 @@ const READ_ONLY_CHANNELS = new Set([
 	'localModels:tiers:options',
 	'localModels:userModels',
 	'memory:orphans',
+	'models:footprint',
+	'models:readiness',
+	'runtimes:footprint',
 	'pianola:supervisor-list',
 	'feedback:drafts:list',
 	'feedback:gh-login-command',
@@ -124,6 +131,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'federation:hostStatus',
 	'federation:autoStatus',
 	'federation:lastComeHomeReport',
+	'federation:linkedAgents',
 	'federation:stations',
 	'federation:listProviders',
 	'federation:listModels',
@@ -266,6 +274,9 @@ function isUnpromptedInvoke(channel: string, args: readonly unknown[]): boolean 
 	if (UNPROMPTED_SUBMISSION_CHANNELS.has(channel)) return true;
 	if (channel === 'pianola:memory')
 		return PIANOLA_MEMORY_READS.has((args[0] as { action?: string } | undefined)?.action ?? '');
+	// Quick Chat asks for the current state when it opens, and again after a reconnect.
+	if (channel === 'quickChat:command')
+		return (args[0] as { type?: string } | undefined)?.type === 'sync';
 	return (
 		channel === 'settings:set' &&
 		typeof args[0] === 'string' &&
@@ -439,6 +450,8 @@ export function requestTimeoutMs(channel: string): number {
 	// One-shot turns main stops at its own timeout (a /btw answer, a tab name, a
 	// summary); leave room for the reply.
 	if (channel === 'sideQuestion:ask') return SIDE_QUESTION_TIMEOUT_MS + 30_000;
+	// Main stops a verify command at its own limit; a hosted agent's host adds time to answer.
+	if (channel === 'autorun:runVerifyCommand') return GOAL_VERIFY_TIMEOUT_MS + 2 * 60_000;
 	if (channel === 'tabNaming:generateTabName') return BRIDGE_MUTATION_TIMEOUT_MS + 30_000;
 	if (channel === 'context:groomContext') return 6 * 60_000;
 	return isSubmissionChannel(channel) ? BRIDGE_MUTATION_TIMEOUT_MS : BRIDGE_READ_TIMEOUT_MS;

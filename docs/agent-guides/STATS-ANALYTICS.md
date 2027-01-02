@@ -41,22 +41,23 @@ Uses WAL (Write-Ahead Logging) journal mode for better concurrent access.
 
 Tracks individual AI query/response cycles:
 
-| Column            | Type             | Description                                                                                 |
-| ----------------- | ---------------- | ------------------------------------------------------------------------------------------- |
-| `id`              | TEXT PK          | UUID                                                                                        |
-| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                              |
-| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                             |
-| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run, or a chat turn Auto Drive started: `chatTurnStatsSource()`) |
-| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                                         |
-| `duration`        | INTEGER NOT NULL | Duration in ms                                                                              |
-| `project_path`    | TEXT             | Normalized project path                                                                     |
-| `tab_id`          | TEXT             | AI tab that issued the query                                                                |
-| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                               |
-| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                                    |
-| `user_name`       | TEXT             | Web Login sender (v12)                                                                      |
-| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22)             |
-| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                             |
-| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                                   |
+| Column            | Type             | Description                                                                                                       |
+| ----------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `id`              | TEXT PK          | UUID                                                                                                              |
+| `session_id`      | TEXT NOT NULL    | Maestro agent id (no tab part)                                                                                    |
+| `agent_type`      | TEXT NOT NULL    | Agent type (e.g. `claude-code`)                                                                                   |
+| `source`          | TEXT NOT NULL    | `'user'` or `'auto'` (Auto Run, or a chat turn Auto Drive started: `chatTurnStatsOrigin()`)                       |
+| `auto_drive`      | INTEGER (v31)    | 1 when Auto Drive started the turn, else NULL. Set only with `'auto'`, so "was it delegated" needs `source` alone |
+| `start_time`      | INTEGER NOT NULL | Unix timestamp (ms)                                                                                               |
+| `duration`        | INTEGER NOT NULL | Duration in ms                                                                                                    |
+| `project_path`    | TEXT             | Normalized project path                                                                                           |
+| `tab_id`          | TEXT             | AI tab that issued the query                                                                                      |
+| `is_remote`       | INTEGER          | SSH remote flag (added in v2)                                                                                     |
+| `is_worktree`     | INTEGER          | Worktree agent flag (v5)                                                                                          |
+| `user_name`       | TEXT             | Web Login sender (v12)                                                                                            |
+| `run_on_endpoint` | TEXT             | model source the turn launched on: saved endpoint id, or `maestro-server` (v22)                                   |
+| `run_on_model`    | TEXT             | The model that source ran, written WITH `run_on_endpoint` (v22)                                                   |
+| `routed_tier`     | TEXT             | Tier Auto's router chose: `low`, `medium` or `high` (v22)                                                         |
 
 `user_name` is the Web Login account that SENT the turn, and NULL means "nobody
 was signed in" - a turn typed at the desktop, which is every turn while Web
@@ -211,7 +212,7 @@ throws on a mismatch, drops the old table, renames the new one into place and re
 inside the runner's one transaction. `CREATE_LOCAL_MODEL_RUNS_SQL` is the current shape, so a fresh database
 has nothing to rebuild.
 
-#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24, holdout test v29)
+#### `proxy_requests` (Migration v18; `routed_to` v19, provider counts v23, telemetry v24, holdout test v29, pricing v30)
 
 One row per model request the Maestro token proxy carried that held a message list. Written by
 `recordProxyRequest()` (`src/main/stats/proxy-requests.ts`) from `proxyRequestFromLog()`:
@@ -243,6 +244,7 @@ One row per model request the Maestro token proxy carried that held a message li
 | `provider_cache_write_reportedness`, `provider_output_reportedness`         | TEXT             | The same, for cache writes and output (v24)                                                           |
 | `conversation_key`                                                          | TEXT             | A hash of the client's conversation id (v29)                                                          |
 | `holdout_arm`, `holdout_touched`                                            | TEXT, INTEGER    | The holdout test: `compressed` or `held-out`, and 1 when the request held something to shorten (v29)  |
+| `provider_model`, `provider_cache_write_1h_tokens`                          | TEXT, INTEGER    | The model that answered; the 1-hour part of its cache write (v30). NULL is unknown                    |
 
 **Indexes**: `started_at`, compound `(agent_id, started_at)`
 
@@ -376,7 +378,7 @@ The singleton is lazy-initialized on first call to `getStatsDB()`. The `StatsDB`
 3. WAL mode enablement
 4. Migration execution
 5. Daily backup creation (keeps 7 days)
-6. Weekly VACUUM scheduling (only if DB exceeds 100MB)
+6. Weekly VACUUM scheduling (only if DB exceeds 100MB with free space to give back)
 
 ## Migration System
 
@@ -413,6 +415,8 @@ Defined in `src/main/stats/migrations.ts`. Migrations are sequential and recorde
 | v27     | Add `refusal_events` table, and stamp `_meta.refusals_since`                                                               |
 | v28     | Add `pianola_events` table                                                                                                 |
 | v29     | Add the conversation and holdout test columns to `proxy_requests`                                                          |
+| v30     | Add the answering model and the 1-hour cache write to `proxy_requests`                                                     |
+| v31     | Add `auto_drive` to `query_events`, and mark past Auto Drive turns from the sends in `auto_drive_events`                   |
 
 To add a new migration:
 
@@ -549,7 +553,7 @@ Stored by migration v24 (see the `proxy_requests` table above): `effectiveMode` 
 the nine `blocks_*` columns, and `providerUsageReportedness` is the four `provider_*_reportedness` columns. A row
 that predates v24 is NULL in all of them.
 
-A figure drawn from rows is one of three kinds (`ProxyEvidenceKind`): `measured`, `estimate` (characters / 4: `originalTokens`, `sentTokens`) or `opportunity` (never stored). The kinds are never added into one savings number. Build figures with `proxyFigure()` and total them only with `addProxyFigures()`; see "How sure a token proxy figure is" in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md).
+A figure drawn from rows is one of three kinds (`ProxyEvidenceKind`): `measured`, `estimate` (characters / 4: `originalTokens`, `sentTokens`) or `opportunity` (never stored). The kinds are never added into one savings number, except in the net savings, which take the cost of measured cache rewrites from the estimated value of the text left out. Build figures with `proxyFigure()` and total them only with `addProxyFigures()`; see "How sure a token proxy figure is" in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md).
 
 Reads of a compressed block's original are not row facts. `TokenProxyRecoveryObservations` counts them in memory for the life of the process, split by caller: the reads the MCP handler made for `retrieve_compressed_original`, and every other read (actor unknown). Do not store them in a row or add them to a range total.
 
@@ -590,10 +594,11 @@ A surface does not word `ProxyRequestUsage` itself. `src/shared/local-models/tok
 - **The old provider sums are not classes.** `totals.provider` adds stored numbers, defaults included. Without `effectiveness` it is printed as `Stored sums` of unknown provenance under its own note; it is never called reported or derived.
 - **Days are the series behind the totals.** `describeProxyTrend()` says each day with the same `describeTokensSaved()` as the totals, lists the latest `PROXY_TREND_TEXT_DAYS` (7) and leaves the rest to `effectiveness.trend` in the JSON. The first day of a rolling range is partial, and `TOKEN_PROXY_TREND_NOTE` says so.
 - **A widget does not word a number.** The Usage Dashboard draws the range with widgets (`StatCardGrid`, `MultiLineChart`, `TypeBreakdown`, `AgentActivityBars`) and says each figure through the functions above: the reduction by `describeTokensSaved()`, the mean by `describeAddedLatency()` with the sentence of `describeProxyLatency()` under it, the first lines of the report by `describeProxyHandling()`, the provider's classes by `describeProviderUsage()` under `describeProviderUsageNote()`, and the algorithm cohort by `describeProxyAlgorithmCohort()`. A figure keeps its denominator on screen, and counts that overlap are never drawn as shares.
-- **Recovery is not a range.** `TokenProxyReport.recovery` is a count of the app's life (`getTokenProxyRecoveryObservations()`). It is printed in its own section, never inside a range, and never subtracted from the tokens saved. The retrieve tool is apart from other reads (actor unknown), receipt by a model is unknown, and no net saving is stated.
+- **Recovery is not a range.** `TokenProxyReport.recovery` is a count of the app's life (`getTokenProxyRecoveryObservations()`). It is printed in its own section, never inside a range, and never subtracted from the tokens saved. The retrieve tool is apart from other reads (actor unknown), receipt by a model is unknown, and a return lowers neither the tokens saved nor the net savings.
 - **Observations have one view.** `TokenProxyReport.recovery` and `readOpportunities` are drawn by `<TokenProxyObservations>` (`src/renderer/components/shared/`), which says them through `describeProxyRecovery()`, `describeProxyOpportunities()` and `describeOpportunityPreview()`. The Settings Gateway card and the Models record mount that one component, under a title that names the scope (since the app started, not part of the range); do not word a count of them in a surface. A reason, kind or route this build does not know is shown as stored.
 - **Diagnostics are the same lines as the CLI.** The Gateway card's Diagnostics disclosure is `describeProxyEffectiveness()` plus the latest days of `describeProxyTrend()`: it adds no count of its own, so an observed skip or a partial range reads in the words `maestro-cli models proxy status` prints. Modes and provider routes are rows of the totals table (`describeProxyMode()`, `describeProxyRoute()`), which keeps a route this build does not know under its stored name.
-- **No money, no quality.** No dollar basis or quality check exists. `TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE` is said wherever a saving is shown.
+- **Money is the net savings, and nothing else.** `netSavings` is said by `describeProxyNetSavings()` under `TOKEN_PROXY_NET_SAVINGS_NOTE`, and its headline by `describeProxyNetSavingsFigure()` with `describeProxyNetSavingsScope()`. A loss keeps its sign, no measured request is `unknown`, and the shortened requests it leaves out are counted beside it. No other line holds a dollar figure.
+- **No quality.** No quality check exists, and no figure counts the extra requests or longer answers that shortening led to. `TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE` is said wherever a saving is shown.
 
 Per-entity day series (`byAgentByDay`, `bySessionByDay`) stay sparse. To draw one
 on a time axis, fill it over `window` with `fillDaySeries()` /
@@ -816,7 +821,8 @@ On startup, the database runs `PRAGMA integrity_check`. If corruption is detecte
 ### VACUUM
 
 - Runs weekly (tracked via `_meta` table `last_vacuum_at` key)
-- Only triggers if database exceeds 100MB
+- Only triggers if database exceeds 100MB and at least a quarter of it is free pages
+  (`VACUUM` rewrites the whole file on the main thread, about a second per 200MB)
 - Logs before/after size and bytes freed
 
 ## Usage Dashboard Components
@@ -832,7 +838,7 @@ Located in `src/renderer/components/UsageDashboard/`:
 | `AgentComparisonChart.tsx`      | Side-by-side agent comparison                              |
 | `RadialActivityChart.tsx`       | Hour-of-day and day-of-week polar charts                   |
 | `DurationTrendsChart.tsx`       | Duration trends over time                                  |
-| `SourceDistributionChart.tsx`   | User vs Auto Run pie chart                                 |
+| `SourceDistributionChart.tsx`   | Interactive, Auto Run, Auto Drive, and Cue donut           |
 | `LocationDistributionChart.tsx` | Local vs SSH remote distribution                           |
 | `TasksByHourChart.tsx`          | Auto Run tasks by hour                                     |
 | `AutoRunStats.tsx`              | Auto Run session statistics and details                    |
@@ -962,6 +968,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Where a dashboard time range starts:** `getTimeRangeStart()` in `src/shared/statsTimeRange.ts` (re-exported from `src/main/stats/utils.ts`)
 - **Agent busy time and concurrency per ISO week:** `summarizeAgentActivityWeeks()` in `src/shared/agentActivityWeeks.ts`, fed by `getAgentActivityWeeks()` in `src/main/stats/usage-dashboard-reads.ts`
 - **All-time peaks (busiest token hour, most delegated day):** `readTokenHourPeaks()` in `src/main/stats/token-hour-peaks.ts`, `delegationDayPeaks()` in `src/shared/delegation.ts`, joined by `leaderboardPeaks()` in `src/shared/leaderboardActivity.ts`
+- **Splitting a Copilot usage record's input tokens:** `splitCopilotInput(usage)` in `src/shared/copilotTokenUsage.ts`, priced through `resolveAgentPricing()` in `src/shared/modelPricing.ts`
 - **Live tokens-per-second rate:** `createThroughputTracker()`, `THROUGHPUT_WINDOWS_MS` in `src/shared/throughputRate.ts`
 - **Tokens per second:** `extractClaudeSpeedSamples()`, `computeClaudeTokenSpeed()`, `CodexTokenSpeedTracker`, `StreamCallTimer`, `summarizeTokenSpeed()` in `src/shared/tokenSpeed.ts`; `formatTokensPerSecond()` in `src/shared/formatters.ts`
 - **How fast the whole fleet produces output, as a named level:** `throughputLevelFor()`, `nextThroughputLevel()`, `measureThroughput()`, `mergeThroughputRecords()` in `src/shared/throughputLevels.ts`; `rememberThroughputRecord()` in `src/main/stats/token-speed.ts`; `<ThroughputLevelCard>`
@@ -972,6 +979,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Lifetime usage totals (About's Global Statistics, `stats-lifetime`):** `getLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-usage-service.ts`, `summarizeLifetimeUsage()` in `src/main/stats/lifetime-usage/lifetime-summary.ts`, `loadFirstUsedMs()` in `src/main/stats/lifetime-usage/first-used.ts`
 - **Leaderboard standing (About's standing strip, `leaderboard-standing`):** `readLeaderboardStanding()` in `src/main/leaderboard/standing.ts`; `locateLeaderboardStanding()`, `leaderboardStandingWindow()` in `src/shared/leaderboardStanding.ts`
 - **Claude usage older than its transcripts (Claude Code's own counters):** `claudeCounterFileDays()`, `mergeClaudeCounterDays()`, `estimateFromClaudeCounters()` in `src/main/stats/lifetime-usage/claude-usage-counters.ts`
+- **Input tokens for a total of input and output:** `reportedInputTokens(usage)`, `storedReportedInputTokens(agentType, tokens)` in `src/shared/modelUsage.ts`; `sumInputCacheWrites()` in `src/shared/usageStats.ts` (never a bare `inputTokens + outputTokens`)
 
 #### Main process: stores, persistence, platform
 

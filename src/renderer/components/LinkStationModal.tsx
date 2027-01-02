@@ -26,6 +26,7 @@ import { Spinner } from './ui/Spinner';
 import { ThemedSelect } from './shared/ThemedSelect';
 
 import type { PairedStationConfig } from '../../shared/federationCommands';
+import type { MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
 import { Checkbox } from './ui/Checkbox';
 
 export type { PairedStationConfig };
@@ -71,12 +72,14 @@ function getPairingBridge(): PairingFederationBridge | undefined {
 	return window.maestro?.federation as PairingFederationBridge | undefined;
 }
 
-function transportBadgeLabel(kind: 'tailscale' | 'lan' | 'cloudflare' | 'ssh' | undefined): string {
+function transportBadgeLabel(kind: MirroredPeer['transportKind']): string {
 	switch (kind) {
 		case 'tailscale':
 			return 'Tailscale';
 		case 'lan':
 			return 'LAN';
+		case 'local':
+			return 'This Computer';
 		case 'cloudflare':
 			return 'Temporary';
 		default:
@@ -255,7 +258,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 		notifyToast({
 			color: 'green',
 			title: 'Paired and linked!',
-			message: `${pairedName} is now connected.`,
+			message: `${pairedName} is now connected. Link the agents on both in Remote Desktop Access > Manage access.`,
 		});
 		void loadPairedStations();
 		void refreshFederationStationLinks();

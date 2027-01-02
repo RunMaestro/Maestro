@@ -731,4 +731,12 @@ export const DISPLAY_SETTINGS: SearchableSetting[] = [
 			'budget',
 		],
 	},
+	{
+		id: 'general-rendering',
+		tab: 'display',
+		tabLabel: 'Display',
+		label: 'Rendering Options',
+		description: 'GPU acceleration and confetti animations',
+		keywords: ['gpu', 'rendering', 'acceleration', 'confetti', 'animation', 'hardware'],
+	},
 ];

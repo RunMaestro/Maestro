@@ -109,6 +109,7 @@ import {
 import { useCodexDaybreak, useDaybreakSwitch } from '../hooks/agent/useCodexDaybreak';
 import { pickTabModel } from '../services/codexDaybreak';
 import { DaybreakModelMark, DaybreakSwitchRow } from './shared/CodexDaybreak';
+import { hasPerModelEffort } from '../../shared/opencodeModelVariant';
 import { Keycap } from './ui/Keycap';
 import { ShortcutKeys } from './ui/ShortcutKeys';
 import { EscCloseButton } from './ui/EscCloseButton';
@@ -323,7 +324,13 @@ function ModelEffortConsole({
 		effortStatus,
 		refreshModels,
 		refreshingModels,
-	} = useAgentModelEffortOptions(agentId, sshRemoteId, discoveryContext, activeSession);
+	} = useAgentModelEffortOptions(agentId, sshRemoteId, discoveryContext, activeSession, {
+		// The highlighted model, so the levels follow it before it is applied.
+		model: (pickedModel ?? nativeTab?.customModel) || nativeAgent?.customModel,
+		// A level kept from the old model must not follow the user to a new one.
+		effort:
+			pickedModel === undefined ? nativeTab?.customEffort || nativeAgent?.customEffort : undefined,
+	});
 	const manualGrokOptions = agentId === 'grok';
 	const { model: currentModel, effort: currentEffort } = shownModelEffort(
 		agentId,
@@ -472,21 +479,38 @@ function ModelEffortConsole({
 				pickTabModel(tabId, target.model, daybreak, draftDaybreak?.on);
 				if (currentSpec !== null) sources?.binding.onChange({ type: 'provider' });
 			}
-			if (manualGrokOptions || effortOptions.length > 0) {
-				const { setTabEffort } = useTabStore.getState();
+			const { setTabEffort } = useTabStore.getState();
+			if (hasPerModelEffort(agentId)) {
+				// Write only a level the user picked here and the committed model is
+				// known to list ('' clears, which fits any model). Otherwise the saved
+				// level stays: turns leave it off while the model does not list it, and
+				// it applies again when the user goes back to a model that does.
+				const picked = overrides?.effort ?? pickedEffort;
+				const listed =
+					loaded &&
+					target.kind === 'model' &&
+					target.model === selectedModel &&
+					effortOptions.includes(picked ?? '');
+				if (picked === '' || (picked !== undefined && listed)) {
+					setTabEffort(tabId, picked || undefined);
+				}
+			} else if (manualGrokOptions || effortOptions.length > 0) {
 				setTabEffort(tabId, (overrides?.effort ?? selectedEffort) || undefined);
 			}
 			onClose();
 		},
 		[
+			agentId,
 			tab,
 			tabId,
 			selectedTarget,
 			currentSpec,
 			sources,
 			selectedEffort,
+			pickedEffort,
 			manualGrokOptions,
-			effortOptions.length,
+			effortOptions,
+			loaded,
 			daybreak,
 			draftDaybreak,
 			onClose,

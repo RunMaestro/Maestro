@@ -9,14 +9,16 @@
 // the new server) and polls `status` until the switch has finished. Any other
 // maestro-cli call in flight at that moment drops, as it does for the pill.
 //
+// `live disconnect-all` cuts off everyone who has the web link, the Remote Control modal's
+// "Disconnect Everyone". It replaces the server too, so it works the same way.
+//
 // `live tunnel-config` reads, saves, or clears the user's own Cloudflare
-// tunnel (a fixed Remote Control address), the LIVE panel's "Use your own
-// domain" form.
+// tunnel (a fixed Remote Control address), the Remote Control modal's "Your Domain" form.
 //
 // `live stable-link` reads or changes the one fixed Remote Control address
-// through runmaestro.ai, the LIVE panel's "Stable Link" row.
+// through runmaestro.ai, the Remote Control modal's "Stable Link" row.
 //
-// `live https` reads or changes HTTPS on the network address, the LIVE panel's
+// `live https` reads or changes HTTPS on the network address, the Remote Control modal's
 // "HTTPS" row.
 
 import { readFileSync } from 'fs';
@@ -125,8 +127,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * the old server goes away and the discovery file is briefly missing, so a
  * failed connect means "not yet", not "the app quit".
  */
-async function awaitSwitch(revision: number): Promise<LiveModeStatus> {
-	const deadline = Date.now() + LIVE_SWITCH_TIMEOUT_MS;
+async function awaitSwitch(
+	revision: number,
+	timeoutMs = LIVE_SWITCH_TIMEOUT_MS
+): Promise<LiveModeStatus> {
+	const deadline = Date.now() + timeoutMs;
 	let lastError: unknown;
 	while (Date.now() < deadline) {
 		await sleep(LIVE_POLL_INTERVAL_MS);
@@ -139,7 +144,7 @@ async function awaitSwitch(revision: number): Promise<LiveModeStatus> {
 	}
 	const detail = lastError instanceof Error ? ` (last error: ${lastError.message})` : '';
 	throw new Error(
-		`Live mode did not finish switching within ${LIVE_SWITCH_TIMEOUT_MS / 1000}s${detail}. Check it with \`maestro-cli live status\`.`
+		`Live mode did not finish switching within ${timeoutMs / 1000}s${detail}. Check it with \`maestro-cli live status\`.`
 	);
 }
 
@@ -259,6 +264,36 @@ export async function liveOff(options: LiveOptions): Promise<void> {
 	await liveSet(false, options);
 }
 
+/**
+ * `maestro-cli live disconnect-all` - cut off everyone who has the web link and
+ * replace the link. Mirrors the Remote Control modal's "Disconnect Everyone".
+ */
+export async function liveDisconnectAll(options: LiveOptions): Promise<void> {
+	const json = options.json;
+	let status: LiveModeStatus;
+	try {
+		const reply = await sendLiveCommand('disconnect-all');
+		if (!reply.success || !reply.status) {
+			throw new Error(reply.error || 'Could not disconnect everyone');
+		}
+		// The switch also starts Remote Control again when it was on.
+		status = await awaitSwitch(
+			reply.awaitRevision ?? reply.status.revision + 1,
+			LIVE_SWITCH_TIMEOUT_MS + REMOTE_CONTROL_TIMEOUT_MS
+		);
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (status.lastError) failCommand(status.lastError, json);
+
+	if (json) {
+		console.log(statusJson(status));
+		return;
+	}
+	console.log(formatSuccess('Everyone is disconnected, and the old web link no longer works'));
+	printStatus(status);
+}
+
 /** `maestro-cli live tunnel on|off` - Remote Control, the Cloudflare tunnel. */
 export async function liveTunnel(state: string, options: LiveOptions): Promise<void> {
 	const json = options.json;
@@ -333,8 +368,8 @@ function printNamedTunnel(reply: LiveCommandResult, json: boolean | undefined, h
 
 /**
  * `maestro-cli live tunnel-config` - show, set, or clear the user's own
- * Cloudflare tunnel (a fixed Remote Control address). Mirrors the LIVE panel's
- * "Use your own domain" form; both reach the Live mode controller.
+ * Cloudflare tunnel (a fixed Remote Control address). Mirrors the Remote Control modal's
+ * "Your Domain" form; both reach the Live mode controller.
  */
 export async function liveTunnelConfig(options: LiveTunnelConfigOptions): Promise<void> {
 	const json = options.json;
@@ -427,7 +462,7 @@ function printStableLink(reply: LiveCommandResult, json: boolean | undefined, he
 /**
  * `maestro-cli live stable-link [on|off|rotate]` - one fixed Remote Control
  * address through runmaestro.ai. No action reads the current state. Mirrors the
- * LIVE panel's "Stable Link" toggle and its "New link" button.
+ * Remote Control modal's "Stable Link" toggle and its "New link" button.
  */
 export async function liveStableLink(
 	action: string | undefined,
@@ -500,7 +535,7 @@ export interface LiveHttpsOptions extends LiveOptions {
 /**
  * `maestro-cli live https [on|off] [--port <n>]` - HTTPS on the network address,
  * with a certificate this machine signs itself. No argument reads the current
- * state; `--port` alone moves it. Mirrors the LIVE panel's "HTTPS" row.
+ * state; `--port` alone moves it. Mirrors the Remote Control modal's "HTTPS" row.
  */
 export async function liveHttps(
 	state: string | undefined,

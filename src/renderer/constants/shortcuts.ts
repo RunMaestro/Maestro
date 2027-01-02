@@ -598,6 +598,25 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
+	// W for Web interface.
+	remoteControl: {
+		id: 'remoteControl',
+		label: 'Remote Control Web Interface',
+		keys: ['Alt', 'Meta', 'Shift', 'w'],
+	},
+	remoteDesktopAccess: {
+		id: 'remoteDesktopAccess',
+		label: 'Remote Desktop Access',
+		keys: [],
+	},
+	// R for Review. Opt+Cmd+R refreshes the git state and Cmd+Shift+R renames a
+	// tab, so the four-key chord is the free one in the R family. Inert outside
+	// December 1 to January 15.
+	seasonReview: {
+		id: 'seasonReview',
+		label: 'Season in Review',
+		keys: ['Alt', 'Meta', 'Shift', 'r'],
+	},
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

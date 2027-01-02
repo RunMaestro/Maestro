@@ -48,6 +48,8 @@ export type { SpinnerProps } from './Spinner';
 export { Pager } from './Pager';
 export type { PagerProps } from './Pager';
 
+export { Disclosure } from './Disclosure';
+export type { DisclosureProps } from './Disclosure';
 export { HeaderActionButton } from './HeaderActionButton';
 export type { HeaderActionButtonProps } from './HeaderActionButton';
 export { DataSummaryStrip, DataSummaryCount, DataSummaryFacts } from './DataSummaryStrip';

@@ -324,6 +324,18 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(argvFiles).toHaveLength(0);
 		});
 
+		it('runs a source-target agent on the provider model a sender names', async () => {
+			const runtime = await start([
+				seedAgent({ runOn: { type: 'source', endpointId: 'local', model: 'qwen3' } }),
+			]);
+			const turn = watch(runtime);
+			value(
+				await runtime.turns.send('a1', 't1', { text: 'use opus', overrides: { model: 'opus' } })
+			);
+			await turn.outcome();
+			expect(launched[0].settings).toMatchObject({ model: 'opus' });
+		});
+
 		it('never sends the Auto selection as a provider model when no router is installed', async () => {
 			const runtime = await start([seedAgent({ customModel: 'auto' })]);
 			const turn = watch(runtime);
@@ -442,13 +454,14 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(launched[3].prompt).toContain('Only synopsize work done since the last synopsis');
 		});
 
-		// P7: a 'sticky' tab keeps the turn's thinking and tool cards past the turn's end, as a local
-		// tab's exit cleanup does; an 'on' tab drops them (`logsKeptAtTurnEnd()`). T2: a Claude reply
+		// P7: every tab keeps the turn's tool cards past the turn's end, and only a 'sticky' tab its
+		// thinking cards, as a local tab's exit cleanup does (`logsKeptAtTurnEnd()`). T2: a Claude reply
 		// is a thinking chunk too (`partialTextRoute()`), so a sticky tab keeps its copy, as a local
 		// and an SSH tab do.
 		it.each([
 			['sticky', ['user', 'thinking', 'tool', 'thinking', 'stdout']],
-			['on', ['user', 'stdout']],
+			['on', ['user', 'tool', 'stdout']],
+			['off', ['user', 'tool', 'stdout']],
 		])(
 			'keeps what a %s tab keeps of the thinking and tool cards',
 			async (showThinking, sources) => {
@@ -496,13 +509,58 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			}
 		);
 
-		// P12: the host folds the cards only a sticky tab keeps, never the answer text, and nothing
-		// for any other tab. T2: each Claude text partial is a thinking chunk (`partialTextRoute()`),
+		// Codex counts its items from `item_0` in every run, and a saved tool row is `tool-<call id>`:
+		// two turns must not share a row id, or a merge hides the later row and a delete takes both.
+		it('saves tool rows under ids no other turn uses, and a subagent row still names its parent', async () => {
+			const line = (obj: unknown) => JSON.stringify(obj) + '\n';
+			const use = (id: string, name: string, parent?: string) =>
+				line({
+					type: 'assistant',
+					...(parent ? { parent_tool_use_id: parent } : {}),
+					message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input: {} }] },
+				});
+			recordings['claude-code'] = writeFakeTurn(work, {
+				chunks: [
+					line({ type: 'system', subtype: 'init', session_id: 'sess-ids-1' }),
+					use('item_0', 'Task'),
+					use('item_1', 'Read', 'item_0'),
+					use('toolu_01AbCd', 'Bash'),
+					line({ type: 'result', result: 'Done.', session_id: 'sess-ids-1' }),
+				],
+				close: { code: 0, signal: null },
+			});
+			const runtime = await start([
+				seedAgent({ aiTabs: [{ id: 't1', agentSessionId: null, name: null, logs: [] }] }),
+			]);
+			for (const text of ['first', 'second']) {
+				const turn = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text }));
+				await turn.outcome();
+			}
+
+			const tools = (await transcript(runtime)).filter((entry) => entry.source === 'tool');
+			expect(tools.map((entry) => entry.text)).toEqual([
+				'Task',
+				'Read',
+				'Bash',
+				'Task',
+				'Read',
+				'Bash',
+			]);
+			const [task, read, bash, laterTask, laterRead] = tools;
+			expect(new Set([task, read, laterTask, laterRead].map((entry) => entry.id)).size).toBe(4);
+			expect(`tool-${read.metadata?.parentToolUseId}`).toBe(task.id);
+			expect(`tool-${laterRead.metadata?.parentToolUseId}`).toBe(laterTask.id);
+			expect(bash.id).toBe('tool-toolu_01AbCd');
+		});
+
+		// P12: the host folds only the cards the tab keeps (thinking for a sticky tab alone), never
+		// the answer text. T2: each Claude text partial is a thinking chunk (`partialTextRoute()`),
 		// said once, so the chunks of one block stay one card; the result's answer closes the block.
 		it.each([
 			['sticky', ['thinking', 'thinking', 'thinking', 'tool', 'thinking', 'thinking', 'text']],
-			['on', []],
-			['off', []],
+			['on', ['tool']],
+			['off', ['tool']],
 		])('folds only what a %s tab keeps past the turn', async (showThinking, folded) => {
 			const line = (obj: unknown) => JSON.stringify(obj) + '\n';
 			const session = 'sess-fold-1';
@@ -536,7 +594,7 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			expect(sources).toEqual(
 				showThinking === 'sticky'
 					? ['user', 'thinking', 'tool', 'thinking', 'stdout']
-					: ['user', 'stdout']
+					: ['user', 'tool', 'stdout']
 			);
 		});
 
@@ -2081,6 +2139,62 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 				expect(sentPrompt(0)).toContain('BACKEND IS CONSULTING');
 			});
 
+			it('runs a dispatched message in its consult chain, also after it waited and merged', async () => {
+				const consultChain = { chainId: '11111111-1111-4111-8111-111111111111', depth: 1 };
+				const chainEnv = {
+					MAESTRO_CONSULT_CHAIN: consultChain.chainId,
+					MAESTRO_CONSULT_DEPTH: '1',
+				};
+				const runtime = await start();
+				const sent = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'now', consultChain }));
+				await sent.outcome();
+				expect(launched[0].launch.maestroEnvVars).toMatchObject(chainEnv);
+
+				const waited = watch(runtime);
+				const typed = value(await runtime.turns.send('a1', 't1', { text: 'mine', held: true }));
+				const held = value(
+					await runtime.turns.send('a1', 't1', { text: 'later', held: true, consultChain })
+				);
+				if (typed.status !== 'queued' || held.status !== 'queued') {
+					throw new Error('expected queued');
+				}
+				expect(value(await runtime.turns.queue.merge('a1', held.itemId)).merged).toBe(true);
+				value(await runtime.turns.queue.setPaused('a1', typed.itemId, false));
+				await waited.outcome();
+				expect(launched[1].launch.maestroEnvVars).toMatchObject(chainEnv);
+			});
+
+			it('keeps the nudge off a dispatched message, sent at once or after it waited', async () => {
+				const runtime = await start();
+				value(await runtime.agents.update('a1', { nudgeMessage: 'BE BRIEF' }));
+				const typed = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'typed' }));
+				await typed.outcome();
+				expect(sentPrompt(0)).toContain('typed\n\n---\n\nBE BRIEF');
+
+				const dispatched = watch(runtime);
+				value(await runtime.turns.send('a1', 't1', { text: 'dispatched', automated: true }));
+				await dispatched.outcome();
+				expect(sentPrompt(1)).toContain('dispatched');
+				expect(sentPrompt(1)).not.toContain('BE BRIEF');
+
+				const waited = watch(runtime);
+				// Merged into a typed message, as on a desktop: the whole message counts as dispatched.
+				const typedToo = value(await runtime.turns.send('a1', 't1', { text: 'mine', held: true }));
+				const held = value(
+					await runtime.turns.send('a1', 't1', { text: 'later', held: true, automated: true })
+				);
+				if (typedToo.status !== 'queued' || held.status !== 'queued') {
+					throw new Error('expected queued');
+				}
+				expect(value(await runtime.turns.queue.merge('a1', held.itemId)).merged).toBe(true);
+				value(await runtime.turns.queue.setPaused('a1', typedToo.itemId, false));
+				await waited.outcome();
+				expect(sentPrompt(2)).toContain('later');
+				expect(sentPrompt(2)).not.toContain('BE BRIEF');
+			});
+
 			it('refuses text it cannot take instead of running the turn without it', async () => {
 				const runtime = await start();
 				const long = 'x'.repeat(MAX_TURN_AGENT_TEXT_CHARS + 1);
@@ -2680,7 +2794,8 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 			const turn = watch(first);
 			value(await first.turns.send('a1', 't1', { text: 'running' }));
 			await turn.started();
-			value(await first.turns.send('a1', 't1', { text: 'waiting' }));
+			const consultChain = { chainId: '11111111-1111-4111-8111-111111111111', depth: 1 };
+			value(await first.turns.send('a1', 't1', { text: 'waiting', consultChain }));
 			value(await first.turns.send('a1', 't2', { text: 'held', held: true }));
 
 			hold = false;
@@ -2689,9 +2804,51 @@ describe('runtime turns', { timeout: PROCESS_TEST_TIMEOUT_MS }, () => {
 				async () => expect(await sentTexts(second)).toEqual(['running', 'waiting']),
 				POLL
 			);
+			// Still counted in the chain it was dispatched in.
+			expect(launched.at(-1)?.launch.maestroEnvVars).toMatchObject({
+				MAESTRO_CONSULT_CHAIN: consultChain.chainId,
+			});
 
 			expect(launched).toHaveLength(2);
 			expect(await queued(second)).toEqual([{ tabId: 't2', text: 'held', paused: true }]);
+		});
+
+		it('keeps the model source of a waiting message over a restart, and never runs it elsewhere', async () => {
+			const row = (id: string, tabId: string, runOn: unknown) => ({
+				item: {
+					id,
+					tabId,
+					text: id,
+					queuedAt: T0,
+					turnSettings: { model: 'opus', runOn },
+					settingsProvider: 'claude-code',
+					readOnly: false,
+				},
+			});
+			fs.writeFileSync(
+				path.join(dir, QUEUE_FILE),
+				JSON.stringify({
+					version: 1,
+					agents: {
+						a1: [
+							row('on a source', 't1', { type: 'source', endpointId: 'local', model: 'qwen3' }),
+							row('damaged source', 't2', { type: 'source' }),
+						],
+					},
+				})
+			);
+			const runtime = await start([seedAgent()], { deps: timedDeps() });
+
+			// This host cannot prepare a source, so the first is refused and held, not sent to Claude.
+			await vi.waitFor(
+				async () =>
+					expect(await queued(runtime)).toEqual([
+						{ tabId: 't1', text: 'on a source', paused: true },
+						{ tabId: 't2', text: 'damaged source', paused: true },
+					]),
+				POLL
+			);
+			expect(launched).toEqual([]);
 		});
 
 		it('holds a message whose start the last host did not live to record, and drops one it did', async () => {

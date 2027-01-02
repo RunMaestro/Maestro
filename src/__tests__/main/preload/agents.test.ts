@@ -434,10 +434,10 @@ describe('Agents Preload API', () => {
 		const options = ['configured-option'];
 		mockInvoke.mockResolvedValue(options);
 		expect(await api.getModels('opencode', true, 'remote-legacy')).toBe(options);
-		expect(await api.getConfigOptions('codex', 'reasoningEffort', true)).toBe(options);
+		expect(await api.getConfigOptions('opencode', 'reasoningEffort', true, 'a/b')).toBe(options);
 		expect(mockInvoke.mock.calls).toEqual([
 			['agents:getModels', 'opencode', true, 'remote-legacy'],
-			['agents:getConfigOptions', 'codex', 'reasoningEffort', true],
+			['agents:getConfigOptions', 'opencode', 'reasoningEffort', true, 'a/b'],
 		]);
 	});
 

@@ -20,6 +20,7 @@ import {
 	type SetCuePipelinesEnabledResult,
 } from '../../main/cue/cue-pipeline-suspend';
 import {
+	compareNewestPipelineFirst,
 	selectCuePipelines,
 	summarizePipelineSuspension,
 	type CuePipelineSelector,
@@ -32,6 +33,11 @@ export interface CuePipelinesOptions {
 	json?: boolean;
 	/** Explicit data directory; wins over MAESTRO_USER_DATA (see data-dir-option.ts). */
 	dataDir?: string;
+}
+
+export interface CuePipelinesListOptions extends CuePipelinesOptions {
+	/** `name` (default) or `creation`, the Pipeline List's default order. */
+	sort?: string;
 }
 
 export interface CueSuspendOptions extends CuePipelinesOptions {
@@ -80,6 +86,7 @@ function toJson(p: CuePipelineSuspension) {
 		group_name: p.groupName,
 		enabled: p.enabledCount,
 		subscriptions: p.subscriptionCount,
+		first_seen_at: p.firstSeenAt === null ? null : new Date(p.firstSeenAt).toISOString(),
 	};
 }
 
@@ -90,10 +97,15 @@ function describe(p: CuePipelineSuspension): string {
 }
 
 /** `cue pipelines` - list pipelines and whether each is suspended. */
-export function cuePipelines(options: CuePipelinesOptions): void {
+export function cuePipelines(options: CuePipelinesListOptions): void {
+	const sort = options.sort ?? 'name';
+	if (sort !== 'name' && sort !== 'creation') {
+		errorOut(`--sort takes name or creation, not '${sort}'`, options, 'INVALID_SORT');
+	}
 	const scope = resolveScope(options);
 	const all = readPipelineStates();
 	const shown = scope.agentId || scope.groupId ? selectCuePipelines(all, scope).selected : all;
+	if (sort === 'creation') shown.sort(compareNewestPipelineFirst);
 
 	if (options.json) {
 		console.log(JSON.stringify(shown.map(toJson), null, 2));

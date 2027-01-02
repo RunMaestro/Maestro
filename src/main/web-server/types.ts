@@ -60,6 +60,7 @@ import type {
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../shared/sessionRefresh';
+import type { AgentErrorClearRequest, AgentErrorClearResult } from '../../shared/agentErrorClear';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -341,6 +342,9 @@ export interface CliActivity {
 // WebSocket Client Types
 // =============================================================================
 
+/** A paired device acts as the user with this prefix and its device ID. */
+export const PAIRED_DEVICE_USER_PREFIX = 'paired-device:';
+
 /**
  * Web client connection info.
  */
@@ -399,6 +403,10 @@ export interface WebClient {
 	 * approvals do not display a misleading `127.0.0.1`.
 	 */
 	remoteAddress?: string;
+	/** The live dev sites of the server this client is connected to. Absent for the CLI and for peers. */
+	liveSites?: import('../live-site').LiveSites;
+	/** It connected to this server's own HTTPS listener. A tunnel or a proxy connects over HTTP. */
+	overHttps?: boolean;
 }
 
 /**
@@ -663,6 +671,13 @@ export type SessionRefreshCallback = (
 	request: SessionRefreshRequest
 ) => Promise<SessionRefreshResult>;
 /**
+ * Clear an agent's errors (`clear_agent_errors`), forwarded to the renderer that owns the agent.
+ * Resolves rather than rejects on a miss.
+ */
+export type AgentErrorClearCallback = (
+	request: AgentErrorClearRequest
+) => Promise<AgentErrorClearResult>;
+/**
  * One Auto Run steering verb, forwarded to the renderer - which holds the notes
  * its run loop reads - and answered with whatever it did. Resolves rather than
  * rejects on a miss, for the same reason `SnoozeCommandCallback` does.
@@ -861,7 +876,11 @@ export type EnqueueCommandResult = {
 	 * ran it for the tab, as the composer does, instead of starting a turn.
 	 */
 	ran?: boolean;
+	/** The tab already ran this message (a resend of its id): no turn started. */
+	answered?: boolean;
 	error?: string;
+	/** The window did not answer in time. It still has the request, so it may take it later. */
+	unknown?: boolean;
 	/**
 	 * Machine-readable cause of a failure, so callers can react to a specific
 	 * one without parsing `error`. Dispatch callbacks use `tab-not-found` to
@@ -900,6 +919,11 @@ export type EnqueueCommandCallback = (
 	entryId?: string,
 	/** The computer the person sent it from (`TurnInput.originHost`). */
 	originHost?: string,
+	/**
+	 * A message with an `originHost` that no person typed (`TurnInput.automated`). Without an
+	 * `originHost` the renderer already takes the message for a dispatch.
+	 */
+	automated?: boolean,
 	/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 	hostedTurn?: boolean
 ) => Promise<EnqueueCommandResult>;
@@ -2099,7 +2123,9 @@ export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,
-	provider: string
+	provider: string,
+	/** The caller is a browser or another machine, so nothing it may not read goes in. */
+	remoteCaller: boolean
 ) => Promise<DirectorNotesSynopsisResult>;
 
 // =============================================================================

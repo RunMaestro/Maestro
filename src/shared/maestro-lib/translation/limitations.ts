@@ -1,16 +1,11 @@
-import { canonicalJson } from '../../canonicalJson';
 import { formatCount, truncateAtWordBoundary } from '../../formatters';
-import type { ProviderMigrationState, TranslationPlan, TranslationLimitation } from './types';
+import type { TranslationPlan, TranslationLimitation } from './types';
 
 /**
  * Warnings the user is told about but cannot act on: no answer to a review changes what the
  * translation writes. They stay `severity: 'warning'` so every card, review and CLI listing
- * still shows them, but they never need consent, so they never hold a queued send.
- *
- * The first two ride on nearly every Codex <-> Claude swap and change with every CLI
- * auto-update, so gating on them re-held the first send after each swap and each upgrade.
- * Keyed by code (not by rewriting severity at the source) so a plan saved before this list
- * existed is released too.
+ * still shows them, but an explicit conversion (Edit Agent, `update-agent --provider`,
+ * `tab translate --apply`) goes ahead without consent to them. A send never asks for consent.
  */
 export const ADVISORY_LIMITATION_CODES: ReadonlySet<string> = new Set([
 	// The installed CLI is newer than the versions we tested; the only alternative is not swapping.
@@ -24,6 +19,8 @@ export const ADVISORY_LIMITATION_CODES: ReadonlySet<string> = new Set([
 	'linked-resource-directory',
 	// Distinct project instructions are kept verbatim at their own paths; nothing is merged.
 	'instruction-semantics-unverified',
+	// Rides on every skill. Accepting it changes no write; real gaps and conflicts have their own codes.
+	'skill-runtime-bindings',
 ]);
 
 /** Blocks that say the pair has no converter: no review of the plan can ever clear them. */
@@ -37,16 +34,7 @@ export function translationHasNoConverter(plan: Pick<TranslationPlan, 'limitatio
 	return plan.limitations.some((limitation) => NO_CONVERTER_CODES.has(limitation.code));
 }
 
-/** The blocks of a plan with no converter that say more than that (a version to update, say). */
-export function blocksBesideNoConverter(
-	plan: Pick<TranslationPlan, 'limitations'>
-): TranslationLimitation[] {
-	return plan.limitations.filter(
-		(limitation) => limitation.severity === 'block' && !NO_CONVERTER_CODES.has(limitation.code)
-	);
-}
-
-/** Warnings whose consent changes the outcome. Info is advisory and blocks cannot be accepted. */
+/** Warnings an explicit conversion asks consent for. Info is advisory and blocks cannot be accepted. */
 export function limitationsNeedingAcceptance(
 	limitations: readonly TranslationLimitation[]
 ): TranslationLimitation[] {
@@ -56,16 +44,8 @@ export function limitationsNeedingAcceptance(
 	);
 }
 
-/** The most text a hold reason carries. The plan behind the review holds every limitation. */
-export const TRANSLATION_HOLD_REASON_MAX_CHARS = 1000;
-
-/** One limitation's share of a hold reason, so a long message cannot crowd out the other codes. */
+/** One limitation's share of a summary, so a long message cannot crowd out the other codes. */
 const LIMITATION_SUMMARY_MAX_CHARS = 200;
-
-/** A hold reason cut to a readable size, whoever built it and whenever it was stored. */
-export function boundTranslationHoldReason(reason: string): string {
-	return truncateAtWordBoundary(reason, TRANSLATION_HOLD_REASON_MAX_CHARS);
-}
 
 /**
  * Limitations as one line per code: its first message, and how many there are when it repeats.
@@ -84,21 +64,4 @@ export function summarizeLimitations(limitations: readonly TranslationLimitation
 				`${code}${count > 1 ? ` (${formatCount(count)})` : ''}: ${truncateAtWordBoundary(message, LIMITATION_SUMMARY_MAX_CHARS)}`
 		)
 		.join('\n');
-}
-
-/** Consent never carries to a different direction, CLI version or changed warning. */
-export function translationWarningsAccepted(
-	plan: TranslationPlan,
-	state?: ProviderMigrationState
-): boolean {
-	const accepted = state?.acceptedDirections?.find(
-		(entry) =>
-			entry.source === plan.source.provider &&
-			entry.destination === plan.destination.provider &&
-			entry.sourceVersion === plan.source.version &&
-			entry.destinationVersion === plan.destination.version
-	);
-	return limitationsNeedingAcceptance(plan.limitations).every((warning) =>
-		accepted?.warnings.includes(canonicalJson(warning))
-	);
 }

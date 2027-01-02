@@ -27,7 +27,7 @@ The five panels are listed under **Models** in the sidebar; click one to open it
 | **Library**    | The [models](#models) Maestro downloads, in sections, and the [engines](#engines) that run them.                                                                                                                       |
 | **Sources**    | The [endpoints](#endpoints) you have added, the [Maestro model server](#model-server), the local [VoiceStudio](#voicestudio) speech service, and the [Whisper models](#whisper-models) folder plugins transcribe with. |
 | **System One** | The tasks whose answer is a judgment: a decision, label, score, vector, or transcript. See [System One and System Two](#system-one-and-system-two).                                                                    |
-| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map) and the switch that [side-steps refusals](#side-step-refusals).                                                                 |
+| **System Two** | The tasks that write text for someone to read or run, plus the [Model Map](#model-map) and the switch that [side-steps refusals](#refusal-handling).                                                                   |
 | **Gateway**    | Per-agent gateway URLs, the token proxy mode for each agent, and what the token proxy carried and saved. See [Gateway](#gateway).                                                                                      |
 
 ### System One and System Two
@@ -284,15 +284,15 @@ The **Model Map** card at the top of **Models -> System Two** holds the models M
 
 - **Agent model**: writes longer text that you read, such as context summaries and pull request descriptions. Pick a capable model; quality matters more than speed.
 - **Housekeeping model**: does small jobs in the background, such as naming tabs and turning a request into a shell command. Pick a fast, cheap model; speed matters more than quality.
-- **Refusal model**: answers a chat message your own model refused. No task can point at it, and it starts as **Not set**. See [Side-step refusals](#side-step-refusals).
+- **Refusal models**: a list with a section of its own. See [Refusal handling](#refusal-handling).
 
 A task set to **Agent model** or **Housekeeping model** follows that slot, so changing a slot moves every task that uses it. Any task can also pick a model of its own instead. Under each slot, **Used by** lists the tasks that follow it.
 
 Each slot has two pickers: where the model comes from, then the model. The first offers:
 
-- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default for the Agent and Housekeeping models. The Refusal model shows **Not set** here instead.
+- **Session provider (same as the tab)**: each task uses the provider of the agent it works for. This is the default.
 - A provider under **Providers**: every task on the slot runs on that provider. The second picker lists that provider's models. Pick one, type a name, or leave it empty for the provider's default model.
-- **Local models**: the second picker lists the installed text models. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent and Refusal models) or **Housekeeping models**, then **Other local models**.
+- **Local models**: the second picker lists the installed text models. The models the [Library](#models) recommends for the slot come first, under **Agent-ready models** (Agent model and Refusal models) or **Housekeeping models**, then **Other local models**.
 - An enabled endpoint, by its name: the second picker lists its models.
 
 Local models and endpoints need a model. The slot keeps its earlier choice until you pick one; a source with a single model picks it for you.
@@ -306,24 +306,38 @@ maestro-cli models map                                     # every slot, what it
 maestro-cli models map housekeeping local:<model-id>       # an installed text model
 maestro-cli models map agent provider:claude-code:sonnet   # a provider, with a model override
 maestro-cli models map agent provider                      # back to the session's provider
-maestro-cli models map refusal provider:codex              # who answers when your model refuses
 maestro-cli models assign git-drafts agent-model           # point a task at a slot
 ```
 
-### Side-step refusals
+### Refusal handling
 
-Sometimes a model declines a message its safeguards flag by mistake. With **Side-step refusals** set to the Refusal model (**Models -> System Two**, the first row of the task list), Maestro handles it in the same tab:
+Sometimes a model declines a message its safeguards flag by mistake. Turn on **Side-step refusals** under **Models -> System Two -> Refusal handling** and add one or more **Refusal models**. Maestro then handles a refusal in the same tab:
 
 1. It waits for the refused turn to end.
-2. It asks the Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
+2. It asks the first Refusal model for a one-word answer, with nothing from your conversation, to prove that it works right now. If it does not answer, Maestro tries the next one. If none answers, Maestro deletes nothing, the refusal stays, and a note in the chat says why.
 3. It deletes your message and the refusal, from the tab and from the agent's own session, so the refusal does not color the rest of the conversation.
-4. It asks the **Refusal model** the same message, with the conversation or the [relevant part of it](#what-the-refusal-model-gets). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
-5. Your next message goes to the tab's own model again. Nothing has to be switched back, because the tab never left it.
+4. It asks that model the same message, with the conversation or the [relevant part of it](#what-the-models-get). Your message and the Refusal model's reply are drawn in their own color, as one pair. Your message carries a marker, **Asked ... instead**, that names the model that refused and the model that answered, and the reply's model pills name the Refusal model.
+5. In a Claude Code tab, your next messages go to that Refusal model too, until you pick another model. Any other tab goes back to its own model.
 
-The switch is off by default and does nothing until you pick a Refusal model. Pick one that differs from the model your agents run on. If you pick the provider your agents already use, pick one of its models too: its default model can be the one that refused, so Maestro leaves the refusal and says why.
+The switch is off by default and does nothing until you add a Refusal model. Maestro asks the models in the order of the list. Drag a row to change the order:
+
+| What happens                                         | What Maestro does                                                                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| A Refusal model does not answer the test             | Asks the next one. For five minutes, it tries the one that failed after the others.                                   |
+| It refuses too                                       | Asks the next one.                                                                                                    |
+| It is the model that just refused                    | Skips it.                                                                                                             |
+| It declines in plain words, and the turn ran no tool | Asks the next one for the declined step, when a model on your own machines confirms that the reply declines it.       |
+| It fails partway through a reply in a chat           | Sends the message to the same model again. It may have run commands, so Maestro does not start over with another one. |
+| It is the last one, and it refuses                   | Shows you its refusal.                                                                                                |
+
+Add models that differ from the one your agents run on. If you pick the provider your agents already use, pick one of its models too: its default model can be the one that refused, so Maestro leaves the refusal and says why.
 
 ```bash
-maestro-cli models map refusal provider:claude-code:<model>   # another model of the same provider
+maestro-cli models refusal add provider:claude-code:<model>   # another model of the same provider
+maestro-cli models refusal add provider:codex                 # asked when the first one cannot help
+maestro-cli models refusal move provider:codex 1              # ask it first
+maestro-cli models refusal remove 2                           # by position, or by model
+maestro-cli models refusal list
 maestro-cli settings set refusalSideStepEnabled true
 maestro-cli settings get refusalSideStepEnabled
 ```
@@ -332,11 +346,12 @@ What to know:
 
 - **It works with Claude Code agents.** This automatic path acts on the refusal signal the provider sends, never on the wording of a reply, and Claude Code is the provider that sends one Maestro reads. A refusal written into an ordinary reply gets [an offer instead](#a-step-declined-inside-a-reply).
 - **Claude Code has a fallback of its own**, which picks the model for you and stays on it for the rest of the session. While side-stepping is on, Maestro turns that off for the turns it can side-step.
-- **Another provider as the Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
-- **A message is asked again once.** If the Refusal model declines too, you see its refusal.
+- **Another provider as a Refusal model** needs the conversation translated first. If that translation wants your review, the message waits in the queue and its card says so.
+- **A Claude Code tab stays on the Refusal model.** Claude tends to refuse the rest of a conversation it refused once, so the tab does not go back by itself. The pill above the message says so. To go back, pick your model in the tab's model menu. The tab keeps its own model when the Refusal model got only the relevant part, or belongs to another provider.
+- **Each Refusal model is asked once.** When the last one declines too, you see its refusal.
 - **It works outside chat tabs too.** See [Turns with no chat tab](#turns-with-no-chat-tab).
 - **It does not matter which window sent the message.** One sent from the [web interface](./remote-control), or before a reload, is read from the chat and asked again too.
-- **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks the Refusal model both as one.
+- **A message you steered into the refused turn goes along.** Maestro joins it to the message it followed and asks both as one.
 - If the exchange cannot be removed, or another agent's reply arrived during the turn, the refusal stays. A note in the chat says why, with the provider's explanation.
 - **The Usage Dashboard's [Refusals tab](./usage-dashboard#refusals)** counts refused turns and shows how many side-steps worked.
 - **Every refusal is in the [System Logs](./troubleshooting#system-logs) under the context `Refusal`**, with the switch on or off. Each entry names the model, the provider's category and its explanation, then each step Maestro took: side-stepped, removed, asked again, or left as written and why.
@@ -346,16 +361,16 @@ maestro-cli logs --context Refusal              # every refusal and what Maestro
 maestro-cli logs --context Refusal --since 1d
 ```
 
-#### What the Refusal model gets
+#### What the models get
 
-A second setting in the same row, **What the Refusal model gets**, decides how much of the conversation goes along:
+**What the models get** decides how much of the conversation goes along. It holds for every Refusal model:
 
-- **Whole conversation if it fits** (default). The Refusal model continues the whole session when that takes at most half of its context window. When it does not fit, it gets the relevant part. For a model on one of your servers, Maestro reads the window the server reports.
+- **Whole conversation if it fits** (default). A Refusal model continues the whole session when that takes at most half of its context window. When it does not fit, it gets the relevant part. For a model on one of your servers, Maestro reads the window the server reports.
 - **Relevant part only**. Every side-step sends the relevant part.
 
 The relevant part is the newest exchange plus the earlier messages that share the most words with your message, in order, with a mark where messages were left out. It holds up to 15% of the model's window and never more than 16K tokens. Tool output is not in it. Passwords, keys, card data, and 1Password, Bitwarden and one-time-secret links are removed first. A password written as an ordinary word is not recognized.
 
-A whole conversation goes as it is, with nothing removed. If your Refusal model is a cloud model and your chats hold secrets, pick **Relevant part only**.
+A whole conversation goes as it is, with nothing removed. If one of your Refusal models is a cloud model and your chats hold secrets, pick **Relevant part only**.
 
 A turn that got the relevant part runs in a session of its own. The tab keeps its session, and your next message tells the tab's own model what was asked and answered in between.
 
@@ -365,13 +380,14 @@ maestro-cli settings set refusalSideStepContext relevant   # or auto
 
 #### Turns with no chat tab
 
-Auto Run tasks, goal runs, Cue runs, consults, group chats and `maestro-cli` runs are side-stepped by the same switch. Nobody watches such a turn, so three things differ from a chat:
+Auto Run tasks, goal runs, Cue runs, consults, group chats and `maestro-cli` runs are side-stepped by the same switch. Nobody watches such a turn, so four things differ from a chat:
 
 - **The session is not edited.** A turn that had run tools before the refusal continues its own session on the Refusal model, with a note not to repeat what is done. When that session is too large for the model, or belongs to another provider, the model gets your prompt and a list of the tool calls instead. A turn that had done nothing, and continues no earlier conversation, starts clean.
-- **There is a last resort.** If the Refusal model declines, fails, or cannot take the turn (for example, the turn continues a conversation that does not fit), the agent's own model runs it once more with Claude Code's own fallback on. An agent that runs on one of your model sources has no such fallback, so there the refusal stands.
+- **A failed turn goes to the next model.** In a chat, a Refusal model that fails partway is asked again. Here the next one takes over, and it is told what was done.
+- **There is a last resort.** If every Refusal model declines, fails, or cannot take the turn (for example, the turn continues a conversation that does not fit), the agent's own model runs it once more with Claude Code's own fallback on. An agent that runs on one of your model sources has no such fallback, so there the refusal stands.
 - **It counts as one run.** All attempts share the run's time limit, and History shows one entry.
 
-Some turns cannot use every Refusal model. They go straight to the last resort, and the System Logs say why:
+Some turns cannot use every Refusal model. They skip the ones they cannot use, and the System Logs say why:
 
 | Turn                                                     | Refusal model it can use                                          |
 | -------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -379,7 +395,7 @@ Some turns cannot use every Refusal model. They go straight to the last resort, 
 | Group chats and consults                                 | A model, or a model source, that runs in the agent's own provider |
 | Auto Run, goal runs and Cue of an agent hosted elsewhere | Another model of the agent's own provider                         |
 
-A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise it goes to the last resort too.
+A read-only or Standard turn goes to another provider only when that provider's CLI enforces the same limit. Otherwise that model is skipped too.
 
 Chat tabs, group chats and consults of an agent hosted on another Maestro, and short helper turns such as tab naming, keep Claude Code's own fallback.
 
@@ -394,9 +410,9 @@ If one was, a card under the reply names the step. Nothing is deleted and nothin
 
 - **The check runs only on your own computers.** It needs a downloaded model, here or on a computer in the [Maestro Pool](#maestro-pool), or a model your own Ollama or LM Studio runs here. With a cloud model, any other server on another machine, or no model at all, no card is shown. The reason is in the log.
 - **There is no length limit on the reply.** Declined steps turn up in long replies too. What the model reads is limited instead.
-- **It is a judgment, so some cards are wrong.** Dismiss those. Nothing happens until you click.
+- **It is a judgment, so some cards are wrong.** Dismiss those. With **Offer it on a card**, nothing happens until you click.
 - **The phrases are English.** A refusal in another language gets no card.
-- **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab.
+- **Not covered:** agents hosted on another Maestro, Auto Run tasks, group chats, and Cue runs without a tab. A `maestro-cli send` is checked only with **Ask at once**.
 - Each check is logged under `Refusal` with the phrases that matched, the verdict and its reason, never the text of the reply.
 
 ```bash
@@ -404,6 +420,22 @@ maestro-cli tab refusals                 # the declined steps of the active tab
 maestro-cli tab refusals preview         # what would be sent; sends nothing
 maestro-cli tab refusals ask [step-id]   # send it
 maestro-cli tab refusals dismiss [step-id]
+```
+
+##### Ask at once
+
+A card helps only when you are in the app. If you write to an agent from somewhere else, such as a text message that a script passes to `maestro-cli`, set **When a reply declines one step** to **Ask at once**. Maestro then sends the step to a Refusal model with no click:
+
+- **Only for a step you asked for.** The check must say that your request asks for the step and copy your words for it, and Maestro makes sure that your message really has those words. A step that comes from something the agent read, such as an email that asks for a payment, stays an offer on the card. In a `maestro-cli send` it is not asked, and the command says so.
+- **In a chat tab**, the card says who was asked. If you sent or queued a newer message in the tab, nothing is sent and the card stays an offer.
+- **In a `maestro-cli send`**, the command waits for the Refusal model too and returns both replies as one. Maestro must be running, because the app checks the reply. The follow-up shares the run's time limit.
+
+The Refusal model gets the same message as from the card. It is told to check the current state first, to leave a payment alone when it cannot tell whether it was made, and to report the result where your request asked for it. If it declines too, the next Refusal model gets the step. After the last one, that is the end.
+
+> **Warning:** This includes payments. The Refusal model works with the agent's own tools and permissions, and nobody sees the step before it runs. Card numbers and passwords are removed from what it gets, so a payment needs a card that the site or browser has saved. Whether you asked for a step is a small model's judgment, and it can be wrong: keep **Offer it on a card** for an agent that reads mail or web pages from strangers and can spend money.
+
+```bash
+maestro-cli settings set refusalDeclinedStep ask     # or offer, the default
 ```
 
 ### The tasks
@@ -1535,7 +1567,7 @@ Five rules:
 
 Each row with a gateway has **Show environment**, which lists the agent's effective environment variables and where each came from. The base-URL variable is marked **Local Models gateway**, or marked with the layer that beat it.
 
-An agent on a subscription login (Claude or Codex) saves quota, not dollars. Sending its traffic through a proxy is your choice for each agent, and you are responsible for your provider's terms.
+On a subscription login (Claude or Codex), anything a proxy saves is quota, not dollars. Sending its traffic through a proxy is your choice for each agent, and you are responsible for your provider's terms.
 
 From the command line:
 
@@ -1549,7 +1581,7 @@ maestro-cli show agent <agent-id> --json   # gatewayUrl
 
 ### The Maestro proxy
 
-Maestro has a proxy of its own, so you do not need to run one to save tokens. Each row of the Gateway table has a **Maestro proxy** control, and **Edit Agent -> Models** has the same control as **Maestro Token Proxy**, above the gateway field. It has four modes (this page calls the middle two Passthrough and Compress):
+Maestro has a proxy of its own, so you do not need to run another one to count or shorten what an agent sends. Shortening has no measured cost saving so far: see **Does shortening save money?** below. Each row of the Gateway table has a **Maestro proxy** control, and **Edit Agent -> Models** has the same control as **Maestro Token Proxy**, above the gateway field. It has four modes (this page calls the middle two Passthrough and Compress):
 
 | Mode                         | What happens to the agent's requests                                           |
 | ---------------------------- | ------------------------------------------------------------------------------ |
@@ -1576,10 +1608,37 @@ Claude Code turns its own Remote Control off while its base URL is not `api.anth
 
 From the command line, `maestro-cli settings set defaultTokenProxyMode <mode>` does the same as choosing the default in Settings: the agents that follow it move. If Maestro is closed, they move when it next starts. Read it with `maestro-cli settings get defaultTokenProxyMode`, and an agent's own mode with `maestro-cli show agent <agent-id>`. `maestro-cli update-agent <agent-id> --proxy-mode <mode>` makes or changes one agent's override. `maestro-cli update-group-settings <group-id> --proxy-mode <mode>` sets a group's default (it cannot be combined with `--gateway-url`).
 
-**Which compress mode to pick.** The note under the control says the same thing in one sentence.
+**Does shortening save money? Not in our test.** In December 2026 we ran the same tasks through Claude Code with and without the proxy's shortening, and compared what each whole run cost at list price. A cost ratio below 1 is cheaper than Passthrough.
 
-- **Compress** shortens eligible tool results outside the protected recent part of each request. Results after the last assistant/model item and blocks that carry a provider cache breakpoint go out unchanged. These structural rules do not establish what a provider previously received, cached or used. A result can appear in full and later shortened, so cost effects depend on provider caching, retrieval and session history. Two measured Claude Code sessions (one sample per mode, 4 to 6 requests) cost 2% and 36% more than Passthrough. Treat those as observations, not a rule for your sessions. Pick this mode to keep recent results unchanged.
-- **Compress early** also makes recent tool results eligible for shortening. It does not establish whether a provider previously received or cached the original. Cost savings are not guaranteed: they depend on provider caching, retrieval and session history. In one four-turn Claude Code measurement (one sample per mode) it cost 14% less than Passthrough, where Compress cost 36% more; another session can differ. Without Retrieval, early mode uses the complete profile: it minifies JSON, uses lossless tables, strips terminal escapes, folds repeated lines into one copy and a count, and groups Git status. That profile never samples a list, cuts a line or asks a local model to summarize; a result that only those would shorten goes out whole. With **Retrieval** (below, on by default) a long command output is cut to an excerpt, with exact-original recovery. Pick this mode to save the most context.
+| Model     | Mode           | Cost ratio (99% range) | Runs passed, this mode and Passthrough | Result                        |
+| --------- | -------------- | ---------------------- | -------------------------------------- | ----------------------------- |
+| Opus 5.6  | Compress       | 1.009 (0.996 to 1.020) | 479 and 479 of 480                     | No clear difference           |
+| Opus 5.6  | Compress early | 1.022 (0.986 to 1.061) | 479 and 479 of 480                     | No clear difference           |
+| Haiku 5.5 | Compress       | 0.994 (0.965 to 1.016) | 211 and 201 of 240                     | No clear difference           |
+| Haiku 5.5 | Compress early | 1.113 (1.046 to 1.209) | 197 and 201 of 240                     | Costs more than no shortening |
+
+- **"No clear difference" is not "the same".** On Opus the ranges leave room for a saving of at most 1.4% with Compress early and 0.4% with Compress, and for an extra cost of up to 6.1% and 2.0%.
+- **Compress early shortened text, and the agent spent the gain.** On Opus it made 1.6 more requests in a mean run, in part to get cut text back, and each request reads the whole conversation again.
+- **Quality.** No loss was found on Opus. On Haiku, Compress early is not shown to be as good as Passthrough. Compress shortened something in only 5 of its 480 Opus runs, so its result says little about text it does shorten.
+- **Daily use of one computer, 35 days.** By estimate, Compress cost at least $14.51 more than it saved on $7,640 of usage, because it shortens text your provider already cached. Compress early saved at most $2.40 on $4,793. This is a record of use and not a comparison: each mode had other work, and other tools on that computer also shortened output.
+- **What was not tested.** Codex, OpenCode and every OpenAI model, other Claude models, real projects, and conversations of more than ten turns. The test used one computer, one version of Claude Code (2.1.358) and tasks written for it.
+
+The method, all results and the data are in the Maestro repository, in `docs/research/token-savings-trial-2026-12.md`.
+
+**Which mode to pick.** Off is the default, and no result above is a reason to change it to lower your cost.
+
+| Agent                        | Mode for the lowest cost                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Claude Code on Opus          | **Off**, or **Passthrough** to see the counts. Neither compress mode has a measured saving                             |
+| Claude Code on Haiku         | **Off** or **Passthrough**. Not **Compress early**, which cost 11% more                                                |
+| Claude Code on another model | Not tested. Start with **Off** or **Passthrough**, and use the holdout test (below) before you rely on a compress mode |
+| Codex                        | Not tested. The same advice                                                                                            |
+| OpenCode                     | Not tested, and its conversations cannot join the holdout test. **Off** or **Passthrough**                             |
+
+If you choose a compress mode for another reason, such as a smaller context, this is how the two differ:
+
+- **Compress** shortens eligible tool results outside the protected recent part of each request. Results after the last assistant/model item and blocks that carry a provider cache breakpoint go out unchanged. So the model can read a result in full once, and later requests carry the short form. That change can make your provider write part of its prompt cache again, which costs more than reading it.
+- **Compress early** also makes recent tool results eligible for shortening, so the model can get the short form the first time. Without Retrieval, early mode uses the complete profile: it minifies JSON, uses lossless tables, strips terminal escapes, folds repeated lines into one copy and a count, and groups Git status. That profile never samples a list, cuts a line or asks a local model to summarize; a result that only those would shorten goes out whole. With **Retrieval** (below, on by default) a long command output is cut to an excerpt, with exact-original recovery. In the Opus test it wrote about 3% fewer tokens to the prompt cache in a mean run, so the gain in context was small there.
 
 **Retrieval.** In **Edit Agent -> Models**, a **Retrieval** switch sits beside the Maestro proxy control while the mode is Compress or Compress early. It is on by default. While it is on, the agent's model gets one more tool, `retrieve_compressed_original`: it passes the `sha256=` value from a block's marker and, optionally, a line range, and gets back the original lines (200 at a time by default, at most 1,000 lines or 256 KiB per call) with a first line that says which lines came back and whether more exist. What that changes:
 
@@ -1587,6 +1646,7 @@ From the command line, `maestro-cli settings set defaultTokenProxyMode <mode>` d
 - **Compress does not change.** It already lets the model read every result in full once; the switch only gives that model a way to look again.
 - **The tool reaches only originals this machine still holds.** Originals unused for 30 days are pruned (see below). Asking for a pruned or unknown hash is a tool error that says so, and the model works from the shortened text.
 - **A retrieved original is never shortened again.**
+- **With context-mode in Claude Code, nothing is cut to an excerpt.** context-mode shortens every MCP result over 4 KB, and that includes the originals this tool returns. So while an agent has context-mode's tools, Compress early keeps only the reductions that leave nothing out, and saves less.
 - **Which launches get it.** Claude Code (in both its `claude --print` and its interactive mode) and Codex agents on this machine, in the turns you send from the app, their Auto Run tasks, and the History synopsis after them. An Auto Run task and a synopsis get this one tool and no plugin tool. Maestro gives the tool through the same per-launch MCP server it uses for plugin tools, so it works with Plugins off and edits no global config. An OpenCode agent does not get it yet, because Maestro has not verified that server for OpenCode. Nor do an agent on an SSH remote, a Cue run, a Group Chat, a consult, or `maestro-cli send`. Those turns keep the lossless reductions.
 - **Applies from the agent's next start.** Setting the proxy mode to Off, a gateway URL of your own, or another provider turns it off with the proxy. In Passthrough the switch is hidden and has no effect.
 
@@ -1600,13 +1660,25 @@ What both compress modes do, and do not do:
 - **If shortening fails, the request is sent as it arrived.** You do not lose a turn to it.
 - **A local model is optional.** Rules handle JSON, repeated logs, protected diagnostic lines, and recognized Git, search, successful test/build, and warning-only lint output. Eligible scalar JSON rows use a labelled table that preserves key/value lexemes and distinguishes missing keys from null. Other JSON can still use lossy array sampling. The **Token proxy** task on **Models -> System Two** also summarizes results that are still very large. It is **Off** until you choose a model, because a small local model was too slow and rarely finished on real output, and it works only in Compress. A summary is used only when the model finishes every part of it within 20 seconds. Otherwise the result keeps what the rules made of it.
 
-Under the table, the **Maestro token proxy** card (with **Refresh**) shows what it did. Its first line says where it listens: "Not set up. Choose Passthrough or Compress for an agent to turn it on.", "Listening on 127.0.0.1:`<port>` for `<n>` agents.", "Stopped. It starts on 127.0.0.1:`<port>` when an agent uses it.", or why it could not start. The **Last 30 days** table has a row for **All agents** and one per agent, with **Requests**, **Tokens saved (est.)**, and **Average added latency** (the time a request was held to be shortened). An agent with no compressed request shows a dash. A group with compressed requests and no recorded time shows "unknown", never "0 ms": a mean is shown only when at least one request in the group carries a time. A request from outside the app is listed as "No agent (started outside the app)". Under the agents the table repeats the totals **By request mode** (what each request was carried as; a request recorded before the mode was tracked is "not recorded") and **By provider route** (a route this build does not know keeps the name it was stored under). Tokens saved is an estimate at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings. Below the table, **Provider usage** shows what your provider itself reported for each request, in every mode including Passthrough, class by class: input, cache read, cache write, and output. Each class says how many requests it covers. A class is summed only over the requests whose answer named it or let Maestro work it out (OpenAI reports a prompt total and a cached count, and the uncached input is the difference). A request whose answer left a class out, and a request recorded before this was tracked, are listed as unknown and are not added in as zeros. These are the provider's own counts, not an estimate, and the estimate above is not subtracted from them. No dollar saving and no effect on answer quality is evaluated, and the card says so. **Diagnostics** (closed until you open it) explains the last 30 days in the words `maestro-cli models proxy status` prints: the requests carried, read and shortened; the blocks, with the share of read requests they were counted on ("90 of 100 read requests counted", or "none of 100 read requests carries counts" where nothing was counted); what went out whole and why; why some requests were forwarded unread; the time the proxy held requests; the algorithms; and the latest seven days that have a request. A count that covers no request is unknown and is never shown as 0. **Recent compressions** lists the last 25 blocks it shortened, each with its hash, its size before and after, the rules that shortened it (`json-table`, `json`, `git-status`, `git-log`, `search`, `test-output`, `build-output`, `lint-output`, `logs`, `long-lines`, `excerpt`, or `model` for the local model), the agent and the time. **Show diff** compares what the agent sent with what was sent in its place. An open row names the cache key (with a Copy button) and the command that prints the exact original as plain text, `maestro-cli models proxy block <hash> --original`, with `--lines 10:30` for a range. Once the cache has pruned the original, the row says so and shows the text that was sent in its place instead of a diff. **Recovery and read opportunities** (closed until you open it) shows what the CLI shows under those names, since the app started and apart from the 30 days: the originals read back, by caller, and the read opportunities, each preview opening to its facts and its text. A diff opened in this card is read through the same path as the CLI, so it counts as one of the other reads after you press Refresh.
+Under the table, the **Maestro token proxy** card (with **Refresh**) shows what it did. Its first line says where it listens: "Not set up. Choose Passthrough or Compress for an agent to turn it on.", "Listening on 127.0.0.1:`<port>` for `<n>` agents.", "Stopped. It starts on 127.0.0.1:`<port>` when an agent uses it.", or why it could not start. The **Last 30 days** table has a row for **All agents** and one per agent, with **Requests**, **Tokens saved (est.)**, and **Average added latency** (the time a request was held to be shortened). An agent with no compressed request shows a dash. A group with compressed requests and no recorded time shows "unknown", never "0 ms": a mean is shown only when at least one request in the group carries a time. A request from outside the app is listed as "No agent (started outside the app)". Under the agents the table repeats the totals **By request mode** (what each request was carried as; a request recorded before the mode was tracked is "not recorded") and **By provider route** (a route this build does not know keeps the name it was stored under). Tokens saved is an estimate at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings. Below the table, **Provider usage** shows what your provider itself reported for each request, in every mode including Passthrough, class by class: input, cache read, cache write, and output. Each class says how many requests it covers. A class is summed only over the requests whose answer named it or let Maestro work it out (OpenAI reports a prompt total and a cached count, and the uncached input is the difference). A request whose answer left a class out, and a request recorded before this was tracked, are listed as unknown and are not added in as zeros. These are the provider's own counts, not an estimate, and the estimate above is not subtracted from them. The effect on answer quality, and any extra requests that shortening led to, are not evaluated, and the card says so. **Diagnostics** (closed until you open it) explains the last 30 days in the words `maestro-cli models proxy status` prints: the requests carried, read and shortened; the blocks, with the share of read requests they were counted on ("90 of 100 read requests counted", or "none of 100 read requests carries counts" where nothing was counted); what went out whole and why; why some requests were forwarded unread; the time the proxy held requests; the algorithms; and the latest seven days that have a request. A count that covers no request is unknown and is never shown as 0. **Recent compressions** lists the last 25 blocks it shortened, each with its hash, its size before and after, the rules that shortened it (`json-table`, `json`, `git-status`, `git-log`, `search`, `test-output`, `build-output`, `lint-output`, `logs`, `long-lines`, `excerpt`, or `model` for the local model), the agent and the time. **Show diff** compares what the agent sent with what was sent in its place. An open row names the cache key (with a Copy button) and the command that prints the exact original as plain text, `maestro-cli models proxy block <hash> --original`, with `--lines 10:30` for a range. Once the cache has pruned the original, the row says so and shows the text that was sent in its place instead of a diff. **Recovery and read opportunities** (closed until you open it) shows what the CLI shows under those names, since the app started and apart from the 30 days: the originals read back, by caller, and the read opportunities, each preview opening to its facts and its text. A diff opened in this card is read through the same path as the CLI, so it counts as one of the other reads after you press Refresh.
 
 The card reads the usage statistics database: with usage statistics off it says "Usage statistics are not available.", and the proxy records nothing.
 
-**The holdout test: does shortening pay?** "Tokens saved" counts text the proxy removed. It cannot see a prompt cache your provider had to write again, or the extra requests of an agent that went back for what was cut. The **Holdout test** switch in the Gateway section measures that. It is off by default, and it applies to agents on Compress or Compress early.
+**Net savings: what the shortening was worth in money.** "Tokens saved" is not money: most of those tokens would have been cache reads, the cheapest kind. The card, the [Models tab](./usage-dashboard#models) and `maestro-cli models proxy status` therefore also show **Net savings**, in dollars and as a share of what the same requests would have cost without shortening:
 
-- **Half of new conversations are held out.** They go to the provider whole; the other half is shortened as usual. Maestro then compares what the provider itself counted for each half: input, cache reads, cache writes and output, weighted by list-price ratios.
+> Net savings = the value of the text left out - the extra cost of the cache rewrites that shortening caused
+
+- **The value of the text left out.** The first request without the text would have written it to the prompt cache, and each later request would have read it from there. Each is priced at the list price of the model that answered. Requests recorded before Maestro stored the model use fixed ratios, and the report says how many there are.
+- **The cost of a cache rewrite.** A request is charged for one when it newly shortened text and read less from the cache than the request before it had left there, while that cache was still alive, with the same model and no compaction. A request that read nothing from the cache is not charged, because it lost the system prompt too, which shortening does not touch.
+- **A loss shows as a loss**, with a minus sign.
+- **Not measured is not zero.** A shortened request with no conversation id, or without your provider's counts, is counted as "not measured" and stays out of the figure. That includes requests from before Maestro stored the id, and every OpenCode request, because only Claude Code and Codex send one. With nothing measured, the figure is "unknown".
+- **It is an estimate.** The text left out is counted at 4 characters per token, which was up to 1.9 times too low in one sample. The rewrite cost can be too high: a cache is sometimes lost at a new prompt for other reasons, and Maestro charges that loss too when the same request newly shortened text.
+- **It does not count extra requests or longer answers that shortening led to.** So it can show a gain where whole tasks cost no less, as in the test above. The holdout test (below) does count them.
+- **A subscription is not billed per token.** There the figure is what the same tokens would cost on the API, not money back.
+
+**The holdout test: does shortening pay for you?** "Tokens saved" counts text the proxy removed. "Net savings" adds the prompt cache your provider had to write again. Neither sees the extra requests of an agent that went back for what was cut. The **Holdout test** switch in the Gateway section measures that. It is off by default, and it applies to agents on Compress or Compress early.
+
+- **Half of new conversations are held out.** They go to the provider whole; the other half is shortened as usual. Maestro then compares what the provider itself counted for each half: input, cache reads, cache writes and output, each at the list price of the model that answered. Requests recorded before Maestro stored the model are priced by fixed ratios, and the result says how many there are.
 - **A conversation keeps its half until it ends**, also after you turn the test off. Only a conversation that starts while the test is on joins. One you resume from before does not.
 - **Only conversations with something to shorten are compared**, from the first request where that was so. In both halves Maestro does the shortening work, so a request waits equally long.
 - **There is no verdict before 200 compared conversations in each half**, which can take weeks. Then the card shows the difference in cost for each conversation with a 99% range: shortening pays, costs more than it saves, or shows no clear difference. Each provider route and each mode has its own result.
@@ -1630,9 +1702,9 @@ maestro-cli models proxy cache prune --older-than 7d        # prune now (never b
 
 `--lines` selects inclusive, 1-based original lines, with a maximum of 1,000 lines and 256 KiB returned text. It requires `--original`. Standard output contains the exact selected text; standard error reports which lines were returned and whether the selection is complete. With `--json`, that metadata is in `block.originalRange`. A request past EOF can return fewer lines; a scan or byte limit fails explicitly. Token totals and the compressed side still describe the whole block. The marker names the archive by hash and carries no shell command; a model reads an original through the Retrieval tool, a person through `models proxy block`.
 
-**What the report shows.** `maestro-cli models proxy status` and `maestro-cli stats models` print the same words for the last 30 days (or the range you pick). After the totals per agent they show the same totals by mode (what each request was carried as; a request recorded before the mode was tracked is listed as "not recorded") and by provider route. Then come the requests the proxy read, forwarded without the compressor's result, and shortened; the blocks, counted on a stated share of the read requests; why some requests were forwarded unread; the time the proxy held requests (percentiles only from 30 timed requests); which algorithms shortened the blocks, and the latest seven days with a request (the JSON holds every day; the first day of a rolling range is partial). A block that two algorithms shortened is listed under each, so those lists do not add up, and the unique-block count covers only the requests that recorded their algorithms. Counts, estimates and the provider's numbers are different kinds of figure and are never added into one saving.
+**What the report shows.** `maestro-cli models proxy status` and `maestro-cli stats models` print the same words for the last 30 days (or the range you pick). After the totals per agent they show the same totals by mode (what each request was carried as; a request recorded before the mode was tracked is listed as "not recorded") and by provider route. Next come the net savings, with what they are made of and what was not measured. Then come the requests the proxy read, forwarded without the compressor's result, and shortened; the blocks, counted on a stated share of the read requests; why some requests were forwarded unread; the time the proxy held requests (percentiles only from 30 timed requests); which algorithms shortened the blocks, and the latest seven days with a request (the JSON holds every day; the first day of a rolling range is partial). A block that two algorithms shortened is listed under each, so those lists do not add up, and the unique-block count covers only the requests that recorded their algorithms. Counts, estimates and the provider's numbers are different kinds of figure and are not added together. The one exception is the net savings, which take the cost of the cache rewrites your provider counted from the estimated value of the text left out.
 
-**Original recovery.** `maestro-cli models proxy status` also shows the originals read back since the app started, in a section apart from the range: what the Retrieval tool returned, and every other read (inspection, the CLI, a script; the actor is not known). They are not subtracted from the tokens saved, because that figure counts a shortened block each time a later request sends it again and a return counts the text once. Whether a model read a returned original, and what other processes retrieved, is not known, so no net saving is stated.
+**Original recovery.** `maestro-cli models proxy status` also shows the originals read back since the app started, in a section apart from the range: what the Retrieval tool returned, and every other read (inspection, the CLI, a script; the actor is not known). They are not subtracted from the tokens saved, because that figure counts a shortened block each time a later request sends it again and a return counts the text once. Whether a model read a returned original, and what other processes retrieved, is not known, so the net savings do not count it either.
 
 **Read opportunities.** `maestro-cli models proxy status` also lists what the proxy could have shortened and did not. For an agent in a compress mode, the proxy looks at the file reads in the newest tool results of each request and finds three things: a file read again that is identical to the earlier read, a file read again with a few changed lines, and a source file (TypeScript, JavaScript or Python) that an outline of its imports and signatures could stand in for. It measures each against the text the agent sent. This is observation only. None of it is applied: no tool result is replaced because of these figures, what the model sees is decided by the agent's compress mode alone, and each figure is a potential reduction that is never part of "tokens saved". A re-read preview and an outline can describe the same result, so their figures are alternatives and are not added together.
 

@@ -131,6 +131,38 @@ describe('queue command', () => {
 			expect(items[1]).not.toHaveProperty('mentionRouting');
 		});
 
+		it('--filter keeps matching items and drops agents left with none', async () => {
+			const message = (id: string, text: string) => ({
+				id,
+				timestamp: 1,
+				tabId: 't1',
+				type: 'message',
+				text,
+			});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				success: true,
+				queues: [
+					{
+						sessionId: 's1',
+						name: 'Alpha',
+						state: 'busy',
+						items: [message('i1', 'Merge the PR'), message('i2', 'write docs')],
+					},
+					{ sessionId: 's2', name: 'Beta', state: 'busy', items: [message('i3', 'write docs')] },
+				],
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand: mockSendCommand } as never)
+			);
+
+			await queueList({ filter: 'merge' });
+
+			const output = spies.getJsonOutput();
+			expect(output.totalItems).toBe(1);
+			expect(output.queues).toHaveLength(1);
+			expect(output.queues[0].items[0].id).toBe('i1');
+		});
+
 		it('resolves --agent and scopes list_queue to that session', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-1');
 			const mockSendCommand = vi
@@ -261,7 +293,8 @@ describe('queue command', () => {
 					sessionId: 'agent-1',
 					itemId: 'item-9',
 					text: 'new text',
-					turnSettings: { model: 'm' },
+					// A named model takes the message off a Local Models source.
+					turnSettings: { model: 'm', runOn: { type: 'provider' } },
 				},
 				'edit_queue_item_result'
 			);

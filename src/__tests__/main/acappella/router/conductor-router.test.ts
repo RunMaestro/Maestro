@@ -112,6 +112,25 @@ function fakeBrain(...decisions: RouteDecision[]): BrainProvider & { calls: Voic
 	};
 }
 
+describe('the rewrite the router passes on', () => {
+	it('streams when the Brain streams, and offers no stream when it does not', async () => {
+		const streaming: BrainProvider = {
+			...fakeBrain(decision()),
+			async *converseStream(text) {
+				yield `said ${text}`;
+			},
+		};
+		const { router } = makeRouter(streaming);
+		const heard: string[] = [];
+		for await (const delta of router.converseStream!('it', { agentSessionId: 'a', tabId: 't' })) {
+			heard.push(delta);
+		}
+		expect(heard).toEqual(['said it']);
+
+		expect(makeRouter(fakeBrain(decision())).router.converseStream).toBeUndefined();
+	});
+});
+
 function makeRouter(
 	brain: BrainProvider,
 	options: { agents?: RosterAgent[]; threshold?: number } = {}
@@ -471,6 +490,99 @@ describe('createConductorRouter - closed tab recall', () => {
 		expect(result.tabAction).toBe('recall');
 	});
 
+	it('gives new work a new tab when the model picks an old one for a shared word', async () => {
+		const agents = roster();
+		agents[0].tabs[0] = { ...agents[0].tabs[0], state: 'snoozed' };
+		const { router } = makeRouter(
+			fakeBrain(decision({ tabAction: 'recall', tabId: 'tab-auth', confidence: 0.95 })),
+			{ agents }
+		);
+
+		const result = await router.route('add auth to the export route', context({ roster: agents }));
+		expect(result).toMatchObject({ tabAction: 'new', prompt: 'add auth to the export route' });
+		expect(result.tabId).toBeUndefined();
+		expect(result.clarify).toBeUndefined();
+
+		// The same tab, asked for.
+		const back = await router.route('pick the auth work up again', context({ roster: agents }));
+		expect(back).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth' });
+	});
+
+	it('still picks an open tab by its topic alone', async () => {
+		const { router } = makeRouter(
+			fakeBrain(decision({ tabAction: 'recall', tabId: 'tab-auth', confidence: 0.95 }))
+		);
+		const result = await router.route('tighten the token checks', context());
+		expect(result).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth' });
+	});
+
+	it('asks which one, however sure the model is, and takes the answer', async () => {
+		const agents = roster();
+		agents[1].tabs.push({ id: 'tab-old', name: 'Old Auth Spike', lastActiveAt: 1, state: 'open' });
+		const { router } = makeRouter(
+			fakeBrain(decision({ prompt: 'Do the auth.', confidence: 0.99 })),
+			{
+				agents,
+			}
+		);
+		const asked = await router.route('do the auth one', context({ roster: agents }));
+		expect(asked.clarify).toBe('Auth Refactor on Backend, or Old Auth Spike on API?');
+
+		const answered = await router.route(
+			'the backend one',
+			context({
+				roster: agents,
+				clarification: { question: asked.clarify!, utterance: 'do the auth one' },
+			})
+		);
+		expect(answered.clarify).toBeUndefined();
+		expect(answered.prompt).toBe('do the auth one');
+	});
+
+	it.each(['navigate', 'operate'] as const)(
+		'sends a question for an agent that the model read as %s, instead of losing it',
+		async (intent) => {
+			const { router } = makeRouter(fakeBrain(decision({ intent, prompt: 'Ask about the flow.' })));
+			const asked = await router.route('go to backend and tell it to write a test', context());
+			expect(asked.intent).toBeUndefined();
+			expect(asked.prompt).toBe('tell it to write a test');
+
+			// Going there, or a command, is still that.
+			const went = await router.route('take me to the backend agent', context());
+			expect(went.intent).toBe(intent);
+		}
+	);
+
+	it('sends a question that the model read as going there, to the tab it meant', async () => {
+		const agents = roster();
+		agents[0].tabs[0] = { ...agents[0].tabs[0], state: 'snoozed' };
+		const { router } = makeRouter(
+			fakeBrain(
+				decision({ intent: 'navigate', tabAction: 'recall', tabId: 'tab-auth', prompt: '' })
+			),
+			{ agents }
+		);
+		const question = 'what did we decide about auth';
+		for (const conversational of [false, true]) {
+			const asked = await router.route(question, context({ roster: agents, conversational }));
+			expect(asked).toMatchObject({ tabAction: 'recall', tabId: 'tab-auth', prompt: question });
+			expect(asked.intent).toBeUndefined();
+		}
+		const went = await router.route('back to the auth thing', context({ roster: agents }));
+		expect(went.intent).toBe('navigate');
+	});
+
+	it('sends the words of the user and not those of the model', async () => {
+		const { router } = makeRouter(fakeBrain(decision({ prompt: 'Run the tests.' })));
+		expect((await router.route('um, run those tests again', context())).prompt).toBe(
+			'run those tests again'
+		);
+		// Talked through first, no one sentence is the request.
+		expect((await router.route('yes, do that', context({ conversational: true }))).prompt).toBe(
+			'Run the tests.'
+		);
+	});
+
 	it('acts on the second pass, once the offer has been answered', async () => {
 		const agents = withClosedAuthTab();
 		const { router } = makeRouter(
@@ -531,30 +643,57 @@ describe('isCorrectionUtterance', () => {
 });
 
 describe('planCorrection', () => {
-	it('moves to the only alternative without asking', () => {
-		expect(planCorrection(roster(), 'agent-backend')).toEqual({
-			kind: 'move',
-			agentSessionId: 'agent-api',
+	const plan = (overrides: Partial<Parameters<typeof planCorrection>[0]> = {}) =>
+		planCorrection({
+			roster: roster(),
+			from: { agentSessionId: 'agent-backend', tabId: 'tab-from' },
+			scope: { kind: 'conductor' },
+			utterance: 'no, the other one',
+			...overrides,
 		});
+
+	it('moves to the only alternative without asking', () => {
+		expect(plan()).toEqual({ kind: 'move', agentSessionId: 'agent-api' });
 	});
 
 	it('asks when there are several alternatives', () => {
-		const three = [
-			...roster(),
-			{ sessionId: 'agent-web', name: 'Web', agentType: 'codex', cwd: '/repo/web', tabs: [] },
-		];
-
-		const plan = planCorrection(three, 'agent-backend');
-
-		expect(plan.kind).toBe('ask');
-		if (plan.kind !== 'ask') throw new Error('expected a question');
-		expect(plan.question).toBe('API, or Web?');
+		const web = {
+			sessionId: 'agent-web',
+			name: 'Web',
+			agentType: 'codex',
+			cwd: '/repo/web',
+			tabs: [],
+		};
+		expect(plan({ roster: [...roster(), web] })).toEqual({
+			kind: 'ask',
+			question: 'API, or Web?',
+		});
 	});
 
 	it('says so when there is nowhere else to send it', () => {
-		expect(planCorrection([roster()[0]], 'agent-backend')).toEqual({
+		expect(plan({ roster: [roster()[0]] })).toEqual({
 			kind: 'ask',
 			question: 'There is nowhere else to send that.',
 		});
+	});
+
+	it('offers only open tabs of the bound agent in Agent mode', () => {
+		const [backend, ...others] = roster();
+		const tabs = [
+			{ id: 'tab-from', name: 'Auth', lastActiveAt: 1 },
+			{ id: 'tab-open', name: 'Migration', lastActiveAt: 1 },
+			{ id: 'tab-closed', name: 'Old', lastActiveAt: 1, state: 'closed' as const },
+		];
+		expect(
+			plan({
+				roster: [{ ...backend, tabs }, ...others],
+				scope: { kind: 'agent', sessionId: 'agent-backend' },
+			})
+		).toEqual({ kind: 'move', agentSessionId: 'agent-backend', tabId: 'tab-open' });
+	});
+
+	it('moves nothing out of a conversation locked to one place', () => {
+		const document = { kind: 'document', sessionId: 'agent-backend', path: 'a.md' } as const;
+		expect(plan({ scope: document }).kind).toBe('refuse');
 	});
 });

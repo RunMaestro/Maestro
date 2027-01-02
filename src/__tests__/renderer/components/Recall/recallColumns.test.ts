@@ -6,10 +6,14 @@ import { describe, expect, it } from 'vitest';
 import {
 	RECALL_FACET_BOUNDS,
 	RECALL_FACET_SHARE,
+	RECALL_INLINE_TIMELINE_MIN_BODY,
+	RECALL_INLINE_TIMELINE_MIN_SEARCH,
+	RECALL_INLINE_TIMELINE_MIN_TIMELINE,
 	RECALL_PREVIEW_BOUNDS,
 	RECALL_PREVIEW_SHARE,
 	RECALL_RESULTS_MIN_WIDTH,
 	layoutRecallColumns,
+	shouldInlineRecallTimeline,
 } from '../../../../renderer/components/Recall/recallColumns';
 
 describe('layoutRecallColumns', () => {
@@ -82,5 +86,30 @@ describe('layoutRecallColumns', () => {
 		// The width on screen never exceeds the bound a drag would start with.
 		expect(layout.facetWidth).toBeLessThanOrEqual(layout.facetMaxWidth);
 		expect(layout.previewWidth).toBeLessThanOrEqual(layout.previewMaxWidth);
+	});
+});
+
+describe('shouldInlineRecallTimeline', () => {
+	it('places the time strip beside the search box when all width floors are met', () => {
+		const layout = layoutRecallColumns(1000, null, null);
+		expect(shouldInlineRecallTimeline(1000, layout.previewWidth)).toBe(true);
+		expect(
+			shouldInlineRecallTimeline(
+				RECALL_INLINE_TIMELINE_MIN_BODY,
+				RECALL_INLINE_TIMELINE_MIN_TIMELINE
+			)
+		).toBe(true);
+	});
+
+	it('stacks the time strip when the modal is narrow or unmeasured', () => {
+		expect(shouldInlineRecallTimeline(0, RECALL_PREVIEW_BOUNDS.defaultWidth)).toBe(false);
+		expect(shouldInlineRecallTimeline(RECALL_INLINE_TIMELINE_MIN_BODY - 1, 460)).toBe(false);
+	});
+
+	it('stacks the time strip when the preview or search side would be squeezed', () => {
+		expect(shouldInlineRecallTimeline(1200, RECALL_INLINE_TIMELINE_MIN_TIMELINE - 1)).toBe(false);
+		expect(shouldInlineRecallTimeline(1000, 1000 - RECALL_INLINE_TIMELINE_MIN_SEARCH + 1)).toBe(
+			false
+		);
 	});
 });

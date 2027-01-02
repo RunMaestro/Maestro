@@ -166,6 +166,7 @@ export async function spawnGroupChatAgent(
 						model: modelFromArgs(agent, config.args),
 						runOn: maestroAgentId ? storedAgentRunOn(maestroAgentId) : undefined,
 					},
+					agentId: maestroAgentId ?? agentId,
 					prompt,
 					resumeSessionId: resumed,
 					where: { surface: 'group-chat', sessionId, turn: config.debugLabel },

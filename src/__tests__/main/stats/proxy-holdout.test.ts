@@ -15,6 +15,7 @@ vi.mock('../../../main/utils/logger', () => ({
 import { runMigrations } from '../../../main/stats/migrations';
 import { findRecordedProxyConversation, getProxyHoldout } from '../../../main/stats/proxy-holdout';
 import { clearProxyRequestsCache, recordProxyRequest } from '../../../main/stats/proxy-requests';
+import { resolveModelPricing } from '../../../shared/modelPricing';
 import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
 import { currentProxyRow, type ProxyRow } from '../../helpers/proxyTelemetryFixtures';
 
@@ -60,8 +61,49 @@ describe.skipIf(!canLoadNodeSqlite())('the holdout test in the stats database', 
 			enrolled: 1,
 			conversations: 1,
 			requests: 2,
-			meanCost: 200,
+			unpricedRequests: 2,
 		});
+		// 200 input tokens and none of the 9,000 before them, at the $3 of an unknown model.
+		expect(result.arms.compressed.meanCostUsd).toBeCloseTo(200 * 3e-6, 10);
+	});
+
+	it('prices each request by the model that answered it, and counts the ones that name none', () => {
+		record({
+			startedAt: 1,
+			holdoutTouched: true,
+			providerModel: 'claude-opus-5-6',
+			providerInputTokens: 0,
+			providerCacheWriteTokens: 1_000,
+			providerCacheWrite1hTokens: 400,
+		});
+		record({ startedAt: 2, providerModel: 'claude-haiku-4-5' });
+		record({ startedAt: 3 });
+
+		const [result] = getProxyHoldout(db, 0);
+
+		const opus = resolveModelPricing('claude-opus-5-6');
+		const write = 600 * opus.CACHE_CREATION_PER_MILLION + 400 * opus.CACHE_CREATION_1H_PER_MILLION!;
+		const input = 100 * resolveModelPricing('claude-haiku-4-5').INPUT_PER_MILLION + 100 * 3;
+		expect(result.arms.compressed).toMatchObject({
+			conversations: 1,
+			requests: 3,
+			unpricedRequests: 1,
+		});
+		expect(result.arms.compressed.meanCostUsd).toBeCloseTo((write + input) / 1e6, 10);
+	});
+
+	it('takes a cache write the answer did not split as a 1-hour one', () => {
+		record({
+			holdoutTouched: true,
+			providerModel: 'claude-opus-5-6',
+			providerInputTokens: 0,
+			providerCacheWriteTokens: 1_000,
+		});
+
+		const [result] = getProxyHoldout(db, 0);
+
+		const rate = resolveModelPricing('claude-opus-5-6').CACHE_CREATION_1H_PER_MILLION!;
+		expect(result.arms.compressed.meanCostUsd).toBeCloseTo((1_000 * rate) / 1e6, 10);
 	});
 
 	it('counts a conversation with nothing to shorten as enrolled only', () => {

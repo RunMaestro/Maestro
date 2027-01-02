@@ -5,73 +5,89 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MODEL_MAP, type ModelMapSlot } from '../../shared/local-models/model-map';
+import type { ModelMapSlot } from '../../shared/local-models/model-map';
 import { QWEN3_1_7B_ID } from '../../shared/local-models/model-catalog';
 import { MODEL_SERVER_ENDPOINT_ID } from '../../shared/local-models/model-server';
 import {
 	REFUSAL_SIDE_STEP_SETTING_KEY,
+	parseRefusalChain,
 	planRefusalSideStep,
 	refusalContextMisfit,
 	refusalTargetContextWindow,
 	wouldSideStepRefusal,
 } from '../../shared/refusalSideStep';
 
-const map = (refusal: ModelMapSlot) => ({ ...DEFAULT_MODEL_MAP, refusal });
+const list = (...models: ModelMapSlot[]) => models;
+
+/** What the first model that can take the turn runs on. */
+function firstTarget(...args: Parameters<typeof planRefusalSideStep>) {
+	const plan = planRefusalSideStep(...args);
+	return plan.ok ? plan.candidates[0].target : plan;
+}
+
 const CLAUDE_OPUS = { provider: 'claude-code', model: 'opus' };
 
 describe('planRefusalSideStep', () => {
 	it('asks the provider and model the slot names', () => {
 		expect(
-			planRefusalSideStep(
-				map({ type: 'provider', agentId: 'claude-code', modelId: 'sonnet' }),
+			firstTarget(
+				list({ type: 'provider', agentId: 'claude-code', modelId: 'sonnet' }),
 				CLAUDE_OPUS
 			)
-		).toEqual({
-			ok: true,
-			target: { provider: 'claude-code', model: 'sonnet', runOn: { type: 'provider' } },
-		});
-		expect(planRefusalSideStep(map({ type: 'provider', agentId: 'codex' }), CLAUDE_OPUS)).toEqual({
-			ok: true,
-			target: { provider: 'codex', runOn: { type: 'provider' } },
+		).toEqual({ provider: 'claude-code', model: 'sonnet', runOn: { type: 'provider' } });
+		expect(firstTarget(list({ type: 'provider', agentId: 'codex' }), CLAUDE_OPUS)).toEqual({
+			provider: 'codex',
+			runOn: { type: 'provider' },
 		});
 	});
 
 	it("runs a bare model in the tab's own harness", () => {
-		expect(
-			planRefusalSideStep(map({ type: 'local', modelId: QWEN3_1_7B_ID }), CLAUDE_OPUS)
-		).toEqual({
-			ok: true,
-			target: {
-				provider: 'claude-code',
-				runOn: {
-					type: 'source',
-					endpointId: MODEL_SERVER_ENDPOINT_ID,
-					model: QWEN3_1_7B_ID,
-					contextTokens: expect.any(Number),
-				},
+		expect(firstTarget(list({ type: 'local', modelId: QWEN3_1_7B_ID }), CLAUDE_OPUS)).toEqual({
+			provider: 'claude-code',
+			runOn: {
+				type: 'source',
+				endpointId: MODEL_SERVER_ENDPOINT_ID,
+				model: QWEN3_1_7B_ID,
+				contextTokens: expect.any(Number),
 			},
+		});
+	});
+
+	it('offers every model that can take the turn, in the order of the list', () => {
+		const opus = { type: 'provider', agentId: 'claude-code', modelId: 'opus' } as const;
+		const sonnet = { ...opus, modelId: 'sonnet' };
+		const codex = { type: 'provider', agentId: 'codex' } as const;
+		const plan = planRefusalSideStep([codex, opus, sonnet], CLAUDE_OPUS);
+		expect(plan.ok && plan.candidates.map(({ slot }) => slot)).toEqual([codex, sonnet]);
+
+		const asked = ['provider:codex'];
+		const next = planRefusalSideStep([codex, opus, sonnet], CLAUDE_OPUS, { asked });
+		expect(next.ok && next.candidates.map(({ slot }) => slot)).toEqual([sonnet]);
+		expect(planRefusalSideStep([codex], CLAUDE_OPUS, { asked })).toMatchObject({
+			ok: false,
+			reason: 'all-asked',
 		});
 	});
 
 	it('launches an endpoint model at the window its server reports', () => {
 		const slot = { type: 'endpoint', endpointId: 'ep', model: 'big:cloud' } as const;
 		const windowOf = (reported?: number) => {
-			const plan = planRefusalSideStep(map(slot), CLAUDE_OPUS, reported);
-			return plan.ok && refusalTargetContextWindow(plan.target);
+			const plan = planRefusalSideStep(list(slot), CLAUDE_OPUS, { reportedWindow: () => reported });
+			return plan.ok && refusalTargetContextWindow(plan.candidates[0].target);
 		};
 		expect(windowOf()).toBe(40_960);
 		expect(windowOf(1_048_576)).toBe(1_048_576);
 	});
 
 	it('does nothing until a Refusal model is picked', () => {
-		expect(planRefusalSideStep(DEFAULT_MODEL_MAP, CLAUDE_OPUS)).toMatchObject({
+		expect(planRefusalSideStep([], CLAUDE_OPUS)).toMatchObject({
 			ok: false,
 			reason: 'not-set',
 		});
 	});
 
 	it('never asks the model that refused, whatever the case of its name', () => {
-		const slot = map({ type: 'provider', agentId: 'claude-code', modelId: 'Opus' });
+		const slot = list({ type: 'provider', agentId: 'claude-code', modelId: 'Opus' });
 		expect(planRefusalSideStep(slot, CLAUDE_OPUS)).toMatchObject({
 			ok: false,
 			reason: 'same-model',
@@ -79,7 +95,7 @@ describe('planRefusalSideStep', () => {
 	});
 
 	it("never trusts the turn's own provider to have a different default model", () => {
-		const slot = map({ type: 'provider', agentId: 'claude-code' });
+		const slot = list({ type: 'provider', agentId: 'claude-code' });
 		for (const model of ['opus', 'haiku']) {
 			expect(planRefusalSideStep(slot, { provider: 'claude-code', model })).toMatchObject({
 				ok: false,
@@ -103,16 +119,16 @@ describe('planRefusalSideStep', () => {
 		// An older Opus picked by name is not the one the alias points at.
 		['opus', { model: 'claude-opus-5-5', reportedModel: 'claude-opus-5-5' }, true],
 	])('asking %s after a turn on %o: %s', (modelId, turn, ok) => {
-		const slot = map({ type: 'provider', agentId: 'claude-code', modelId });
+		const slot = list({ type: 'provider', agentId: 'claude-code', modelId });
 		expect(planRefusalSideStep(slot, { provider: 'claude-code', ...turn }).ok).toBe(ok);
 	});
 
 	it('refuses a harness that cannot run on a model source, and an unknown agent', () => {
 		expect(
-			planRefusalSideStep(map({ type: 'local', modelId: QWEN3_1_7B_ID }), { provider: 'grokk' })
+			planRefusalSideStep(list({ type: 'local', modelId: QWEN3_1_7B_ID }), { provider: 'grokk' })
 		).toMatchObject({ ok: false, reason: 'unsupported' });
 		expect(
-			planRefusalSideStep(map({ type: 'provider', agentId: 'retired' }), CLAUDE_OPUS)
+			planRefusalSideStep(list({ type: 'provider', agentId: 'retired' }), CLAUDE_OPUS)
 		).toMatchObject({
 			ok: false,
 			reason: 'unsupported',
@@ -139,7 +155,21 @@ describe('wouldSideStepRefusal', () => {
 		expect(on({ type: 'source' })).toBe(false);
 	});
 
-	it('is false for the turn that asks again, which already runs on the Refusal model', () => {
+	it('is true for a re-ask only while another model could take it', () => {
+		const models = [modelMap.refusal, { type: 'provider', agentId: 'codex' }];
+		const read = reader({
+			[REFUSAL_SIDE_STEP_SETTING_KEY]: true,
+			modelMap: { refusal: models },
+		});
+		const reask = { provider: 'claude-code', model: 'sonnet' };
+		const chain = (asked: string[]) => parseRefusalChain({ turn: CLAUDE_OPUS, asked });
+		expect(wouldSideStepRefusal(read, reask, chain(['provider:claude-code:sonnet']))).toBe(true);
+		expect(
+			wouldSideStepRefusal(read, reask, chain(['provider:codex', 'provider:claude-code:sonnet']))
+		).toBe(false);
+	});
+
+	it('is false for a turn that already runs on the only Refusal model', () => {
 		expect(
 			wouldSideStepRefusal(reader({ [REFUSAL_SIDE_STEP_SETTING_KEY]: true, modelMap }), {
 				provider: 'claude-code',

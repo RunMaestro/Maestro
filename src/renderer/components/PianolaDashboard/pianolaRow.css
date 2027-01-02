@@ -13,6 +13,7 @@
 
 [data-pianola-line][data-waits] {
 	color: var(--pianola-line);
+	font-weight: 500;
 }
 
 .row-title:has([data-pianola-line]) {
@@ -27,29 +28,38 @@
 [data-studio-row]:has([data-pianola-line]) {
 	flex-wrap: wrap;
 	height: auto;
-	padding-bottom: 0.25rem;
+	padding-bottom: 0.3rem;
 }
 
 [data-studio-row] > [data-pianola-line] {
 	order: 9;
 	padding: 0 0.5rem 0 1.8125rem;
-	margin-top: -0.25rem;
+	margin-top: -0.2rem;
 }
 
 .pnl-row-pill {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	padding: 0.0625rem 0.375rem;
+	padding: 0.08rem 0.45rem;
 	min-height: 18px;
 	border: 1px solid;
 	border-radius: 9999px;
 	font-size: max(0.625rem, 10px);
-	font-weight: 600;
+	font-weight: 650;
 	line-height: 1.2;
-	letter-spacing: 0.01em;
+	letter-spacing: 0.015em;
 	cursor: pointer;
-	transition: opacity 120ms ease;
+	transition:
+		opacity 120ms ease,
+		background-color 120ms ease;
+}
+
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .pnl-row-pill::after {
+	content: '';
+	position: absolute;
+	inset: -13px -8px -13px 0;
 }
 
 .pnl-row-pill:hover:not(:disabled) {
@@ -63,7 +73,7 @@
 
 /* Studio's tabs are quiet. Only what needs the user is loud there. */
 html[data-studio] [data-testid='pianola-tab-dashboard'][aria-pressed='true'] {
-	border-color: transparent !important;
-	background-color: var(--bg-hover) !important;
+	border-color: var(--studio-line-strong) !important;
+	background-color: var(--studio-raised) !important;
 	color: var(--text-main) !important;
 }

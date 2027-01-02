@@ -9,10 +9,8 @@ import React, {
 	memo,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2 } from 'lucide-react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
-import type { AITab, LogEntry, QueuedItem } from '../../types';
-import { dispatchToastClickAction } from '../../services/toastClickActions';
+import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
@@ -60,6 +58,8 @@ import {
 } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isWebKitEngine } from '../../utils/platformUtils';
+import { useDeferredRestoreRows } from './hooks/useDeferredRestoreRows';
 import {
 	deleteCachedTabTail,
 	readCachedTabTail,
@@ -454,7 +454,7 @@ import {
 	steerJoinsRunningTurn,
 } from '../../utils/logEntries';
 import { providerOverridesFor } from '../../utils/providerTabSessions';
-import { LogItem } from './components/LogItem';
+import { DeferredLogRow, LogItem } from './components/LogItem';
 import { OutputSearchBar } from './components/OutputSearchBar';
 import { ScrollToBottomButton } from '../ui/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
@@ -476,7 +476,10 @@ import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
-import type { TranscriptScrollAnchor } from './utils/transcriptScrollAnchor';
+import {
+	captureTranscriptScrollAnchor,
+	type TranscriptScrollAnchor,
+} from './utils/transcriptScrollAnchor';
 import {
 	clearSavedScrollWindow,
 	hasSavedScrollWindow,
@@ -568,21 +571,6 @@ export const TerminalOutput = memo(
 			session.id,
 			session.liftedTo,
 			isAwaitingComeHome(session, hostingOn)
-		);
-		// A message held on a context translation review opens that review from its card, the
-		// same navigation the review toast's click runs (toasts can be off).
-		const sessionId = session.id;
-		const handleReviewTranslation = useCallback(
-			(item: QueuedItem) => {
-				if (!item.translationHold) return;
-				dispatchToastClickAction({
-					kind: 'review-translation',
-					sessionId,
-					tabId: item.tabId,
-					provider: item.translationHold.provider,
-				});
-			},
-			[sessionId]
 		);
 		const globalBionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
@@ -1034,6 +1022,27 @@ export const TerminalOutput = memo(
 			recollapseDelayMs: RECOLLAPSE_IDLE_MS,
 		});
 
+		// The restored window can be the whole transcript. Draw the rows around the
+		// reader now and the rest on idle ticks (#2500). Not on WebKit: it does not
+		// correct scrollTop when a row above the viewport changes height.
+		const restoresRows =
+			restoreInitialCount !== undefined &&
+			!isShowingPreview &&
+			filteredLogs.length > 0 &&
+			!isWebKitEngine();
+		const { pendingRowIds, drawAround, drawInView, drawRows } = useDeferredRestoreRows({
+			conversationKey,
+			getRestoredRowIds: restoresRows
+				? () => filteredLogs.slice(-restoreInitialCount).map((log) => log.id)
+				: null,
+			anchorId: effectiveInitialScrollAnchor?.logId,
+			getViewportRowId: () =>
+				scrollContainerRef.current
+					? captureTranscriptScrollAnchor(scrollContainerRef.current)?.logId
+					: undefined,
+			drawAll: outputSearchOpen,
+		});
+
 		const logStartIndexRef = useRef(logStartIndex);
 		logStartIndexRef.current = logStartIndex;
 		const filteredLogsLengthRef = useRef(filteredLogs.length);
@@ -1361,6 +1370,7 @@ export const TerminalOutput = memo(
 			// on a long transcript, so pull the entry in now instead of racing it.
 			const targetIndex = filteredLogs.findIndex((l) => l.id === renderedId);
 			if (targetIndex >= 0) revealLogIndex(targetIndex);
+			drawAround(renderedId);
 
 			jumpInFlightRef.current = true;
 			const releaseJump = () => {
@@ -1369,7 +1379,9 @@ export const TerminalOutput = memo(
 			const cancel = jumpToElement(
 				() => {
 					const target = Array.from(
-						scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? []
+						scrollContainerRef.current?.querySelectorAll<HTMLElement>(
+							'[data-log-id]:not([data-deferred-row])'
+						) ?? []
 					).find((el) => el.getAttribute('data-log-id') === renderedId);
 					if (target) {
 						// Expand any folded Studio turn activity or thinking <details>
@@ -1417,6 +1429,7 @@ export const TerminalOutput = memo(
 			pauseForJump,
 			filteredLogs,
 			revealLogIndex,
+			drawAround,
 		]);
 
 		// TerminalOutput only handles AI mode; terminal mode renders via TerminalView
@@ -1632,7 +1645,11 @@ export const TerminalOutput = memo(
 						// still arrives as a prop because individual rows override it.
 						fontSize: 'var(--maestro-size-chat, inherit)',
 					}}
-					onScroll={handleScroll}
+					onScroll={(e) => {
+						// First: it reads where the scroll landed, before drawn rows change heights.
+						handleScroll();
+						drawInView(e.currentTarget);
+					}}
 					onContextMenu={handleTranscriptContextMenu}
 					// The input events that prove a scroll is the user's. `scroll` itself
 					// cannot: this component writes `scrollTop` on every frame of a restore
@@ -1679,7 +1696,7 @@ export const TerminalOutput = memo(
 										className="flex items-center justify-center gap-2 py-3 text-xs"
 										style={{ color: theme.colors.textDim }}
 									>
-										<Loader2 className="w-3.5 h-3.5 animate-spin" />
+										<Spinner size={14} decorative />
 										Loading earlier messages...
 									</div>
 								)}
@@ -1748,6 +1765,9 @@ export const TerminalOutput = memo(
 										log.agentError.timestamp === activeTab?.agentError?.timestamp
 									) {
 										return null;
+									}
+									if (pendingRowIds?.has(log.id)) {
+										return <DeferredLogRow key={log.rowKey ?? log.id} log={log} index={index} />;
 									}
 									return (
 										<LogItem
@@ -1849,6 +1869,10 @@ export const TerminalOutput = memo(
 												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
+												onToggled={() => {
+													if (scrollContainerRef.current) drawInView(scrollContainerRef.current);
+												}}
+												onPeek={drawRows}
 											>
 												{block.items.map((item) =>
 													renderLogItem(
@@ -1877,6 +1901,7 @@ export const TerminalOutput = memo(
 								<StudioEmptyState
 									theme={theme}
 									sessionId={session.id}
+									tabId={activeTab?.id}
 									sshRemoteId={pathPickerRemoteId(session)}
 									isConversation={isConversationSession(session)}
 									canChangeFolder={
@@ -1963,7 +1988,6 @@ export const TerminalOutput = memo(
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
 								waitingNote={comeHomeWait}
-								onReviewTranslation={handleReviewTranslation}
 							/>
 						)}
 					</div>

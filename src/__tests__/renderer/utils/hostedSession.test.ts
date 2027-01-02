@@ -475,6 +475,38 @@ describe('mergeHostedLogs', () => {
 		expect(mergeHostedLogs(done, [record('a')], [tool('completed', '# Parity')])).toBe(done);
 	});
 
+	// The host stamps what the agent did with a steered message on the entry it already sent, so
+	// only `steerState` moves: same id, same text (Greptile on #2376).
+	describe.each(['absorbed', 'queued'] as const)('a steered message the agent %s', (verdict) => {
+		const steer = (steerState: 'pending' | typeof verdict): LogEntryRecord => ({
+			...record('s1'),
+			steered: true,
+			steerState,
+		});
+		const note: LogEntryRecord = { id: 'n1', timestamp: 2, source: 'system', text: 'note' };
+
+		it.each<[string, LogEntryRecord[] | undefined, LogEntryRecord[] | undefined]>([
+			['on its live entry', undefined, [steer(verdict)]],
+			['on its saved entry', [steer(verdict)], undefined],
+			['on its live entry, before the saved one', [steer('pending')], [steer(verdict)]],
+			['on its saved entry, before the live one', [steer(verdict)], [steer('pending')]],
+		])('takes the verdict %s, once', (_where, saved, tail) => {
+			const waiting = mergeHostedLogs([], saved && [steer('pending')], tail && [steer('pending')]);
+			expect(waiting[0].steerState).toBe('pending');
+			const settled = mergeHostedLogs(waiting, saved, tail);
+			expect(settled.map((entry) => entry.steerState)).toEqual([verdict]);
+			expect(mergeHostedLogs(settled, saved, tail)).toBe(settled);
+		});
+
+		it('keeps the verdict when a copy from before it is read', () => {
+			const settled = mergeHostedLogs([], undefined, [steer(verdict)]);
+			const saved = mergeHostedLogs(settled, [steer('pending'), note], undefined);
+			expect(saved.map((entry) => entry.steerState)).toEqual([verdict, undefined]);
+			const live = mergeHostedLogs(settled, undefined, [steer('pending'), note]);
+			expect(live.map((entry) => entry.steerState)).toEqual([verdict, undefined]);
+		});
+	});
+
 	// Parity round 3, N3: the tick follows the local rule (the answer arrived), not the host's flag.
 	it("ticks a host message once the host recorded its answer, keeps a local entry's own flag, and stays stable", () => {
 		const sent = { ...record('u1'), delivered: true };
@@ -643,6 +675,32 @@ describe('projectHostedSession', () => {
 		});
 		expect(loaded.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['a']);
 	});
+
+	it.each(['absorbed', 'queued'] as const)(
+		'draws a steer the agent %s above the note that the transcript could not be read',
+		(verdict) => {
+			const key = liveTurnKey('h1', 't1');
+			const project = (session: Session, steerState: 'pending' | typeof verdict) =>
+				projectHostedSession(session, {
+					agent: host(),
+					transcripts: { [key]: { entries: [], loaded: false, error: 'offline' } },
+					liveTurns: {
+						[key]: {
+							startedAt: 1,
+							busy: true,
+							entries: [{ ...record('s1'), steered: true, steerState }],
+						},
+					},
+				});
+			const waiting = project(hostedRow([createMockAITab({ id: 't1', logs: [] })]), 'pending');
+			const settled = project(waiting, verdict);
+			expect(settled.aiTabs[0].logs).toMatchObject([
+				{ id: 's1', steerState: verdict },
+				{ id: hostTranscriptNoteId('t1') },
+			]);
+			expect(project(settled, verdict)).toBe(settled);
+		}
+	);
 
 	it('drops the busy copies a refused close parked as orphans, keeping only an idle queue target', () => {
 		// A busy hosted tab closed here twice, each close refused by the host: two orphans, and the

@@ -33,7 +33,7 @@ While it is off, the `voice` command does not appear in `maestro-cli --help`, an
 	microphone button makes the browser the desktop's microphone and speaker: you talk into the
 	browser and hear the reply there, while speech to text, routing, and the voice stay on the
 	desktop. See [Voice in the web interface](#voice-in-the-web-interface). A Cappella cannot be
-	switched on, set up, or configured from a browser.
+	switched on from a browser.
 </Note>
 
 ![A Cappella settings and Voice Setup](./screenshots/acappella-voice-setup.png)
@@ -103,6 +103,8 @@ Hosted providers need an API key, entered in **Voice setup** beside the provider
 
 The **Voice** list in **Voice and Speed** shows the voices offered by the selected speech engine. When metadata is available, filter by **Gender**, **Language**, or **Region**. Missing metadata appears as **Unknown**. Filtering leaves your current voice selected, even when it is hidden from the list. **Clear filters** restores the full list. Each voice has a **Preview** button that speaks one fixed line, so two voices can be compared on the same words.
 
+OpenAI closes its speech service on January 6, 2027, so **OpenAI (hosted)** now speaks through OpenAI's Realtime API with your same key. Two voices are new, **Cedar** and **Marin**. **Fable**, **Nova**, and **Onyx** do not exist there: if you used one, voice speaks as **Alloy** until you pick another. The fastest speed is 1.5.
+
 From the command line: `maestro-cli voice voices list`, `maestro-cli voice voices studio` (does the local VoiceStudio answer), `maestro-cli voice voices set <voice-id>`, and `maestro-cli voice voices preview [voice-id] [--text <text>]`. A preview is refused while a session is live.
 
 ### VoiceStudio voices
@@ -138,6 +140,23 @@ The current agent, agent names, tab titles, and the word "Maestro" provide recog
 	Brain. It sends a request to the agent you name in about a second, and nothing leaves this
 	machine. The smaller Qwen3 1.7B is not offered there, because it does not.
 </Note>
+
+### Live mode (early version)
+
+**Live mode** in **Voice setup** is off by default. With it on, what you say in Conductor or Agent mode goes to one ongoing OpenAI conversation, which remembers what you said before. The voice panel shows **Live** beside its state while live mode answers.
+
+Your voice goes only to the Speech-to-Text engine you chose, as it does without live mode. OpenAI receives your words as text, the names of your agents and tabs, and the text of a tab only when you ask about that tab. The privacy statement names OpenAI. The connection opens when the voice session starts, and carries nothing of yours until you speak.
+
+- **Conductor mode:** it answers you, hands work to any agent, reads a tab you ask about, and runs a Maestro command when you ask for one.
+- **Agent mode:** it only picks the tab. Your agent gets your words and answers.
+- **Tab mode:** your words go to the tab as you said them. No live model is asked.
+- A paired phone does not use live mode yet. What it hears runs as a command.
+- Maestro itself tells you who has your work, after it is delivered. The model is not allowed to say so: a sentence that claims it is replaced with what Maestro knows. It converses in English only: a line in another language, or in doubt, is handled as a command instead.
+- **Model:** `gpt-realtime-2.1`, or `gpt-realtime-2.1-mini`, which costs less but does not know what you heard after an interruption.
+- **Talk over it** and it stops, knows which words you heard, and goes on from there. If Maestro hears its own voice from the speaker, it does not take it for you: it says the rest of its answer, and tells you on screen. Where the microphone hears the speaker, speak clearly louder than it to stop an answer. Headphones or a lower volume help. Say only **"Stop"** and it is silent, with no reply. If the connection to OpenAI drops, it opens another and keeps the thread.
+- **Limit per session:** $20 unless you change it. At the limit Maestro says so and goes back to commands. `maestro-cli voice status` shows what the session has spent.
+
+The setting keys are `acappella.controls.liveMode`, `liveModel` and `liveLimitUsd`.
 
 ## Downloading the models
 
@@ -266,7 +285,7 @@ Start talking over a reply, press the HUD's stop square, press a voice hotkey wh
 
 ### Speaking to several agents without waiting
 
-In **Conductor** mode an agent does not hold the conversation while it works. If an answer has not started after 8 seconds, or the agent goes quiet partway through one, Maestro flashes _Backend is on it. You will hear its answer when it is done._ and listens for your next request. When the agent finishes, its answer is read out at the next quiet moment, starting with its name: "From Backend: all tests pass." After that, "tell me more" is about that answer. **Background completions** set to **Never** turns this off, and the session waits for each answer.
+In **Conductor** mode Maestro says who has your request, and in which tab, as soon as it is delivered: "Backend is on it, in Auth." If that agent is busy it says so instead, and sends the request when the agent is free. The agent then does not hold the conversation while it works. If an answer has not started after 8 seconds, or the agent goes quiet partway through one, Maestro flashes _Backend is on it. You will hear its answer when it is done._ and listens for your next request. When the agent finishes, its answer is read out at the next quiet moment, starting with its name: "From Backend: all tests pass." After that, "tell me more" is about that answer. If the agent hit an error, you hear the error in its own words. If the voice session itself fails, this computer says why aloud. **Background completions** set to **Never** turns this off, and the session waits for each answer.
 
 In **Agent** and **Tab** mode the session waits for the agent. After 20 quiet seconds it says _It is still working on that one._ and keeps waiting. If you switch to another agent meanwhile, a spinner keeps naming the agent that has your request: in the captions, in the voice panel and HUD, and on that agent's row in the Left Bar.
 
@@ -293,6 +312,19 @@ Tab and Agent need an agent to talk to. With none open, the switch flashes _Open
 Switching binds to what is on screen: **Agent** means the agent you are looking at, and **Tab** means the tab in front of it. Clicking the mode that is already on does the same thing, which is how you point a session at what you are looking at when it was opened somewhere else. The header always names where the next sentence will land.
 
 **Tab** and **Agent** then follow you. Click another agent and Agent mode talks to that one; click another tab, or another agent, and Tab mode talks to the tab now in front. Looking at a file, terminal, or browser tab does not move anything: the conversation behind it is still the one you are talking to. **Conductor** mode is bound to nothing, and a conversation about a document stays with its document, so neither moves.
+
+#### Going through your tabs in Tab mode
+
+Open an unread tab, say its next step, and move on at once. You do not have to wait for anything:
+
+- **A sentence belongs to the tab where you started to say it.** Change tabs while you are still talking and the sentence finishes for the first tab. The header names that tab until the sentence is done.
+- **Moving on sends it.** The send wait is for staying on a tab. Two tabs never share one message.
+- **One breath can do both.** End the sentence with a move and it is sent first: "Tell it to run the tests, next unread" sends _Tell it to run the tests_, then opens the next unread tab. The moves are "next unread" and "previous unread" (with or without "tab" or "agent"), "next tab", "previous tab", "next agent", and "previous agent". Say one last, after a short pause or a comma. Anything else ("explain what the button does for next unread") is sent whole and you stay where you are. If the message cannot be sent, you also stay. This needs **Commands in every mode**, like a move said on its own.
+- **You can speak again straight away.** A sentence said while the last one is being sent waits its turn, with its own tab.
+- **Answers stay in their tabs.** The answer from a tab you left is not read out. The tab is marked unread.
+- **A busy tab holds its own message.** It goes when that tab is free, and other tabs do not wait for it. **Hold while busy** does not shut the microphone on a tab you have just opened.
+
+Each send shows a check mark with the tab's name for two seconds, with a quiet tick and no spoken reply. If a send fails, voice names the tab and the session goes on.
 
 A session started from the [Quick Chat](./quick-chat#talking-to-it) window's microphone is outside these three modes. It is locked to that chat: every sentence is sent to it word for word, the switch does not apply, and it ends when the Quick Chat window is put away. Tap the microphone to start or end it, or hold it to talk. From the command line: `maestro-cli voice start --quick-chat` (pick its agent with `maestro-cli quick-chat agent <id>`); `voice scope` is refused for it. If Quick Chat is switched off, the microphone says _Quick Chat is turned off. Turn it on in Settings > Plugins to talk to it._
 
@@ -401,13 +433,13 @@ To keep Tab and Agent mode word for word, turn off **Interface commands work in 
 
 There is no fixed command list: the Conductor reads what you said. Some phrasings have a fixed meaning:
 
-| Say                                                                                              | What happens                                                                                                                                             |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "no the other one", "not that one", "wrong tab", "wrong agent", "wrong one" (the whole sentence) | Moves the last request to another agent. With several to choose from it asks, for example _Backend, or Docs?_ Not in Tab mode, Quick Chat, or Group Chat |
-| "say that again", "repeat that"                                                                  | Speaks the last reply again                                                                                                                              |
-| "tell me more", "go on", "more"                                                                  | Speaks the next part of the last reply, or _That's everything it said._                                                                                  |
-| "what was the file"                                                                              | Names the file the last reply was about, or says _It did not name a file._                                                                               |
-| "show me that", "open it", "pull up the diff"                                                    | Brings the tab the last reply came from on screen                                                                                                        |
+| Say                                                                                              | What happens                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "no the other one", "not that one", "wrong tab", "wrong agent", "wrong one" (the whole sentence) | Moves the last request: to another agent in Conductor mode, to another open tab of the same agent in Agent mode. With several to choose from it asks, for example _Backend, or Docs?_ Not in Tab mode, Quick Chat, or Group Chat |
+| "say that again", "repeat that"                                                                  | Speaks the last reply again                                                                                                                                                                                                      |
+| "tell me more", "go on", "more"                                                                  | Speaks the next part of the last reply, or _That's everything it said._                                                                                                                                                          |
+| "what was the file"                                                                              | Names the file the last reply was about, or says _It did not name a file._                                                                                                                                                       |
+| "show me that", "open it", "pull up the diff"                                                    | Brings the tab the last reply came from on screen                                                                                                                                                                                |
 
 When the Conductor is unsure it asks, for example _Which agent or tab should take that?_ or names two choices. If you name a tab you closed, it asks whether to reopen it. The prompt the Conductor follows can be edited in **Settings -> Maestro Prompts**.
 
@@ -607,7 +639,7 @@ Switch modes by voice in any of them. Say "wake word mode", "switch to open mic"
 
 **Hold while busy** pauses microphone input while the conversation is working and resumes it when the destination is free. It is on by default and applies to agent conversations and Group Chat. Change it with the toggle in the HUD or on the **Voice session** card. While it holds, voice shows **Thinking** and the talk button reads **On hold**. Your own microphone switch does not move: it changes only when you click it (or say or script the change). A microphone you muted stays muted when the agent finishes and when you switch to another agent, and a push-to-talk microphone stays closed after release.
 
-With **Hold while busy** off, the HUD can keep a request pending for the exact destination tab while you speak additions in the same scope. Maestro retries when the destination is free. Group Chat accepts another spoken message into its submission queue. The HUD says _Session is busy, send is pending._ **Force Send** allows delivery beside other working tabs when **forced parallel execution** is enabled in Settings. It still waits if the destination tab itself is busy. The toggle resets when the voice session ends.
+With **Hold while busy** off, the HUD can keep a request pending for the exact destination tab while you speak additions in the same scope. Maestro retries when the destination is free. Group Chat accepts another spoken message into its submission queue. The HUD names the tabs it waits for. **Force Send** allows delivery beside other working tabs when **forced parallel execution** is enabled in Settings. It still waits if the destination tab itself is busy. The toggle resets when the voice session ends.
 
 - **Close ends the session in the browser, and returns to the dock on desktop.** In the browser, press `Esc` or the HUD's ESC pill (**End voice session (Esc)**). On the desktop widget, the same control (**Return to voice dock (Esc)**) hands the session back to the Left Bar dock and keeps it running. Run `maestro-cli voice stop` to end a session anywhere. Shutting the microphone with the talk button keeps the session, its transcript, and its mode. A session that ends on its own (the idle timeout) leaves the HUD where it was, showing a closed microphone one click from open.
 - **Minimize hides the HUD and leaves the session running**, microphone included. The voice panel above the Left Bar footer holds it; its **Minimize** control tucks it into the active footer icon. The panel's **Expand** control, the composer microphone, or **Show Voice HUD** in the palette bring the HUD back, and none of them ends the session. The footer icon is different: while the HUD is open or the panel is tucked away, one click brings the panel back; while the panel is showing, the same click ends the session. It shows live activity and a hover card only when neither is on screen. **Minimize the HUD** on the **Voice session** card picks when it minimizes: **Only when I ask** (the default) or **When the turn ends**.
@@ -671,7 +703,9 @@ Two things the browser needs:
 - **A secure page.** Browsers only open the microphone on HTTPS or `localhost`. The Remote Control link (the Cloudflare tunnel) is HTTPS; a plain `http://` network address is not, and the button says so.
 - **A direct path for the audio.** The tunnel carries the web interface and the connection setup, but not the audio, which flows directly between the browser and the desktop. The same network or an overlay such as Tailscale works with no setup; a phone on cellular needs a TURN server. See [Whether it will actually connect](#whether-it-will-actually-connect). When no path opens, the press fails with that explanation rather than listening to nothing.
 
-The live controls (stop, talk over the reply, volume) work from the browser. Settings, models, voices, the wake word, force send, and paired devices stay desktop-only.
+The controls of a live session work from the browser as they do in the app: the **Tab / Agent / Conductor** switch, the listen mode, **Send now**, the send wait, **Force Send**, mute, stop, and talking over the reply. If another device takes the microphone, a control says so instead of changing that device's session.
+
+You can also pick models, providers, and voices, and download models. These stay in the desktop app: switching A Cappella on, voice **Preview** (it plays on the desktop), API keys, wake word training, the desktop's own microphone, and pairing or removing devices.
 
 ### On an iPad or iPhone (Safari)
 
@@ -753,6 +787,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`        |
 | **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
 | **Voice Controls**  | **Run commands the moment they end**                                   | On                               |
+| **Voice setup**     | **Live mode (early version)**                                          | Off                              |
 | **Voice Controls**  | **Interface commands work in every voice mode**                        | On                               |
 | **Voice Controls**  | **Play a sound when a command runs**                                   | On                               |
 | **Voice Controls**  | **Talk it through first**                                              | Off                              |

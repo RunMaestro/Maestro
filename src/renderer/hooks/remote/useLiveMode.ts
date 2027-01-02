@@ -10,7 +10,7 @@
  * Calls IPC: window.maestro.tunnel, window.maestro.live
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { logger } from '../../utils/logger';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import type { LiveModeStateEvent } from '../../../shared/liveMode';
@@ -172,5 +172,9 @@ export function useLiveMode(autoStart = false): UseLiveModeReturn {
 		}
 	}, [isLiveMode]);
 
-	return { isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer };
+	// One stable object: it is a prop of the memoized standalone modals.
+	return useMemo(
+		() => ({ isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer }),
+		[isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer]
+	);
 }

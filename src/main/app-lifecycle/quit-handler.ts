@@ -23,6 +23,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
+import { ATTACH_HOST_FLAG } from '../../shared/hostAttach';
 import { isMaestroDeepLinkUrl, redactDeepLinkUrl } from '../../shared/deep-link-urls';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
@@ -135,6 +136,8 @@ export interface RelaunchResult {
 
 /** One-shot flags stripped when relaunching the app. */
 const ONE_SHOT_LAUNCH_FLAGS = new Set([
+	// Restarting an app that runs beside a headless host is how it takes the host over.
+	ATTACH_HOST_FLAG,
 	'--updated',
 	'--squirrel-install',
 	'--squirrel-updated',
@@ -426,6 +429,11 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getActiveWorkReason,
 	} = deps;
 
+	/** A deferred quit holds the execution queues in every window (`app:setQuitQueueHold`). */
+	let queueHeldForQuit = false;
+	/** The window whose deferred quit set the hold. Only it can release the hold. */
+	let queueHoldOwnerId: number | null = null;
+
 	/**
 	 * Start the remote-copy writes, bounded: `done` resolves when they settle or
 	 * the bound runs out, and `settled` says which has happened by now. Null when
@@ -644,6 +652,38 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				endPendingConfirmation();
 				state.pendingIntent = 'quit';
 				// Nothing to do - app stays running
+			});
+
+			// "Quit after active agents finish" holds every execution queue until the
+			// app exits. Each window drains the queues of its own agents, so the hold
+			// one window sets reaches the others here, and a window opened later reads it.
+			// Cancel in another window goes to the owner, which refuses it once its quit
+			// saves: a queue released then would start turns that the quit cuts.
+			ipcMain.handle('app:getQuitQueueHold', (): boolean => queueHeldForQuit);
+			ipcMain.on('app:setQuitQueueHold', (event, held: unknown) => {
+				if (queueHeldForQuit === (held === true)) return;
+				// No release once the quit saves, not even for an owner that reloaded: the
+				// save deadline still quits.
+				if (queueHeldForQuit && (state.isSavingForQuit || state.quitConfirmed)) return;
+				const windows = (getWindowRegistry?.()?.getAppWindows() ?? []).filter(({ browserWindow }) =>
+					isWebContentsAvailable(browserWindow)
+				);
+				// With the owner gone, the window that asked for the release gets it back, too.
+				const fromOwner = !queueHeldForQuit || event.sender.id === queueHoldOwnerId;
+				if (!fromOwner) {
+					const owner = windows.find((w) => w.browserWindow.webContents.id === queueHoldOwnerId);
+					if (owner) {
+						owner.browserWindow.webContents.send('app:quitQueueHold', false);
+						return;
+					}
+				}
+				queueHeldForQuit = held === true;
+				queueHoldOwnerId = queueHeldForQuit ? event.sender.id : null;
+				logger.info(`Execution queues ${queueHeldForQuit ? 'held' : 'released'}`, 'Window');
+				for (const { browserWindow } of windows) {
+					if (fromOwner && browserWindow.webContents.id === event.sender.id) continue;
+					browserWindow.webContents.send('app:quitQueueHold', queueHeldForQuit);
+				}
 			});
 
 			// Renderer is showing the quit-confirmation modal and is waiting on the
@@ -1133,6 +1173,17 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			});
 		}
 
+		// End the browser tunnels to remote machines, for the same reason.
+		const browserTunnelMod =
+			getLoadedModule<typeof import('../browser-tunnel')>('../browser-tunnel');
+		if (browserTunnelMod) {
+			void browserTunnelMod.disposeBrowserTunnels().catch((error: unknown) => {
+				logger.warn('A browser tunnel may still be running', 'Shutdown', {
+					error: String(error),
+				});
+			});
+		}
+
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
 		// shortly after cleanup - async copies could be cut off. Each copy is
@@ -1163,6 +1214,16 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// Kill all active Cue processes (tracked separately from ProcessManager)
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
+
+		// A goal run's verify command is not a ProcessManager process either
+		const goalVerifyMod = getLoadedModule<typeof import('../utils/goal-verify-runner')>(
+			'../utils/goal-verify-runner'
+		);
+		if (goalVerifyMod) {
+			goalVerifyMod.cancelAllGoalVerify();
+		} else if (process.env.VITEST) {
+			void import('../utils/goal-verify-runner').then((m) => m.cancelAllGoalVerify());
+		}
 
 		// Flush Cue telemetry outbox before quit only when Cue telemetry was loaded
 		// in this session (unflushed rows survive in SQLite for the next session).

@@ -14,7 +14,7 @@ The feature has four parts. Each has its own section below.
 | ----------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------- |
 | [Roster](#where-peers-come-from)                | Who one agent may reach, and how                                   | The **Peers** tab of Edit Agent                   |
 | [Group defaults](#a-roster-for-new-agents)      | The roster a new agent in a group starts with                      | The **Peers** tab of Group Settings               |
-| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > General**                            |
+| [Consultation budget](#the-consultation-budget) | The most agent turns one of your messages can set in motion        | **Settings > Automation**                         |
 | [Delegation Graph](#the-delegation-graph)       | Every roster drawn as one picture, which you can also edit by hand | Quick Actions, or an agent or group's right-click |
 
 Agent Delegation is part of every install. It is not an [Encore Feature](./encore-features), so there is nothing to switch on, and it works the same in the [web interface](./remote-control).
@@ -178,6 +178,8 @@ The roster is rendered into the agent's system prompt as a `## Peer Agents` sect
 
 The **Specialty** column appears only when at least one peer has a [specialty](#how-peers-see-this-agent), and the **Notes** column only when at least one row has a note. An agent with no reachable peer gets no `## Peer Agents` section at all.
 
+On a computer with [linked agents](./federation#link-the-agents-on-two-computers), the table also lists every agent of the linked computer, with that computer's name. They come from the link, not from this agent's Peers tab.
+
 Below the table the prompt teaches only the commands the roster allows, so an agent whose peers are all consult only is never shown the delegate command. It also tells the agent to decide for itself, from the notes and what it knows of each peer's scope, whether a peer is the right one to reach, and to tell you which peer it reached and why.
 
 The access column is a hard rule, like a directory permission. An agent cannot expand its own access merely to complete a task. When you ask it to configure collaboration, it can apply the access and direction you authorize.
@@ -219,7 +221,7 @@ The **consultation budget** is one number: the most consults and delegations tha
 | `0`          | Peer consults and delegations are switched off entirely.            |
 | `1` to `500` | A tighter or looser bound. There is no unlimited.                   |
 
-Change it in **Settings > General > Consultation Budget**, in the field **Peer consults and delegations per message**, or from the CLI:
+Change it in **Settings > Automation > Consultation Budget**, in the field **Peer consults and delegations per message**, or from the CLI:
 
 ```bash
 maestro-cli settings set maxConsultationsPerTurn 10
@@ -280,7 +282,7 @@ An arrow from A to B means **A may reach B**. Two arrows between a pair mean eac
 | Solid                     | **C D** | Consult and delegate                                                |
 | Any of the three, fainter |         | The arrow comes from a group or worktree grant, and no row names it |
 
-The **width** of an arrow shows how much went that way in the last 30 days: the consults and delegations from A to B, counted together. An arrow nothing travelled is a hairline, and the width stops growing at about 50. The counts come from what the conversations keep: the questions in a consult tab, and the **Delegated to** notes `maestro-cli dispatch` leaves in the delegating agent's chat. A closed tab, or an old message dropped from a long chat, no longer counts.
+The **width** of an arrow shows how much went that way in the last 30 days: the consults and delegations from A to B, counted together. An arrow nothing travelled is a faded hairline, so the busy arrows stand out, and the width stops growing at about 50. Widths stay the same on screen when you zoom, so you can compare them with the whole fleet in view. Select an agent to see its quiet arrows at full strength. The counts come from what the conversations keep: the questions in a consult tab, and the **Delegated to** notes `maestro-cli dispatch` leaves in the delegating agent's chat. A closed tab, or an old message dropped from a long chat, no longer counts.
 
 **C** is consult, the **R** square of the Peers tab. **D** is delegate, the **W** square. Badges appear on the editor's arrows and in the selected-agent panel. The buttons of the graph and the CLI call an arrow an **edge**.
 

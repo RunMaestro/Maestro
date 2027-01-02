@@ -319,6 +319,11 @@ export interface TtsSpeakOptions {
 	voiceId?: string;
 	/** 1 is the provider's natural rate. */
 	rate?: number;
+	/**
+	 * What was said just before this in the same reply. A voice that renders each
+	 * sentence on its own reads it to follow on, rather than starting afresh.
+	 */
+	previousText?: string;
 }
 
 /** A selectable voice. Missing metadata stays unknown, never inferred from a name. */
@@ -333,9 +338,14 @@ export interface TtsVoice {
 }
 
 export interface TtsProvider extends VoiceProviderInfo {
-	/** Stream a reply. Iteration ends early when `cancel()` is called. */
+	/**
+	 * Stream a reply. Iteration ends early when `cancel()` is called, and only
+	 * then: the scheduler opens the next sentence while this one is still being
+	 * rendered, so a new call must never end the one before it. `SpeechRuns` in
+	 * `providers/speech-runs.ts` is that rule, ready to use.
+	 */
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk>;
-	/** Barge-in. Must cut the current run off mid-sentence, not at the next boundary. */
+	/** Barge-in. Must cut every open run off mid-sentence, not at the next boundary. */
 	cancel(): void;
 }
 

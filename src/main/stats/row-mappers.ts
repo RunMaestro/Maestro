@@ -41,6 +41,8 @@ export interface QueryEventRow {
 	run_on_model: string | null;
 	/** Added in v21; NULL for a turn Auto's router did not decide. */
 	routed_tier: string | null;
+	/** Added in v31; 1 for a turn Auto Drive started, NULL for every other. */
+	auto_drive: number | null;
 }
 
 export interface AutoRunSessionRow {
@@ -116,6 +118,7 @@ export function mapQueryEventRow(row: QueryEventRow): QueryEvent {
 		runOnEndpoint: row.run_on_endpoint ?? undefined,
 		runOnModel: row.run_on_model ?? undefined,
 		routedTier: asTierLevel(row.routed_tier),
+		autoDrive: row.auto_drive === 1 ? true : undefined,
 	};
 }
 

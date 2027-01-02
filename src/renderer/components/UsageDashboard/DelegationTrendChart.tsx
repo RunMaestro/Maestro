@@ -14,7 +14,11 @@
 
 import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
-import { AUTO_SLICE_LABEL, type DelegationDay } from '../../../shared/delegation';
+import {
+	DELEGATION_SLICE_KEYS,
+	DELEGATION_SLICE_LABELS,
+	type DelegationDay,
+} from '../../../shared/delegation';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
 import { parseLocalYmd } from '../../../shared/localDay';
 import { cueStatsStartNote } from '../../../shared/cue/stats-since';
@@ -50,7 +54,7 @@ interface DelegationTrendChartProps {
 	dayWindow?: { startYmd: string; endYmd: string };
 	/**
 	 * First local day Cue statistics cover (`CueStatsSourceTotals.statsSince`). A
-	 * window that starts earlier draws interactive and Auto Run bars with no Cue
+	 * window that starts earlier draws interactive, Auto Run, and Auto Drive bars with no Cue
 	 * beside them, which reads as "I did not use Cue" rather than "that was never
 	 * counted". The chart says so instead.
 	 */
@@ -189,25 +193,17 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 								<>
 									<div className="font-medium mb-1">{formatBucketLabel(hoveredBucket)}</div>
 									<div className="flex flex-col gap-0.5" style={{ color: theme.colors.textDim }}>
-										<span>
-											Interactive {formatValue(mode, bucketInteractiveValue(hoveredBucket, mode))}
-										</span>
-										<span>
-											{AUTO_SLICE_LABEL}{' '}
-											{formatValue(
-												mode,
-												mode === 'duration'
-													? hoveredBucket.autoRun.durationMs
-													: hoveredBucket.autoRun.count
-											)}
-										</span>
-										<span>
-											Cue{' '}
-											{formatValue(
-												mode,
-												mode === 'duration' ? hoveredBucket.cue.durationMs : hoveredBucket.cue.count
-											)}
-										</span>
+										{DELEGATION_SLICE_KEYS.map((key) => (
+											<span key={key}>
+												{DELEGATION_SLICE_LABELS[key]}{' '}
+												{formatValue(
+													mode,
+													mode === 'duration'
+														? hoveredBucket[key].durationMs
+														: hoveredBucket[key].count
+												)}
+											</span>
+										))}
 										<span style={{ color: theme.colors.textMain }}>
 											{Math.round(bucketDelegatedPercent(hoveredBucket, mode))}% delegated
 										</span>
@@ -227,7 +223,7 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 								style={{ backgroundColor: colors.delegated }}
 								aria-hidden="true"
 							/>
-							Delegated ({AUTO_SLICE_LABEL} + Cue)
+							Delegated (Auto Run + Auto Drive + Cue)
 						</span>
 						<span className="flex items-center gap-1.5">
 							<span
@@ -245,8 +241,8 @@ export const DelegationTrendChart = memo(function DelegationTrendChart({
 							style={{ color: theme.colors.textDim }}
 							data-testid="delegation-trend-cue-notice"
 						>
-							{cueStatsNote}, so days before then show
-							{` ${AUTO_SLICE_LABEL} `}only. The Delegation Score still counts your full Cue time.
+							{cueStatsNote}, so days before then show Auto Run and Auto Drive only. The Delegation
+							Score still counts your full Cue time.
 						</div>
 					)}
 				</div>

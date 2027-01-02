@@ -10,6 +10,7 @@ import type {
 	TokenProxySkipReason,
 } from './local-models/token-proxy';
 import type { ProxyHoldoutArm, ProxyHoldoutResult } from './local-models/token-proxy-holdout';
+import type { ProxyNetSavings } from './local-models/token-proxy-savings';
 import type { DurationPercentiles } from './percentiles';
 import type { ModelTier } from './tierLevels';
 import type { PromptCadence } from './promptCadence';
@@ -22,6 +23,11 @@ export interface QueryEvent {
 	sessionId: string;
 	agentType: string;
 	source: 'user' | 'auto';
+	/**
+	 * A message Auto Drive sent started this turn. Set only with `source: 'auto'`, so a reader
+	 * that asks "was this delegated" needs `source` alone. Absent for an Auto Run turn.
+	 */
+	autoDrive?: boolean;
 	startTime: number;
 	duration: number;
 	projectPath?: string;
@@ -827,6 +833,17 @@ export interface ProxyRequest {
 	 */
 	providerUsageReportedness?: ProxyProviderReportedness;
 	/**
+	 * The model that answered, from the answer the counts above came from. Absent
+	 * when it named none, and on a row that predates it.
+	 */
+	providerModel?: string;
+	/**
+	 * The part of `providerCacheWriteTokens` with a 1-hour life, which Anthropic
+	 * bills at a higher rate. Absent when the answer did not split its cache write,
+	 * and on a row that predates it: unknown, never zero.
+	 */
+	providerCacheWrite1hTokens?: number;
+	/**
 	 * A hash of the id the client gave its conversation. Absent when it gave none,
 	 * when the proxy did not read the body, and on a row that predates it.
 	 */
@@ -1105,6 +1122,8 @@ export interface ProxyRequestUsage {
 	effectiveness?: ProxyEffectiveness;
 	/** The holdout test, one result per route and mode; empty when no conversation is in it. Absent from an older desktop. */
 	holdout?: ProxyHoldoutResult[];
+	/** What shortening saved in money, less the cache rewrites it caused. Absent from an older desktop. */
+	netSavings?: ProxyNetSavings;
 }
 
 /** One row of the "Recent compressions" list. */
@@ -1158,4 +1177,4 @@ export interface PianolaEvent {
 /**
  * Database schema version for migrations
  */
-export const STATS_DB_VERSION = 29;
+export const STATS_DB_VERSION = 31;

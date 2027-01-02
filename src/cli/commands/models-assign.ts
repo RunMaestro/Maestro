@@ -27,9 +27,11 @@ import { ExitCode } from '../exit-codes';
 import {
 	formatLocalModelTasks,
 	formatModelMap,
+	formatRefusalModels,
 	formatSuccess,
 	formatWarning,
 	type ModelMapSlotDisplay,
+	type RefusalModelDisplay,
 } from '../output/formatter';
 import { findLocalModelEndpoint } from '../../shared/local-models/endpoints';
 import {
@@ -52,16 +54,20 @@ import { readEncoreFlags, requireEncore } from '../utils/encore-gate';
 import {
 	formatModelMapSlotSpec,
 	MODEL_MAP_ROLE_LABELS,
-	MODEL_MAP_ROLES,
-	isModelMapTaskRole,
+	MODEL_MAP_TASK_ROLES,
 	modelMapSlotLabel,
 	modelMapSlotProblem,
 	parseModelMapSlotSpec,
+	refusalListProblem,
+	sameModelMapSlot,
+	SESSION_PROVIDER_SLOT,
 	tasksInheritingModelMapRole,
 	withModelMapSlot,
-	type ModelMapRole,
+	withRefusalModels,
+	type ModelMapTaskRole,
 	type ModelMapSlot,
 } from '../../shared/local-models/model-map';
+import { moveItem } from '../../shared/moveItem';
 import { REFUSAL_SIDE_STEP_SETTING_KEY } from '../../shared/refusalSideStep';
 import { isValidAgentId } from '../../shared/agentIds';
 import type { LocalModelTaskReadiness } from '../../shared/local-models/task-readiness';
@@ -239,8 +245,8 @@ export async function modelsTasks(options: JsonOption): Promise<void> {
 	console.log(formatLocalModelTasks(rows, readinessError));
 }
 
-function isModelMapRole(value: string): value is ModelMapRole {
-	return (MODEL_MAP_ROLES as readonly string[]).includes(value);
+function isModelMapTaskRole(value: string): value is ModelMapTaskRole {
+	return (MODEL_MAP_TASK_ROLES as readonly string[]).includes(value);
 }
 
 /**
@@ -266,19 +272,40 @@ export function resolveModelMapSlotSpec(
 	return problem ? { ok: false, message: problem } : { ok: true, slot };
 }
 
+/** The Refusal models as `models map` and `models refusal` print them. */
+function refusalModelRows(models: readonly ModelMapSlot[]): RefusalModelDisplay[] {
+	const endpoints = readLocalModelEndpoints();
+	return models.map((slot, index) => ({
+		position: index + 1,
+		spec: formatModelMapSlotSpec(slot),
+		source: modelMapSlotLabel(slot, endpoints),
+	}));
+}
+
+const sideStepsRefusals = (): boolean => readSettingValue(REFUSAL_SIDE_STEP_SETTING_KEY) === true;
+
 /**
  * `maestro-cli models map [<role> [<slot>]]`: print the Model Map, one slot, or
  * set one slot. The same validation and spelling as the Model Map card in
- * Settings > Models > System Two.
+ * Settings > Models > System Two. The Refusal models are a list, so they are
+ * shown here and changed with `models refusal`.
  */
 export function modelsMap(
 	role: string | undefined,
 	spec: string | undefined,
 	options: JsonOption
 ): void {
-	if (role !== undefined && !isModelMapRole(role)) {
+	if (role === 'refusal') {
+		if (spec === undefined) return modelsRefusalList(options);
 		failCommand(
-			`Unknown slot "${role}". Slots: ${MODEL_MAP_ROLES.join(', ')}`,
+			`The Refusal models are a list. Add one: maestro-cli models refusal add ${spec}`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	if (role !== undefined && !isModelMapTaskRole(role)) {
+		failCommand(
+			`Unknown slot "${role}". Slots: ${[...MODEL_MAP_TASK_ROLES, 'refusal'].join(', ')}`,
 			options.json,
 			ExitCode.InvalidUsage
 		);
@@ -293,43 +320,156 @@ export function modelsMap(
 
 	const assignments = readLocalModelAssignments();
 	const endpoints = readLocalModelEndpoints();
-	const sideStepsRefusals = readSettingValue(REFUSAL_SIDE_STEP_SETTING_KEY) === true;
-	const rows: ModelMapSlotDisplay[] = (role ? [role] : MODEL_MAP_ROLES).map((slotRole) => ({
+	const rows: ModelMapSlotDisplay[] = (role ? [role] : MODEL_MAP_TASK_ROLES).map((slotRole) => ({
 		role: slotRole,
 		label: MODEL_MAP_ROLE_LABELS[slotRole],
 		spec: formatModelMapSlotSpec(map[slotRole]),
-		source: modelMapSlotLabel(map[slotRole], endpoints, slotRole),
+		source: modelMapSlotLabel(map[slotRole], endpoints),
 		tasks: tasksInheritingModelMapRole(assignments, slotRole).map(
 			(taskId) => LOCAL_MODEL_TASKS[taskId].label
 		),
-		...(isModelMapTaskRole(slotRole)
-			? {}
-			: {
-					usedFor: `chat messages a model refused (side-stepping is ${sideStepsRefusals ? 'on' : 'off'})`,
-				}),
 	}));
+	const refusal = role ? undefined : refusalModelRows(map.refusal);
 
 	if (options.json) {
 		console.log(
 			JSON.stringify({
 				success: true,
-				modelMap: Object.fromEntries(
-					rows.map((row) => [row.role, { slot: map[row.role as ModelMapRole], ...row }])
-				),
+				modelMap: {
+					...Object.fromEntries(
+						rows.map((row) => [row.role, { slot: map[row.role as ModelMapTaskRole], ...row }])
+					),
+					...(refusal ? { refusal } : {}),
+				},
 			})
 		);
 		return;
 	}
 	if (role !== undefined && spec !== undefined) {
 		console.log(formatSuccess(`${MODEL_MAP_ROLE_LABELS[role]} -> ${rows[0].spec}`));
-		if (isModelMapTaskRole(role)) {
-			console.log(`  Check the tasks that use it: maestro-cli models status`);
-		} else if (!sideStepsRefusals) {
-			console.log(
-				`  Side-stepping is off. Turn it on: maestro-cli settings set ${REFUSAL_SIDE_STEP_SETTING_KEY} true`
-			);
-		}
+		console.log(`  Check the tasks that use it: maestro-cli models status`);
 		return;
 	}
 	console.log(formatModelMap(rows));
+	if (refusal) console.log(`\n${formatRefusalModels(refusal, sideStepsRefusals())}`);
+}
+
+function printRefusalModels(
+	models: readonly ModelMapSlot[],
+	options: JsonOption,
+	done?: string
+): void {
+	const rows = refusalModelRows(models);
+	const sideStepping = sideStepsRefusals();
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, sideStepping, refusalModels: rows }));
+		return;
+	}
+	if (done) console.log(formatSuccess(done));
+	console.log(formatRefusalModels(rows, sideStepping));
+	if (done && !sideStepping) {
+		console.log(
+			`  Side-stepping is off. Turn it on: maestro-cli settings set ${REFUSAL_SIDE_STEP_SETTING_KEY} true`
+		);
+	}
+}
+
+/** `maestro-cli models refusal list`: the Refusal models, in the order they are asked. */
+export function modelsRefusalList(options: JsonOption): void {
+	printRefusalModels(readStoredModelMap().refusal, options);
+}
+
+/** A 1-based position in a list of `count`, or undefined when `value` is not one. */
+function listPosition(value: string, count: number): number | undefined {
+	const position = /^\d+$/.test(value) ? Number(value) : 0;
+	return position >= 1 && position <= count ? position : undefined;
+}
+
+/** The index of the model named by its position or its spelling. Exits when there is none. */
+function findRefusalModel(
+	models: readonly ModelMapSlot[],
+	value: string,
+	options: JsonOption
+): number {
+	const position = listPosition(value, models.length);
+	if (position) return position - 1;
+	const slot = parseModelMapSlotSpec(value);
+	const resolved = slot && resolveModelMapSlotSpec(value);
+	const index = models.findIndex((model) =>
+		// A model whose endpoint is gone no longer resolves, and still has to be removable.
+		sameModelMapSlot(model, resolved?.ok ? resolved.slot : (slot ?? SESSION_PROVIDER_SLOT))
+	);
+	if (index === -1) {
+		failCommand(
+			models.length > 0
+				? `No Refusal model "${value}". Name one by its position (1-${models.length}) or its model.`
+				: 'No Refusal model is set.',
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	return index;
+}
+
+function requirePosition(value: string, count: number, options: JsonOption): number {
+	const position = listPosition(value, count);
+	if (!position) {
+		failCommand(
+			`A position must be a number from 1 to ${count}. Got "${value}".`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	return position;
+}
+
+/** `maestro-cli models refusal add <model> [--at <position>]`: last in the list unless placed. */
+export function modelsRefusalAdd(spec: string, options: JsonOption & { at?: string }): void {
+	const map = readStoredModelMap();
+	const resolved = resolveModelMapSlotSpec(spec);
+	if (!resolved.ok) failCommand(resolved.message, options.json, ExitCode.InvalidUsage);
+	const problem = refusalListProblem(resolved.slot, map.refusal);
+	if (problem) failCommand(problem, options.json, ExitCode.InvalidUsage);
+	const count = map.refusal.length + 1;
+	const position = options.at === undefined ? count : requirePosition(options.at, count, options);
+	const next = withRefusalModels(
+		map,
+		moveItem([...map.refusal, resolved.slot], count - 1, position - 1)
+	);
+	writeModelMap(next);
+	printRefusalModels(
+		next.refusal,
+		options,
+		`Added ${formatModelMapSlotSpec(resolved.slot)} at position ${position}`
+	);
+}
+
+/** `maestro-cli models refusal remove <model>`: by position or by model. */
+export function modelsRefusalRemove(model: string, options: JsonOption): void {
+	const map = readStoredModelMap();
+	const index = findRefusalModel(map.refusal, model, options);
+	const next = withRefusalModels(
+		map,
+		map.refusal.filter((_, other) => other !== index)
+	);
+	writeModelMap(next);
+	printRefusalModels(
+		next.refusal,
+		options,
+		`Removed ${formatModelMapSlotSpec(map.refusal[index])}`
+	);
+}
+
+/** `maestro-cli models refusal move <model> <position>`: change when a model is asked. */
+export function modelsRefusalMove(model: string, to: string, options: JsonOption): void {
+	const map = readStoredModelMap();
+	const index = findRefusalModel(map.refusal, model, options);
+	const position = requirePosition(to, map.refusal.length, options);
+	const next = withRefusalModels(map, moveItem(map.refusal, index, position - 1));
+	writeModelMap(next);
+	printRefusalModels(
+		next.refusal,
+		options,
+		`Moved ${formatModelMapSlotSpec(map.refusal[index])} to position ${position}`
+	);
 }

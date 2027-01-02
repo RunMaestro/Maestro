@@ -90,6 +90,11 @@ vi.mock('../../../main/cue/cue-executor', () => ({
 	stopAllCueRuns: (...args: unknown[]) => mockStopAllCueRuns(...args),
 }));
 
+const mockCancelAllGoalVerify = vi.fn();
+vi.mock('../../../main/utils/goal-verify-runner', () => ({
+	cancelAllGoalVerify: (...args: unknown[]) => mockCancelAllGoalVerify(...args),
+}));
+
 // Mock the multi-window persistence helper so we can assert the quit handler
 // snapshots the layout during cleanup without exercising the helper internals
 // (those are covered by window-state-persistence.test.ts).
@@ -318,6 +323,75 @@ describe('app-lifecycle/quit-handler', () => {
 			handler();
 
 			expect(mockLogger.info).toHaveBeenCalledWith('Quit cancelled by renderer', 'Window');
+		});
+	});
+
+	describe('queue hold relay', () => {
+		it('tells every window but the one that set it, and answers a window opened later', async () => {
+			const windowOf = (id: number) => ({
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id, isDestroyed: () => false, send: vi.fn() },
+				},
+			});
+			const [setter, other] = [windowOf(1), windowOf(2)];
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [setter, other] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+
+			ipcHandlers.get('app:setQuitQueueHold')!({ sender: { id: 1 } }, true);
+
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', true);
+			expect(setter.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Cancel in the other window goes to the owner alone, and releases nothing yet.
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			other.browserWindow.webContents.send.mockClear();
+			setHold({ sender: { id: 2 } }, false);
+			expect(setter.browserWindow.webContents.send).toHaveBeenCalledWith(
+				'app:quitQueueHold',
+				false
+			);
+			expect(other.browserWindow.webContents.send).not.toHaveBeenCalled();
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			setHold({ sender: { id: 1 } }, false);
+			expect(other.browserWindow.webContents.send).toHaveBeenCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+		});
+
+		it('releases the hold for the window that asks when its owner is gone', async () => {
+			const send = vi.fn();
+			const left = {
+				browserWindow: {
+					isDestroyed: () => false,
+					webContents: { id: 2, isDestroyed: () => false, send },
+				},
+			};
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			createQuitHandler({
+				...deps,
+				getWindowRegistry: () => ({ getAppWindows: () => [left] }),
+			} as unknown as Parameters<typeof createQuitHandler>[0]).setup();
+			const setHold = ipcHandlers.get('app:setQuitQueueHold')!;
+			setHold({ sender: { id: 1 } }, true);
+
+			setHold({ sender: { id: 2 } }, false);
+			expect(send).toHaveBeenLastCalledWith('app:quitQueueHold', false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(false);
+
+			// Not once its save started: the save deadline still quits.
+			setHold({ sender: { id: 1 } }, true);
+			ipcHandlers.get('app:quitSavePending')!({ sender: { id: 1 } });
+			setHold({ sender: { id: 2 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
+
+			// Nor for the owner, which asks for it when it reloads during the save.
+			setHold({ sender: { id: 1 } }, false);
+			expect(ipcInvokeHandlers.get('app:getQuitQueueHold')!()).toBe(true);
 		});
 	});
 
@@ -603,6 +677,7 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(deps.stopSessionCleanup).toHaveBeenCalled();
 			// Cue processes (tracked separately) must be killed before ProcessManager.killAll
 			expect(mockStopAllCueRuns).toHaveBeenCalled();
+			await vi.waitFor(() => expect(mockCancelAllGoalVerify).toHaveBeenCalled(), { interval: 5 });
 			expect(mockProcessManager.killAll).toHaveBeenCalled();
 			const cueOrder = mockStopAllCueRuns.mock.invocationCallOrder[0];
 			const killOrder = mockProcessManager.killAll.mock.invocationCallOrder[0];
@@ -1380,6 +1455,18 @@ describe('app-lifecycle/quit-handler', () => {
 				args: ['--flag'],
 				targetPath: '/usr/bin/maestro',
 			});
+		});
+
+		it('drops --attach-host, so restarting an attached app takes the host over', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--flag', '--attach-host'],
+				}).args
+			).toEqual(['--flag']);
 		});
 
 		it('drops maestro:// and maestro: deep link URLs from relaunch args while keeping persistent flags like --lite', async () => {

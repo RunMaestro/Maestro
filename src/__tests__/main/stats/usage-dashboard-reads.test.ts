@@ -18,6 +18,8 @@ const mockDb = {
 	getAutoRunTurnsByHour: vi.fn(() => []),
 	getSessionLifecycleEvents: vi.fn(() => []),
 	getQueryBusyIntervals: vi.fn(() => []),
+	getQueryEvents: vi.fn((): unknown[] => []),
+	countImageAnnotationsSince: vi.fn((_since: number) => 0),
 };
 vi.mock('../../../main/stats/singleton', () => ({ getStatsDB: () => mockDb }));
 
@@ -71,6 +73,7 @@ import {
 	getDelegationStats,
 	getDelegationTotals,
 	getPlanUsageReport,
+	getSeasonReview,
 	getUsageActivityStats,
 	getUsageDashboardCueStats,
 	readAgentDirectory,
@@ -86,9 +89,15 @@ describe('delegation reads', () => {
 		mockDb.getQuerySourceTotals.mockReturnValue({
 			interactive: slice(3, 3000),
 			autoRun: slice(1, 1000),
+			autoDrive: { ...slice(1, 2000), tokens: 500 },
 		});
 		mockDb.getQuerySourceByDay.mockReturnValue([
-			{ date: '2026-11-12', interactive: slice(3, 3000), autoRun: slice(1, 1000) },
+			{
+				date: '2026-11-12',
+				interactive: slice(3, 3000),
+				autoRun: slice(1, 1000),
+				autoDrive: slice(1, 2000),
+			},
 		]);
 		mockGetCueRunTotals.mockReturnValue(slice(2, 4000));
 		mockGetCueRunTotalsByDay.mockReturnValue([{ date: '2026-11-13', count: 2, durationMs: 4000 }]);
@@ -98,6 +107,7 @@ describe('delegation reads', () => {
 		expect(getDelegationTotals('week')).toEqual({
 			interactive: slice(3, 3000),
 			autoRun: slice(1, 1000),
+			autoDrive: { ...slice(1, 2000), tokens: 500 },
 			cue: slice(2, 4000),
 		});
 		expect(mockDb.getQuerySourceTotals).toHaveBeenCalledWith('week');
@@ -112,8 +122,8 @@ describe('delegation reads', () => {
 		expect(stats.window).toEqual({ startYmd: '2026-11-08', endYmd: '2026-11-14' });
 		expect(stats.byDay).toHaveLength(7);
 		expect(stats.byDay[0].interactive).toEqual(slice(0, 0));
-		// Delegated time: Auto Run 1000 + Cue 4000 of 8000 tracked.
-		expect(stats.percent).toBeCloseTo(62.5);
+		// Delegated time: Auto Run 1000 + Auto Drive 2000 + Cue 4000 of 10000 tracked.
+		expect(stats.percent).toBeCloseTo(70);
 	});
 });
 
@@ -292,5 +302,33 @@ describe('getAgentActivityWeeks', () => {
 		expect(weeks).toEqual([
 			{ week: '2026-W46', busyMs: 3 * HOUR, agentBusyMs: 4 * HOUR, peakConcurrentAgents: 2 },
 		]);
+	});
+});
+
+describe('getSeasonReview', () => {
+	const settings = (usageStats: boolean, displayName?: string) => ({
+		get: (key: string) =>
+			key === 'encoreFeatures'
+				? { usageStats }
+				: key === 'leaderboardRegistration' && displayName
+					? { displayName }
+					: undefined,
+	});
+	const january = new Date(2027, 0, 10).getTime();
+
+	it('is null out of season, and with the Usage Dashboard off', () => {
+		expect(getSeasonReview(settings(true), new Date(2026, 6, 1).getTime())).toBeNull();
+		expect(getSeasonReview(settings(false), january)).toBeNull();
+		expect(mockDb.getQueryEvents).not.toHaveBeenCalled();
+	});
+
+	it('reads the year before when watched in January, with only that year of annotations', () => {
+		const yearEnd = new Date(2027, 0, 1).getTime();
+		mockDb.countImageAnnotationsSince.mockImplementation((since) => (since >= yearEnd ? 2 : 9));
+		expect(getSeasonReview(settings(true, 'Ada'), january)).toMatchObject({
+			year: 2026,
+			name: 'Ada',
+			imageAnnotations: 7,
+		});
 	});
 });

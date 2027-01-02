@@ -342,6 +342,7 @@ describe('settingsStore', () => {
 				autoSelectProvider: true,
 				defaultLookbackDays: 7,
 				defaultMode: 'rich',
+				includeComputerHistory: false,
 			});
 			expect(state.wakatimeApiKey).toBe('');
 			expect(state.wakatimeEnabled).toBe(false);
@@ -1724,7 +1725,7 @@ describe('settingsStore', () => {
 			const encoreFeatures = useSettingsStore.getState().encoreFeatures;
 			return collectBoundShortcuts(
 				availableShortcuts(DEFAULT_SHORTCUTS, encoreFeatures),
-				TAB_SHORTCUTS,
+				availableShortcuts(TAB_SHORTCUTS, encoreFeatures),
 				availableShortcuts(FIXED_SHORTCUTS, encoreFeatures)
 			).map((s) => s.id);
 		};
@@ -1981,7 +1982,7 @@ describe('settingsStore', () => {
 				const modelMap = {
 					agent: { type: 'provider', agentId: 'codex', modelId: 'gpt-5' },
 					housekeeping: { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3' },
-					refusal: { type: 'provider', agentId: 'codex' },
+					refusal: [{ type: 'provider', agentId: 'codex' }],
 				} as const;
 				vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
 					modelMap,

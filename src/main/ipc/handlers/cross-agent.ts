@@ -277,6 +277,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					targetTabId: payload.targetTabId,
 					targetProvider: payload.targetProvider,
 					resumeAgentSessionId: payload.resumeAgentSessionId,
+					carriedContext: payload.carriedContext,
 					userPrompt: payload.userPrompt,
 					transcript: payload.transcript,
 					strategy: payload.strategy,
@@ -285,12 +286,13 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 					// Data from the renderer: anything that is not a chain reads as none.
 					consultChain: parseConsultChain(payload.consultChain),
 					sourceConsultChain: parseConsultChain(payload.sourceConsultChain),
+					startBefore: payload.startBefore,
 					createdAt: Date.now(),
 				};
 
 				// Consults are read-only by default; hand-offs may write by default,
 				// because passing work on is their point. Each has its own switch
-				// under Settings > General > Cross-Agent Mentions.
+				// under Settings > Automation > Cross-Agent Mentions.
 				const writable = resolveCrossAgentWritable(request, settingsStore);
 				// Through the normalizer: `0` is a real budget, and the CLI can store
 				// any JSON under the key.

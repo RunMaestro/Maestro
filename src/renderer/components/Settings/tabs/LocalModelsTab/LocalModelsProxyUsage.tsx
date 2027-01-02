@@ -11,6 +11,8 @@
  *   provider route: tokens saved and the time requests were held. Both cover
  *   only requests whose body the proxy read (`compress` mode); a passthrough
  *   request counts as a request and nothing else;
+ * - net savings: what the shortening of those 30 days was worth in money, less the
+ *   cache rewrites it caused;
  * - "Diagnostics": how those requests were handled (read, shortened, set aside,
  *   forwarded unread and why), each count with the share of requests it covers;
  * - "Recent compressions": the blocks it last shortened. A row opens a diff of
@@ -45,8 +47,10 @@ import {
 	describeProviderUsageNote,
 	describeProxyEffectiveness,
 	describeProxyMode,
+	describeProxyNetSavings,
 	describeProxyRoute,
 	describeProxyTrend,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TOTALS_ONLY_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
@@ -60,11 +64,12 @@ import type { Theme } from '../../../../types';
 import { ProxyReportLines } from '../../../shared/ProxyReportLines';
 import { TokenProxyObservations } from '../../../shared/TokenProxyObservations';
 import { CopyIconButton } from '../../../ui/CopyIconButton';
+import { Disclosure } from '../../../ui/Disclosure';
 import { TextDiff } from '../../../ui/TextDiff';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { CardButton } from './CardButton';
-import { CardDisclosure, CardRowTitle } from './CardParts';
+import { CardRowTitle } from './CardParts';
 
 export interface LocalModelsProxyUsageProps {
 	theme: Theme;
@@ -208,6 +213,7 @@ export function LocalModelsProxyUsage({
 				: null,
 		[usage]
 	);
+	const netSavings = useMemo(() => describeProxyNetSavings(usage?.netSavings), [usage]);
 
 	return (
 		<div data-testid="token-proxy-usage-section">
@@ -321,6 +327,13 @@ export function LocalModelsProxyUsage({
 					</p>
 				)}
 
+				{usage && usage.totals.requests > 0 && netSavings.length > 0 && (
+					<div className="space-y-1 text-xs select-text" data-testid="token-proxy-net-savings">
+						<ProxyReportLines lines={netSavings} />
+						<p className="opacity-70">{TOKEN_PROXY_NET_SAVINGS_NOTE}</p>
+					</div>
+				)}
+
 				{providerUsage && providerUsage.lines.length > 0 && (
 					<div className="space-y-1 text-xs select-text" data-testid="token-proxy-provider-usage">
 						<p className="opacity-70">{providerUsage.note}</p>
@@ -335,14 +348,14 @@ export function LocalModelsProxyUsage({
 				)}
 
 				{usage && usage.totals.requests > 0 && (
-					<CardDisclosure
+					<Disclosure
 						theme={theme}
 						title="Diagnostics"
 						scope="last 30 days: how the proxy handled these requests"
 						testId="token-proxy-diagnostics"
 					>
 						<ProxyDiagnostics usage={usage} />
-					</CardDisclosure>
+					</Disclosure>
 				)}
 
 				{report && report.recentCompressions.length > 0 && (
@@ -362,7 +375,7 @@ export function LocalModelsProxyUsage({
 				)}
 
 				{report && report.status.port !== null && (
-					<CardDisclosure
+					<Disclosure
 						theme={theme}
 						title="Recovery and read opportunities"
 						scope="since the app started, all agents; not part of the last 30 days"
@@ -378,7 +391,7 @@ export function LocalModelsProxyUsage({
 							recovery={report.recovery}
 							nameOf={nameOf}
 						/>
-					</CardDisclosure>
+					</Disclosure>
 				)}
 			</SectionCard>
 		</div>

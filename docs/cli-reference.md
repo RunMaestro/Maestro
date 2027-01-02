@@ -623,23 +623,36 @@ maestro-cli playbook <playbook-id> --wait --json
 
 Launch a Goal-Driven Auto Run: pursue a free-text goal until done
 
-| Option                            | Description                                                                                                | Default |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
-| `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock                                                      | -       |
-| `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                         | -       |
-| `--persist <window>`              | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)                   | -       |
-| `--no-history`                    | Do not write history entries                                                                               | -       |
-| `--json`                          | Output as JSON lines (for scripting)                                                                       | -       |
-| `--verbose`                       | Show full prompt sent to agent on each iteration                                                           | -       |
-| `--visible`                       | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly                                | -       |
-| `--wait`                          | With --visible, wait for the agent to become available if busy                                             | -       |
-| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                  | -       |
-| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                              | -       |
-| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: &lt;source id>:&lt;model>, or "provider" | -       |
-| `--model-source-context <tokens>` | Context size for the model named by --model-source                                                         | -       |
+| Option                            | Description                                                                                                                                                                    | Default |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `--exit-criteria <text>`          | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)                                                                                         | -       |
+| `--verify <command>`              | Command Maestro runs when the agent says it is done; only exit code 0 completes the run                                                                                        | -       |
+| `--max-iterations <n>`            | Cap iterations (default: infinite)                                                                                                                                             | -       |
+| `--persist <window>`              | Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends | -       |
+| `--no-history`                    | Do not write history entries                                                                                                                                                   | -       |
+| `--json`                          | Output as JSON lines (for scripting)                                                                                                                                           | -       |
+| `--verbose`                       | Show full prompt sent to agent on each iteration                                                                                                                               | -       |
+| `--visible`                       | Run inside the Maestro desktop app (visible Auto Run) instead of headlessly                                                                                                    | -       |
+| `--wait`                          | With --visible, wait for the agent to become available if busy                                                                                                                 | -       |
+| `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                                                                                      | -       |
+| `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                                                                                                  | -       |
+| `--model-source <target>`         | Where this run's model runs, overriding the agent's model source: &lt;source id>:&lt;model>, or "provider"                                                                     | -       |
+| `--model-source-context <tokens>` | Context size for the model named by --model-source                                                                                                                             | -       |
 
 ```bash
 maestro-cli goal-run <agent-id> "Make the build pass" --exit-criteria "npm test exits 0" --max-iterations 5
+```
+
+## `maestro-cli goal-verify <agent-id> <command>`
+
+Test a goal run's --verify command in the agent's directory, on its own host
+
+| Option   | Description                           | Default |
+| -------- | ------------------------------------- | ------- |
+| `--json` | Output as a JSON line (for scripting) | -       |
+
+```bash
+maestro-cli goal-verify <agent-id> "npm test"
 ```
 
 ## `maestro-cli run-doc <docs...>`
@@ -775,13 +788,15 @@ Inspect and manage the desktop execution queue (from dispatch --queue)
 
 List queued execution items as JSON (all agents, or one with --agent)
 
-| Option             | Description                                                                 | Default |
-| ------------------ | --------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)     | -       |
-| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json) | -       |
+| Option             | Description                                                                                                                      | Default |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>` | Only list items for this agent (default: every agent with queued items)                                                          | -       |
+| `--filter <text>`  | Only items that match every word, like the Execution Queue's filter box: fuzzy on agent and tab names, plain text on the message | -       |
+| `--json`           | Output as JSON (this verb always does; accepted so every verb takes --json)                                                      | -       |
 
 ```bash
 maestro-cli queue list --agent <agent-id>
+maestro-cli queue list --filter "release notes"
 ```
 
 ## `maestro-cli queue remove <item-id>`
@@ -964,13 +979,15 @@ maestro-cli account switch --agent <agent-id> --to <account-key>
 
 List the provider accounts turned on for each SSH host (Sign in Everywhere)
 
-| Option    | Description                                                      | Default |
-| --------- | ---------------------------------------------------------------- | ------- |
-| `--check` | Connect to those hosts and ask whether each account is signed in | -       |
-| `--json`  | Output as JSON                                                   | -       |
+| Option    | Description                                                                                           | Default |
+| --------- | ----------------------------------------------------------------------------------------------------- | ------- |
+| `--check` | Connect to those hosts and ask whether each account is signed in                                      | -       |
+| `--find`  | Connect to every enabled host, and turn on each account that is set up there, except those turned off | -       |
+| `--json`  | Output as JSON                                                                                        | -       |
 
 ```bash
 maestro-cli account hosts --check
+maestro-cli account hosts --find
 ```
 
 ## `maestro-cli account host-add`
@@ -1749,6 +1766,20 @@ Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
 maestro-cli drafts edit <tab-id> "Rerun the failing test" --agent <agent-id>
 ```
 
+## `maestro-cli drafts attach <tab-id> <files...>`
+
+Upload local files to an SSH-linked station and add the returned paths to an AI draft
+
+| Option               | Description                                | Default |
+| -------------------- | ------------------------------------------ | ------- |
+| `-a, --agent <id>`   | Local Linked Station agent ID              | -       |
+| `--placement <mode>` | temporary or project (required)            | -       |
+| `--json`             | Output paths and any upload errors as JSON | -       |
+
+```bash
+maestro-cli drafts attach <tab-id> ./screenshot.png --agent <agent-id> --placement temporary
+```
+
 ## `maestro-cli drafts send [tab-ids...]`
 
 Send drafts to their own tabs, queued behind any work the agent has
@@ -2155,6 +2186,21 @@ Set or read the width a browser tab shows its page at (preset: fit, desktop, lap
 ```bash
 maestro-cli browser-viewport browser:1 phone --agent <agent-id>
 maestro-cli browser-viewport browser:1 --json
+```
+
+## `maestro-cli browser-tunnel`
+
+Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `-a, --agent <id>` | Agent to look at (defaults to active)     | -       |
+| `--retry`          | Connect again now and wait for the result | -       |
+| `--json`           | Output as JSON (for scripting)            | -       |
+
+```bash
+maestro-cli browser-tunnel --agent <agent-id> --json
+maestro-cli browser-tunnel --agent <agent-id> --retry
 ```
 
 ## `maestro-cli open-terminal`
@@ -3023,6 +3069,7 @@ List Cue pipelines with their owning agent, group, and suspended state
 | -------------------------- | ------------------------------------------------------------------------------- | ------- |
 | `-a, --agent <id-or-name>` | Only pipelines this agent owns                                                  | -       |
 | `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group                         | -       |
+| `--sort <order>`           | Order by name, or creation (most recently created first)                        | `name`  |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 
@@ -3885,14 +3932,15 @@ Director's Notes: unified history and AI synopsis
 
 Show unified history across all agents
 
-| Option                | Description                                                                           | Default |
-| --------------------- | ------------------------------------------------------------------------------------- | ------- |
-| `-d, --days <n>`      | Lookback period in days (default: from app settings)                                  | -       |
-| `-f, --format <type>` | Output format: json, markdown, text (default: text)                                   | -       |
-| `--filter <type>`     | Filter by entry type: auto, user, cue, agent                                          | -       |
-| `-l, --limit <n>`     | Maximum entries to show (default: 100)                                                | -       |
-| `-s, --search <text>` | Only entries whose summary, response, tab name, agent name, or sender match &lt;text> | -       |
-| `--json`              | Output as JSON (shorthand for --format json)                                          | -       |
+| Option                   | Description                                                                               | Default |
+| ------------------------ | ----------------------------------------------------------------------------------------- | ------- |
+| `-d, --days <n>`         | Lookback period in days (default: from app settings)                                      | -       |
+| `-f, --format <type>`    | Output format: json, markdown, text (default: text)                                       | -       |
+| `--filter <type>`        | Filter by entry type: auto, user, cue, agent                                              | -       |
+| `-l, --limit <n>`        | Maximum entries to show (default: 100)                                                    | -       |
+| `-s, --search <text>`    | Only entries whose summary, response, tab name, agent name, or sender match &lt;text>     | -       |
+| `-g, --group <group...>` | Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups | -       |
+| `--json`                 | Output as JSON (shorthand for --format json)                                              | -       |
 
 ```bash
 maestro-cli director-notes history --days 7 --filter agent --limit 50
@@ -4285,6 +4333,54 @@ Remove a paired zero-SSH Federation station, unlink it, and forget its saved cre
 maestro-cli federation unpair <station-id>
 ```
 
+## `maestro-cli federation devices`
+
+List the computers paired with this one for Federation, and whether their browser tabs may use its network
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation devices --json
+```
+
+## `maestro-cli federation network-access <device-id> <on|off>`
+
+Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation network-access <device-id> off
+```
+
+## `maestro-cli federation links`
+
+List the computers linked with this one, whether agents on both may reach each other, and the agents each shares
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation links --json
+```
+
+## `maestro-cli federation link-agents <computer-id> <on|off>`
+
+Let every agent here and every agent on a linked computer consult and delegate to each other, or stop it. Both computers must turn it on. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation link-agents <computer-id> off
+```
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows
@@ -4531,7 +4627,7 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | `--kind <kind>`                    | Session kind: agent (default) \| conversation (Studio quick thread)                                                                                                                                                                        | -               |
 | `-g, --group <id>`                 | Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one                                                                          | -               |
 | `--no-group-defaults`              | Create a bare agent in --group, ignoring the group's defaults (no effect without --group)                                                                                                                                                  | -               |
-| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                                                               | -               |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation)                                                                                                                                                           | -               |
 | `--auto-drive <instructions>`      | What a model answers for you when a turn ends; "on" starts from a default                                                                                                                                                                  | -               |
 | `--auto-drive-model <source>`      | Model that reads the reply for Auto Drive: a `models assign` source (default: the auto-drive task's own)                                                                                                                                   | -               |
 | `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                                                                          | -               |
@@ -4692,7 +4788,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--ssh-remote <id-or-name>`             | Set the SSH remote (ID or name) for remote execution (use "none" to revert to local; agent must be stopped)                                                                                                                                                                                                                                                   | -       |
 | `--ssh-cwd <path>`                      | Working directory override on the SSH remote                                                                                                                                                                                                                                                                                                                  | -       |
 | `--sync-history-to-remote <bool>`       | Sync history entries to .maestro/history/ on the remote host (true/false)                                                                                                                                                                                                                                                                                     | -       |
-| `--nudge <message>`                     | Nudge message appended to every message (empty string clears)                                                                                                                                                                                                                                                                                                 | -       |
+| `--nudge <message>`                     | Nudge message appended to every message you type (not to dispatch or automation; empty string clears)                                                                                                                                                                                                                                                         | -       |
 | `--auto-drive <instructions>`           | What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)                                                                                                                                                                                                                                                                      | -       |
 | `--auto-drive-model <source>`           | Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task's own                                                                                                                                                                                                                                               | -       |
 | `--peer-description <text>`             | This agent's specialty advertised to its peers (empty string clears)                                                                                                                                                                                                                                                                                          | -       |
@@ -4704,7 +4800,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--gateway-url <url\|none>`             | Local Models gateway: an HTTP proxy this agent's provider traffic goes through, set as its base-URL variable at launch ("none" clears)                                                                                                                                                                                                                        | -       |
 | `--model-source <target>`               | Where this agent's model runs: provider (its provider's own model; clears a target), or &lt;source id>:&lt;model> for a model on a Local Models source (maestro-server for the Maestro model server; ids from models endpoints list). Check it with agent test-run-on                                                                                         | -       |
 | `--model-source-context <tokens>`       | Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source                                                                                                                                                                                                                     | -       |
-| `--proxy-mode <mode>`                   | Maestro token proxy for this agent: off \| passthrough \| compress \| compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)   | -       |
+| `--proxy-mode <mode>`                   | Maestro token proxy for this agent: off \| passthrough \| compress \| compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, so the model works from the shortened output (requires the desktop app)                           | -       |
 | `--proxy-retrieval <on\|off>`           | Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). On by default, and used only while the proxy mode is compress or compress-early: compress-early then cuts long command output to an excerpt. Read it with show agent (requires the desktop app) | -       |
 | `--tier <tier=target>`                  | Where a low, medium or high task of this agent launches (repeatable): low=&lt;source id>:&lt;model>, high=provider:&lt;model>, medium=provider (the provider, on the agent's own model), or low=default to follow the harness default again. Read them with show agent                                                                                        | `[]`    |
 | `--background-requests <target>`        | Where the Maestro token proxy sends this agent's side requests (titles, summaries): &lt;source id>:&lt;model> for a model on a source that serves the Anthropic Messages route, or none. Claude Code agents on the token proxy only                                                                                                                           | -       |
@@ -4724,6 +4820,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                            | -       |
 | `--control-mode <mode>`                 | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                                                                                                                                                                                                                                        | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                               | -       |
+| `--browser-tunnel <bool>`               | Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)                                                                                                                                                                                                                                | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                      | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                        | -       |
@@ -4828,6 +4925,18 @@ Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's 
 
 ```bash
 maestro-cli interrupt <agent-id> --tab active
+```
+
+## `maestro-cli clear-error <agent-id>`
+
+Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli clear-error <agent-id>
 ```
 
 ## `maestro-cli delegation`
@@ -5010,6 +5119,18 @@ Turn Live mode off and stop Remote Control, as the LIVE pill does (no-op when al
 
 ```bash
 maestro-cli live off --background
+```
+
+## `maestro-cli live disconnect-all`
+
+Cut off everyone who has the web link, as the Remote Control modal's "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli live disconnect-all
 ```
 
 ## `maestro-cli live tunnel <state>`
@@ -5470,11 +5591,12 @@ maestro-cli tab refusals list --agent <agent-id>
 
 Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
 
 ```bash
 maestro-cli tab refusals preview --agent <agent-id> --json
@@ -5484,14 +5606,17 @@ maestro-cli tab refusals preview --agent <agent-id> --json
 
 Ask the Refusal model for a declined step (default: the newest open step)
 
-| Option               | Description                                                     | Default |
-| -------------------- | --------------------------------------------------------------- | ------- |
-| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active) | -       |
-| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                      | -       |
-| `--json`             | Output as JSON (for scripting)                                  | -       |
+| Option               | Description                                                                              | Default |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <tab-id>` | The AI tab (exact, unique prefix, or "active"; default: active)                          | -       |
+| `-a, --agent <id>`   | Whose active tab, when the tab is "active"                                               | -       |
+| `--json`             | Output as JSON (for scripting)                                                           | -       |
+| `--note <text>`      | End the message with this line, such as where to send the result (up to 2000 characters) | -       |
+| `--if-latest`        | Send only when nothing was sent in the tab after the step was declined; else exit 1      | -       |
 
 ```bash
 maestro-cli tab refusals ask <step-id> --agent <agent-id>
+maestro-cli tab refusals ask <step-id> --tab <tab-id> --if-latest --note "Text me the result"
 ```
 
 ## `maestro-cli tab refusals dismiss [step-id]`
@@ -5539,17 +5664,17 @@ maestro-cli tab continuity <tab-id> --json
 
 ## `maestro-cli tab translate [tab-id]`
 
-Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does
+Inspect a tab's context translation, or override what its next send does by itself (default: the active tab): the plan it would convert with. --apply converts it now
 
-| Option                             | Description                                                                                                                                   | Default |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`                 | Whose active tab, when &lt;tab-id> is "active"                                                                                                | -       |
-| `--json`                           | Output as JSON (for scripting)                                                                                                                | -       |
-| `--apply`                          | Commit the translation (default: plan only, nothing changes)                                                                                  | -       |
-| `--accept-translation-limitations` | With --apply: accept the warnings the plan lists (the review checkbox)                                                                        | -       |
-| `--migration-plan <id>`            | With --apply: the reviewed plan id the plan printed                                                                                           | -       |
-| `--continue <transcript\|fresh>`   | When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send | -       |
-| `--provider <type>`                | Translate to this provider (default: what the held message runs on, else the tab's provider)                                                  | -       |
+| Option                             | Description                                                                                                             | Default |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`                 | Whose active tab, when &lt;tab-id> is "active"                                                                          | -       |
+| `--json`                           | Output as JSON (for scripting)                                                                                          | -       |
+| `--apply`                          | Commit the translation (default: plan only, nothing changes)                                                            | -       |
+| `--accept-translation-limitations` | With --apply: accept the warnings the plan lists (the review checkbox)                                                  | -       |
+| `--migration-plan <id>`            | With --apply: the reviewed plan id the plan printed                                                                     | -       |
+| `--continue <transcript\|fresh>`   | Carry the conversation as plain text ahead of the next message instead of converting it, or start fresh, which drops it | -       |
+| `--provider <type>`                | Translate to this provider (default: what the tab's next queued message runs on, else the tab's provider)               | -       |
 
 ```bash
 maestro-cli tab translate <tab-id>
@@ -6120,15 +6245,29 @@ Apps used in a time range, by foreground time and event count
 maestro-cli computer-history apps --since 1d
 ```
 
+## `maestro-cli computer-history overview`
+
+What you worked on, day by day: time per app, threads of work, open items (untrusted content)
+
+| Option           | Description                                                                       | Default |
+| ---------------- | --------------------------------------------------------------------------------- | ------- |
+| `--since <time>` | Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today) | -       |
+| `--until <time>` | End (default now)                                                                 | -       |
+| `--json`         | Output as JSON (for scripting)                                                    | -       |
+
+```bash
+maestro-cli computer-history overview --since 1w
+```
+
 ## `maestro-cli computer-history digests`
 
-List 15-minute digests and 6-hour roll-ups (model-written, untrusted content)
+List 15-minute digests, 6-hour roll-ups, and daily digests (model-written, untrusted content)
 
 | Option           | Description                                                            | Default |
 | ---------------- | ---------------------------------------------------------------------- | ------- |
 | `--since <time>` | Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)                | -       |
 | `--until <time>` | End (default now)                                                      | -       |
-| `--kind <kind>`  | 15m \| 6h (default both)                                               | -       |
+| `--kind <kind>`  | 15m \| 6h \| day (default all)                                         | -       |
 | `--grep <regex>` | Case-insensitive regex over each digest summary (literal when invalid) | -       |
 | `--json`         | Output as JSON (for scripting)                                         | -       |
 
@@ -6270,7 +6409,7 @@ Show settings, or change them with the flags below
 | `--digests <on\|off>`              | Write 15-minute digests (off by default)                                                                | -       |
 | `--digest-source <local\|agent>`   | Who writes digests: the model assigned to the history-digests task (models assign), or the digest agent | -       |
 | `--digest-agent <id>`              | Agent that writes digests; also sets the source to agent (empty string clears it)                       | -       |
-| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups from the 15-minute digests (default on)                                      | -       |
+| `--digest-rollup <on\|off>`        | Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)                    | -       |
 | `--json`                           | Output as JSON (for scripting)                                                                          | -       |
 
 ```bash
@@ -6421,7 +6560,7 @@ Backfill and retrieve evidence-backed user and project memory
 | `--provider <id>`          | Historical provider for a custom root                                                                     | -       |
 | `--root <path>`            | Custom account/data root                                                                                  | -       |
 | `--mine`                   | Explicitly attribute selected pools to your human-authored history                                        | -       |
-| `--mode <mode>`            | local, cli, hosted, or batch                                                                              | -       |
+| `--mode <mode>`            | local, cli, or hosted                                                                                     | -       |
 | `--cli-provider <id>`      | Installed Maestro CLI to use for extraction                                                               | -       |
 | `--hosted-provider <id>`   | Hosted extraction provider: openai or nan                                                                 | -       |
 | `--model <model>`          | Extraction model                                                                                          | -       |
@@ -6663,17 +6802,19 @@ Watch an agent or group again that was left out (the owner approves it in the ap
 
 Record a request for owner review
 
-| Option                      | Description | Default |
-| --------------------------- | ----------- | ------- |
-| `--title <text>`            | -           | -       |
-| `--detail <text>`           | -           | -       |
-| `--program <id>`            | -           | -       |
-| `--agent <id>`              | -           | -       |
-| `--tab <id>`                | -           | -       |
-| `--severity <level>`        | -           | -       |
-| `--requested-action <text>` | -           | -       |
-| `--distinct`                | -           | -       |
-| `--json`                    | -           | -       |
+| Option                      | Description                                                                                                                                                | Default |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--title <text>`            | -                                                                                                                                                          | -       |
+| `--detail <text>`           | -                                                                                                                                                          | -       |
+| `--program <id>`            | -                                                                                                                                                          | -       |
+| `--agent <id>`              | -                                                                                                                                                          | -       |
+| `--tab <id>`                | -                                                                                                                                                          | -       |
+| `--severity <level>`        | -                                                                                                                                                          | -       |
+| `--requested-action <text>` | -                                                                                                                                                          | -       |
+| `--option <label:value>`    | An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it) | `[]`    |
+| `--recommended <value>`     | Mark the --option that has this value as recommended                                                                                                       | -       |
+| `--distinct`                | -                                                                                                                                                          | -       |
+| `--json`                    | -                                                                                                                                                          | -       |
 
 ```bash
 maestro-cli pianola escalate --title "Review needed" --detail "Confirm the proposed change"
@@ -7283,6 +7424,19 @@ Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. St
 ```bash
 maestro-cli voice listen-mode wake-word
 maestro-cli voice listen-mode open
+```
+
+## `maestro-cli voice force-send <state>`
+
+Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice force-send on
+maestro-cli voice force-send off --json
 ```
 
 ## `maestro-cli voice dictate <state>`
@@ -8094,7 +8248,7 @@ maestro-cli models assign cue-gate off
 
 ## `maestro-cli models map [slot] [source]`
 
-Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
+Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
@@ -8104,7 +8258,61 @@ Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider 
 maestro-cli models map
 maestro-cli models map housekeeping local:<model-id>
 maestro-cli models map agent provider:claude-code:sonnet
-maestro-cli models map refusal provider:codex
+```
+
+## `maestro-cli models refusal`
+
+The Refusal models: what a message a model refused is asked again on, in order
+
+## `maestro-cli models refusal list`
+
+List the Refusal models in the order they are asked
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal list --json
+```
+
+## `maestro-cli models refusal add <model>`
+
+Add a Refusal model: provider:&lt;agent-id>[:&lt;model>] | local:&lt;model-id> | endpoint:&lt;endpoint>:&lt;model>
+
+| Option            | Description                                    | Default |
+| ----------------- | ---------------------------------------------- | ------- |
+| `--at <position>` | Its place in the order, from 1 (default: last) | -       |
+| `--json`          | Output as JSON (for scripting)                 | -       |
+
+```bash
+maestro-cli models refusal add provider:codex
+maestro-cli models refusal add endpoint:<endpoint>:<model> --at 1
+```
+
+## `maestro-cli models refusal remove <model>`
+
+Remove a Refusal model, named by its position or its model
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal remove 2
+maestro-cli models refusal remove provider:codex
+```
+
+## `maestro-cli models refusal move <model> <position>`
+
+Change when a Refusal model is asked; 1 is first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli models refusal move provider:codex 1
 ```
 
 ## `maestro-cli models tasks`
@@ -11303,9 +11511,21 @@ Run a read-only SQL query against the stats database (SELECT / read PRAGMA only)
 maestro-cli stats-query "SELECT agent_id, COUNT(*) FROM query_events WHERE start_time > ? GROUP BY agent_id" --param 1760000000000
 ```
 
+## `maestro-cli stats-season`
+
+Show the year's stats and cast behind the Season in Review film (December 1 to January 15)
+
+| Option   | Description                                | Default |
+| -------- | ------------------------------------------ | ------- |
+| `--json` | Output the stats and the film plan as JSON | -       |
+
+```bash
+maestro-cli stats-season --json
+```
+
 ## `maestro-cli stats-delegation`
 
-Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day
+Show the delegation split (interactive vs Auto Run vs Auto Drive turns vs Cue runs) for a range and per day
 
 | Option                | Description                                                      | Default |
 | --------------------- | ---------------------------------------------------------------- | ------- |

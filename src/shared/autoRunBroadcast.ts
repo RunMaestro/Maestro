@@ -1,4 +1,5 @@
 import type { AutoRunPendingDelegation } from './autoRunDelegation';
+import type { AutoRunTurn } from './autoRunTurn';
 import type { GoalLoopStats } from './goalDriven/types';
 import { isRecord } from './typeGuards';
 
@@ -98,6 +99,8 @@ export interface AutoRunBroadcastState {
 	loopIteration?: number;
 	/** Checked tasks the documents held when the run started, for the ETA's pace */
 	initialCompletedTasks?: number;
+	/** The model and effort the run's latest turn was sent with (both modes) */
+	currentTurn?: AutoRunTurn;
 }
 
 /**
@@ -168,6 +171,19 @@ function wireDelegations(value: unknown): AutoRunPendingDelegation[] | undefined
 	return out;
 }
 
+/** Read a frame's `currentTurn`, dropping each axis of the wrong type. */
+export function wireAutoRunTurn(value: unknown): AutoRunTurn | undefined {
+	if (!isRecord(value)) return undefined;
+	const model = wireString(value.model);
+	const effort = wireString(value.effort);
+	const runOn = wireString(value.runOn);
+	return {
+		...(model ? { model } : {}),
+		...(effort ? { effort } : {}),
+		...(runOn ? { runOn } : {}),
+	};
+}
+
 /**
  * Read an `autorun_state` frame that came from another machine (a Federation host), field by
  * field, into the shape a full mirror of the Auto Run card draws (`buildMirroredBatchState()`).
@@ -206,6 +222,7 @@ export function parseAutoRunBroadcastState(raw: unknown): AutoRunBroadcastState 
 		loopEnabled: wireBoolean(raw.loopEnabled),
 		loopIteration: wireNumber(raw.loopIteration),
 		initialCompletedTasks: wireNumber(raw.initialCompletedTasks),
+		currentTurn: wireAutoRunTurn(raw.currentTurn),
 	};
 	const state: AutoRunBroadcastState = {
 		isRunning: raw.isRunning === true,

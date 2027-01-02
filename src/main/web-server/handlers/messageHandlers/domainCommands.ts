@@ -7,6 +7,11 @@
  * `createDomainCommandHandler`.
  */
 
+import {
+	AGENT_ERROR_CLEAR_COMMAND,
+	AGENT_ERROR_CLEAR_RESULT,
+	parseAgentErrorClearRequest,
+} from '../../../../shared/agentErrorClear';
 import { parseAccountCommandRequest } from '../../../../shared/agentAccountCommands';
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
 import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
@@ -39,6 +44,17 @@ import {
 	parseNavigateRequest,
 } from '../../../../shared/interfaceNavigation';
 import { createDomainCommandHandler, type MessageHandlerFn } from './shared';
+
+const handleDraftCommand = createDomainCommandHandler({
+	resultType: 'draft_command_result',
+	parse: parseDraftCommandRequest,
+	callbackKey: 'draftCommand',
+	notConfiguredError: 'Drafts are not configured',
+	errorLabel: 'Draft',
+	getSessionId: (request) => request.sessionId,
+	logLine: (request) =>
+		`[Web] Received draft_command: action=${request.action}, session=${request.sessionId ?? 'all'}, tabs=${request.all ? 'all' : (request.tabIds?.length ?? 0)}`,
+});
 
 export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 	snooze_command: createDomainCommandHandler({
@@ -133,18 +149,31 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 			`[Web] Received refresh_session: session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
-	// `maestro-cli drafts`. The drafts live in the renderer, so this hop only validates:
-	// a `send` that lost its tab ids must fail, never become "send all".
-	draft_command: createDomainCommandHandler({
-		resultType: 'draft_command_result',
-		parse: parseDraftCommandRequest,
-		callbackKey: 'draftCommand',
-		notConfiguredError: 'Drafts are not configured',
-		errorLabel: 'Draft',
+	[AGENT_ERROR_CLEAR_COMMAND]: createDomainCommandHandler({
+		resultType: AGENT_ERROR_CLEAR_RESULT,
+		parse: parseAgentErrorClearRequest,
+		callbackKey: 'clearAgentErrors',
+		notConfiguredError: 'Clearing agent errors is not configured',
+		errorLabel: 'Clear-error',
 		getSessionId: (request) => request.sessionId,
-		logLine: (request) =>
-			`[Web] Received draft_command: action=${request.action}, session=${request.sessionId ?? 'all'}, tabs=${request.all ? 'all' : (request.tabIds?.length ?? 0)}`,
+		logLine: (request) => `[Web] Received clear_agent_errors: session=${request.sessionId}`,
 	}),
+
+	draft_command: (ctx, client, message) => {
+		if (
+			message.action === 'attach' &&
+			(client.cliAuthenticated !== true || client.federationPeer === true)
+		) {
+			ctx.send(client, {
+				type: 'draft_command_result',
+				requestId: message.requestId,
+				success: false,
+				error: 'Station attachments must come from the local Maestro CLI.',
+			});
+			return;
+		}
+		return handleDraftCommand(ctx, client, message);
+	},
 
 	// `maestro-cli dispatch --shell` / `shell`. Command text can carry secrets (tokens in
 	// flags, env assignments), so only its length is logged.

@@ -3,7 +3,7 @@
  *
  * One provider login is good on one computer. Someone who runs agents on
  * several SSH hosts signs in once per account per host, and learns which login
- * lapsed only when an agent there fails. This module describes the grid of
+ * lapsed only when an agent there fails. This module describes the pairs of
  * accounts and hosts, the read-only check run on a host, and the login command
  * typed there.
  *
@@ -16,13 +16,20 @@
  *    The check asks the provider's CLI for its status; it reads no token.
  *  - **Nothing is assumed.** A host may be shared or belong to a client, so an
  *    account is checked or signed in on a host only when the user turned on that
- *    exact pair ({@link SignInTarget}).
+ *    exact pair ({@link SignInTarget}), or when the host has that account's directory already.
+ *    To find those, opening the window asks each enabled host to name its own
+ *    account directories ({@link buildAccountListScript}), so a host never learns
+ *    of an account it does not have. A pair the user turned off stays off.
  */
 
 import { getProviderProfileConfig, isAccountDirName } from './providerProfiles';
 import { getAgentLoginCommand } from './agentMetadata';
 import { shellEscape } from './maestro-lib/launch/shell-escape';
-import { CLAUDE_TOKEN_FILE, buildClaudeTokenCheck } from './claudeTokenFile';
+import {
+	CLAUDE_TOKEN_FILE,
+	buildClaudeTokenAccountList,
+	buildClaudeTokenCheck,
+} from './claudeTokenFile';
 
 /** Providers whose CLI has both a status command to ask and a login that works over SSH. */
 export const SIGN_IN_PROVIDERS = ['claude-code', 'codex', 'antigravity'] as const;
@@ -152,6 +159,24 @@ export interface SignInReport extends SignInOverview {
 	statuses: HostSignInStatus[];
 }
 
+/** IPC channel on which a search reports each host, a {@link HostSignInAnswer}. */
+export const HOST_SIGN_IN_ANSWER_CHANNEL = 'hostSignIn:answer';
+
+/** What one host said in a search. */
+export interface HostSignInAnswer {
+	remoteId: string;
+	/** Every pair of this host that is on, the ones found just now included. */
+	statuses: HostSignInStatus[];
+	/** Why the host could not be asked, when it could not. */
+	problem?: string;
+}
+
+/** Answer to a search of every host. */
+export interface SignInSearch extends SignInReport {
+	/** The hosts that could not be asked, and why. */
+	unanswered: Array<{ remoteId: string; problem: string }>;
+}
+
 export function signInTargetKey(target: SignInTarget): string {
 	return `${target.remoteId}|${target.toolType}|${target.account}`;
 }
@@ -207,6 +232,20 @@ export function cleanSignInEmail(value: unknown): string | undefined {
 /** Whether an agent started on the host has a way in. */
 export function isHostSignedIn(state: HostSignInState | undefined): boolean {
 	return state === 'signed-in' || state === 'token';
+}
+
+/**
+ * Whether a search turns this pair on: the account is set up on the host, signed
+ * in or not. A signed-out one is shown because its login most likely lapsed, and
+ * turning it off dismisses it for good.
+ */
+export function isAccountOnHost(state: HostSignInState): boolean {
+	return state !== 'not-set-up' && state !== 'not-installed' && state !== 'unreachable';
+}
+
+/** Whether the host holds a login for the pair, or its CLI could not say. */
+export function isHostLoginFound(state: HostSignInState): boolean {
+	return isAccountOnHost(state) && state !== 'signed-out' && state !== 'token-exposed';
 }
 
 /**
@@ -303,6 +342,35 @@ export function buildSignInCheckScript(
 		);
 	});
 	return [...checks, `echo "${CHECK_MARKER} end"`].join('; ');
+}
+
+const ACCOUNT_MARKER = '@@maestro-account';
+
+/**
+ * A bash script that prints the name of every account directory in the host's
+ * home folder, and of every Claude account in its token file. It holds no
+ * account name of this computer: see the second rule at the top.
+ */
+export function buildAccountListScript(): string {
+	const globs = SIGN_IN_PROVIDERS.flatMap((toolType) => {
+		const { onlyAccount } = PROVIDER_SPECS[toolType];
+		const base = `"$HOME"/${defaultSignInAccount(toolType)}`;
+		return onlyAccount ? [base] : [base, `${base}-*`];
+	});
+	return [
+		`for _d in ${globs.join(' ')}; do if [ -d "$_d" ]; then echo "${ACCOUNT_MARKER} \${_d##*/}"; fi; done`,
+		buildClaudeTokenAccountList(ACCOUNT_MARKER),
+		`echo "${ACCOUNT_MARKER} end"`,
+	].join('; ');
+}
+
+/** The names {@link buildAccountListScript} printed, or null when it did not finish. */
+export function readAccountList(stdout: string): Set<string> | null {
+	const names = stdout
+		.split(/\r?\n/)
+		.filter((line) => line.startsWith(`${ACCOUNT_MARKER} `))
+		.map((line) => line.slice(ACCOUNT_MARKER.length + 1));
+	return names.pop() === 'end' ? new Set(names) : null;
 }
 
 interface CheckBlock {
@@ -491,17 +559,22 @@ export const HOST_SIGN_IN_COMMAND = 'host_sign_in_command';
 export const HOST_SIGN_IN_RESULT = 'host_sign_in_command_result';
 /** Longest a check may take: one slow host must not outlive the CLI's wait. */
 export const HOST_SIGN_IN_CHECK_TIMEOUT_MS = 60_000;
+/** Longest a host may take to name its account directories. */
+export const HOST_SIGN_IN_LIST_TIMEOUT_MS = 20_000;
 
 export type HostSignInCommandRequest =
 	| { action: 'status' }
 	| { action: 'check' }
+	| { action: 'find' }
 	| { action: 'include' | 'exclude'; target: SignInTarget };
 
 export function parseHostSignInCommand(
 	message: Record<string, unknown>
 ): { ok: true; request: HostSignInCommandRequest } | { ok: false; error: string } {
 	const { action } = message;
-	if (action === 'status' || action === 'check') return { ok: true, request: { action } };
+	if (action === 'status' || action === 'check' || action === 'find') {
+		return { ok: true, request: { action } };
+	}
 	if (action === 'include' || action === 'exclude') {
 		const target = parseSignInTarget(message.target);
 		if (target) return { ok: true, request: { action, target } };

@@ -84,6 +84,8 @@ export interface VoiceSnapshotLike {
 	wakePhrase?: string;
 	/** Whether dictation mode is armed. Optional for the same reason. */
 	dictating?: boolean;
+	/** Whether live mode answers what is said. Optional for the same reason. */
+	liveMode?: boolean;
 	sendState?: VoiceSendState;
 }
 
@@ -158,13 +160,16 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	lostEvents: false,
 	providerIds: null,
 	sttHearsAudio: null,
+	liveMode: false,
 	substitutions: [],
 	partialTranscript: '',
+	partialScope: null,
 	heldUtterance: null,
 	sendState: { forceSend: false, pending: [] },
 	utterance: null,
 	decision: null,
 	lastDispatch: null,
+	lastSent: null,
 	working: null,
 	speech: null,
 	audioLevel: 0,
@@ -194,11 +199,13 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		seq: 0,
 		lostEvents: false,
 		partialTranscript: '',
+		partialScope: null,
 		heldUtterance: null,
 		sendState: { forceSend: false, pending: [] },
 		utterance: null,
 		decision: null,
 		lastDispatch: null,
+		lastSent: null,
 		working: null,
 		speech: null,
 		audioLevel: 0,
@@ -226,6 +233,7 @@ function endedSessionFields(): Partial<VoiceSessionStoreState> {
 	return {
 		state: 'idle',
 		partialTranscript: '',
+		partialScope: null,
 		heldUtterance: null,
 		// The floor closed, so nothing is arriving to move the meter. Leaving the
 		// last level on screen would draw a bar for a microphone no longer read.
@@ -330,6 +338,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						patch.speechDetected = false;
 						patch.transcribing = false;
 						patch.partialTranscript = '';
+						patch.partialScope = null;
 						patch.heldUtterance = null;
 					}
 					break;
@@ -354,10 +363,12 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					// The floor is back, so nothing is being waited on.
 					patch.working = null;
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					break;
 				case 'listen-stop':
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					// The floor closed, so nothing is arriving to move the meter. Leaving
 					// the last level on screen would draw a bar for a microphone that is
@@ -372,6 +383,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'partial-transcript':
 					patch.partialTranscript = event.text;
+					patch.partialScope = event.scope ?? null;
 					// A live hypothesis (no `held`) means the user is speaking again;
 					// the next held partial re-arms the countdown.
 					patch.heldUtterance = event.held
@@ -383,6 +395,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'final-transcript':
 					patch.partialTranscript = '';
+					patch.partialScope = null;
 					patch.heldUtterance = null;
 					patch.utterance = event.text;
 					// A new request: who gets it is not known until its own dispatch.
@@ -399,6 +412,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					break;
 				case 'dispatch':
 					patch.lastDispatch = event;
+					if (event.promptSent) patch.lastSent = event;
 					patch.working = event.promptSent ? workingAgentOf(event) : null;
 					break;
 				case 'route-correction':
@@ -481,6 +495,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 					// produce a transcript.
 					const stt = event.slots.find((slot) => slot.role === 'stt');
 					patch.sttHearsAudio = stt?.hearsAudio ?? null;
+					patch.liveMode = event.liveMode === true;
 					break;
 				}
 				default:
@@ -554,6 +569,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						? (snapshot.wakePhrase ?? null)
 						: null,
 				dictating: snapshot.dictating === true,
+				liveMode: snapshot.liveMode === true,
 				sendState: snapshot.sendState ?? { forceSend: false, pending: [] },
 				surfaced: prev.surfaced || isVoiceSessionActive(snapshot.state),
 				windowId: snapshot.windowId ?? null,

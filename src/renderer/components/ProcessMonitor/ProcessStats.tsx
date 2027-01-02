@@ -8,10 +8,12 @@ import { formatCpu, formatMemory, NO_FIGURE } from './usageFormat';
 export interface ProcessStatsProps {
 	theme: Theme;
 	totals: ProcessTotals;
+	/** When the processes were read. */
+	sampledAt: number;
 }
 
 /** Totals across every running process, over a bar that splits them by type. */
-export function ProcessStats({ theme, totals }: ProcessStatsProps) {
+export function ProcessStats({ theme, totals, sampledAt }: ProcessStatsProps) {
 	const { count, agentCount, cpuPercent, memoryBytes, oldestStartTime, byType } = totals;
 
 	return (
@@ -27,7 +29,7 @@ export function ProcessStats({ theme, totals }: ProcessStatsProps) {
 					{
 						label: 'Longest',
 						value: 0,
-						displayValue: oldestStartTime ? formatRuntime(oldestStartTime) : NO_FIGURE,
+						displayValue: oldestStartTime ? formatRuntime(oldestStartTime, sampledAt) : NO_FIGURE,
 					},
 				]}
 			/>

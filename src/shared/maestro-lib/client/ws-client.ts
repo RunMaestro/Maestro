@@ -178,6 +178,7 @@ import type {
 	GroupChatSteerRequest,
 } from './types';
 import { parseGroupChatSteerResult, type GroupChatSteerResult } from '../../groupChatSteering';
+import { isAgentLinkFrame, type AgentLinkFrame } from '../../agentLinks';
 import {
 	normalizeOriginHost,
 	normalizeTurnOverrides,
@@ -192,6 +193,13 @@ import { withTurnAgentText } from '../turns/prompt';
 const LOG_CONTEXT = '[WsMaestroClient]';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * How long a sent message waits for the host's receipt. Its images travel in the same frame, and a
+ * link that stalls and then flushes delivers it late: a wait that ends first reports a message the
+ * host then runs, and the person sends it again. A live host always answers (its window has 5 s),
+ * and a dead link ends the wait through the heartbeat, so this bounds only a slow delivery.
+ */
+const TURN_SEND_TIMEOUT_MS = 120_000;
 /** How long Stop waits for a host to confirm it stopped a consult. An older host never answers. */
 const CONSULT_CANCEL_TIMEOUT_MS = 10_000;
 /** The host's own consult bounds (`handleCrossAgentAsk` clamps again). */
@@ -732,6 +740,10 @@ class WsMaestroClient implements MaestroClient {
 			this.send('inference.cancel', { type: POOL_CANCEL_REQUEST, jobId }, POOL_CANCEL_RESULT),
 	};
 
+	readonly agentLink = {
+		send: (frame: AgentLinkFrame) => this.conn?.send({ ...frame }) ?? false,
+	};
+
 	readonly settings = {
 		get: (keys: readonly string[]) => this.settingsGet(keys),
 		subscribe: (
@@ -821,9 +833,15 @@ class WsMaestroClient implements MaestroClient {
 			return this.fail(method, 'pairing-revoked', error.message);
 		}
 		if (error instanceof ConnectionClosedError) {
-			return error.closedByCaller
-				? this.fail(method, 'host-unavailable', 'The client was closed.')
-				: this.fail(method, 'host-lost', 'The connection to the Maestro desktop dropped.');
+			// The request was on its way in both cases, so the host may have acted on it: never
+			// `host-unavailable`, which tells the person that nothing was sent.
+			return this.fail(
+				method,
+				'host-lost',
+				error.closedByCaller
+					? 'It was closed before the host answered.'
+					: 'The connection to the Maestro desktop dropped.'
+			);
 		}
 		return this.fail(method, 'failed', error instanceof Error ? error.message : String(error));
 	}
@@ -1152,6 +1170,7 @@ class WsMaestroClient implements MaestroClient {
 		const conn = new BridgeConnection({
 			...(endpoint ? { endpoint } : { userDataDir: this.options.userDataDir }),
 			strictReplies: true,
+			waitWhileReceiving: true,
 			query,
 			WebSocketImpl: this.options.WebSocketImpl,
 			onFrame: (frame) => this.onFrame(attempt, conn, frame),
@@ -1339,6 +1358,10 @@ class WsMaestroClient implements MaestroClient {
 	}
 
 	private handleFrame(frame: Reply): void {
+		if (isAgentLinkFrame(frame)) {
+			this.emit({ type: 'agentLink.frame', frame });
+			return;
+		}
 		switch (frame.type) {
 			case 'bridge.event':
 				this.handleBridgeEvent(
@@ -1726,14 +1749,26 @@ class WsMaestroClient implements MaestroClient {
 		}
 	}
 
-	/** A ping per interval; silence after one means the host is gone. Any frame ends the wait. */
+	/** A ping per interval; silence after one means the host is gone. */
 	private heartbeat(): void {
 		if (!this.conn || this.state !== 'connected') return;
 		this.conn.send({ type: 'ping' });
-		if (this.silenceTimer) return;
+		if (!this.silenceTimer) this.awaitBytes(this.conn);
+	}
+
+	/**
+	 * Any frame ends the wait. So does part of one: on a slow link a large frame takes longer than
+	 * the timeout to arrive, and dropping the link would only start the same transfer again.
+	 */
+	private awaitBytes(conn: BridgeConnection): void {
+		const seenBytes = conn.bytesReceived;
 		this.silenceTimer = unref(
 			setTimeout(() => {
 				this.silenceTimer = undefined;
+				if (conn.bytesReceived > seenBytes) {
+					this.awaitBytes(conn);
+					return;
+				}
 				this.handleDrop('The Maestro desktop stopped answering.');
 			}, this.heartbeatTimeoutMs)
 		);
@@ -1836,7 +1871,7 @@ class WsMaestroClient implements MaestroClient {
 	private handleDrop(reason: string): void {
 		if (this.closedByCaller || this.state !== 'connected') return;
 		this.stopTimers();
-		this.conn?.disconnect();
+		this.conn?.disconnect({ lost: true });
 		this.conn = undefined;
 		this.hostInfo = undefined;
 		this.state = 'reconnecting';
@@ -2482,6 +2517,8 @@ class WsMaestroClient implements MaestroClient {
 		// `MAESTRO_HOSTED_TURN`, as `maestro-cli host` runs every turn.
 		message.hostedTurn = true;
 		if (input.held === true) message.held = true;
+		if (input.automated === true) message.automated = true;
+		if (input.consultChain) message.consultChain = input.consultChain;
 		if (input.agentContext || input.agentNotes) {
 			// A host too old to take the two fields would drop them, and the turn would answer
 			// without a consult's replies. It gets them in the message instead, as an SSH turn's
@@ -2502,21 +2539,16 @@ class WsMaestroClient implements MaestroClient {
 		}
 
 		const turnEndSeqAtSend = this.turnEndSeq;
-		const sent = await this.send('turns.send', message, 'enqueue_command_result');
+		const sent = await this.send('turns.send', message, 'enqueue_command_result', {
+			timeoutMs: Math.max(this.requestTimeoutMs, TURN_SEND_TIMEOUT_MS),
+		});
 		if (!sent.ok)
 			return {
 				ok: false,
 				error: {
 					...sent.error,
 					dispatchId,
-					...(['timeout', 'host-lost'].includes(sent.error.code)
-						? {
-								unknown: true,
-								message:
-									sent.error.message +
-									' Reconcile with the same dispatchId; do not resend with a new ID.',
-							}
-						: {}),
+					...(['timeout', 'host-lost'].includes(sent.error.code) ? { unknown: true } : {}),
 				},
 			};
 		const admission = sent.value.admission as PianolaDispatchReceipt | undefined;
@@ -2529,8 +2561,7 @@ class WsMaestroClient implements MaestroClient {
 					dispatchId,
 					admission,
 					unknown: true,
-					message:
-						'Queue admission unknown. Reconcile with the same dispatchId; do not resend with a new ID.',
+					message: 'The Maestro desktop could not confirm that it took the message.',
 				},
 			};
 		const checked = this.checkResult('turns.send', sent.value);
@@ -3129,7 +3160,20 @@ class WsMaestroClient implements MaestroClient {
 		if (refused) return refused;
 		const checked = validateGoalRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
-		const { goal, exitCriteria, maxIterations, persistHours, model, effort, runOn } = checked.value;
+		const { goal, exitCriteria, verifyCommand, maxIterations, persistHours, model, effort, runOn } =
+			checked.value;
+		// An older host would drop the command and report work nobody checked as done.
+		if (verifyCommand) {
+			const capabilities = await this.hostCapabilities(method);
+			if (!capabilities.ok) return capabilities;
+			if (!capabilities.value.includes('goal-verify')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'The host does not support a verify command, so nothing would check the result. Update Maestro there, or remove the command.'
+				);
+			}
+		}
 		return this.sendChecked(
 			method,
 			{
@@ -3137,6 +3181,7 @@ class WsMaestroClient implements MaestroClient {
 				sessionId: agentId,
 				goal,
 				...(exitCriteria ? { exitCriteria } : {}),
+				...(verifyCommand ? { verifyCommand } : {}),
 				...(maxIterations !== undefined ? { maxIterations } : {}),
 				...(typeof persistHours === 'number' ? { persistHours } : {}),
 				...(model ? { model } : {}),
@@ -3387,6 +3432,13 @@ class WsMaestroClient implements MaestroClient {
 			}
 			if (input.agentRun.shell && !capabilities.value.includes('shell-command')) {
 				return this.fail(method, 'unsupported', SHELL_COMMAND_UNSUPPORTED);
+			}
+			if (input.agentRun.shell?.goalVerify && !capabilities.value.includes('goal-verify')) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host is too old to run a verify command. Update Maestro on it.'
+				);
 			}
 		}
 		const timeoutMs = input.agentRun

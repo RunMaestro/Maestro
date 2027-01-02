@@ -27,6 +27,7 @@ import { installHostedLaunchGuard } from '../../../main/utils/hosted-launch-guar
 import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers/mockSession';
 import type { AgentDetector } from '../../../main/agents';
 import type { AgentConfig } from '../../../main/agents';
+import type { ProcessManagerEvents, TurnSettlement } from '../../../main/process-manager/types';
 import type { SshRemoteSettingsStore } from '../../../main/utils/ssh-remote-resolver';
 import type { SshRemoteConfig } from '../../../shared/types';
 
@@ -106,7 +107,7 @@ function createMockProcessManager(): GroomingProcessManager & {
 	_handlers: Map<string, ((...args: unknown[]) => void)[]>;
 	_lastSpawnConfig: Record<string, unknown> | null;
 	_emitData: (sessionId: string, data: string) => void;
-	_emitExit: (sessionId: string, code: number) => void;
+	_emitExit: (...args: Parameters<ProcessManagerEvents['exit']>) => void;
 	_emitError: (sessionId: string, error: unknown) => void;
 } {
 	const handlers = new Map<string, ((...args: unknown[]) => void)[]>();
@@ -118,9 +119,9 @@ function createMockProcessManager(): GroomingProcessManager & {
 			const fns = handlers.get('data') || [];
 			for (const fn of fns) fn(sessionId, data);
 		},
-		_emitExit(sessionId: string, code: number) {
+		_emitExit(...args) {
 			const fns = handlers.get('exit') || [];
-			for (const fn of fns) fn(sessionId, code);
+			for (const fn of fns) fn(...args);
 		},
 		_emitError(sessionId: string, error: unknown) {
 			const fns = handlers.get('agent-error') || [];
@@ -991,6 +992,56 @@ describe('groomContext', () => {
 		expect((rejection as Error).name).toBe('Error');
 	});
 
+	describe('a reply in a turn the provider flagged as an error', () => {
+		const flagged = {
+			type: 'unknown',
+			message: 'the whole reply',
+			parsedJson: { type: 'result', subtype: 'success', is_error: true, result: 'the whole reply' },
+		};
+		const run = (error: unknown, acceptFlaggedReply?: (reply: string) => boolean) => {
+			mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
+				const sessionId = config.sessionId as string;
+				queueMicrotask(() => {
+					mockPM._emitData(sessionId, 'narration');
+					mockPM._emitError(sessionId, error);
+					mockPM._emitExit(sessionId, 1);
+				});
+				return { pid: 12345, success: true };
+			});
+			return groomContext(
+				{
+					projectRoot: '/project',
+					agentType: 'claude-code',
+					prompt: 'summarize',
+					acceptFlaggedReply,
+				},
+				mockPM,
+				createMockAgentDetector(agent)
+			);
+		};
+
+		it('resolves with that reply alone when the caller accepts it', async () => {
+			const accept = vi.fn(() => true);
+			const result = await run(flagged, accept);
+			expect(accept).toHaveBeenCalledWith('the whole reply');
+			expect(result.response).toBe('the whole reply');
+			expect(getActiveGroomingSessionCount()).toBe(0);
+		});
+
+		it('rejects when the caller refuses it, or set no check', async () => {
+			await expect(run(flagged, () => false)).rejects.toThrow('Grooming error: the whole reply');
+			await expect(run(flagged)).rejects.toThrow('Grooming error: the whole reply');
+		});
+
+		it('never offers an error that carries no result envelope', async () => {
+			const accept = vi.fn(() => true);
+			await expect(run({ type: 'auth_expired', message: 'Sign in' }, accept)).rejects.toThrow(
+				'Grooming error: Sign in'
+			);
+			expect(accept).not.toHaveBeenCalled();
+		});
+	});
+
 	it('uses custom timeout when provided', async () => {
 		const detector = createMockAgentDetector(agent);
 
@@ -1034,35 +1085,104 @@ describe('groomContext', () => {
 		expect(mockPM.kill).toHaveBeenCalledWith(sessionId);
 	});
 
-	it('resolves with content on timeout when response buffer has data', async () => {
-		const detector = createMockAgentDetector(agent);
+	describe('when the answer counts as complete', () => {
+		const PART = 'The first half of a long answer. '.repeat(10);
+		const REST = 'And the second half of it.';
 
-		// Override spawn to emit some data but never exit
-		mockPM.spawn = vi.fn((config: Record<string, unknown>) => {
-			(mockPM as any)._lastSpawnConfig = config;
-			const sessionId = config.sessionId as string;
-			setTimeout(() => {
-				mockPM._emitData(
-					sessionId,
-					'partial content that is long enough to pass the min check '.repeat(3)
-				);
-			}, 10);
-			return { pid: 12345, success: true };
+		/** Start a turn whose process does only what the test tells it to. */
+		const start = async (timeoutMs = 60_000) => {
+			vi.useFakeTimers();
+			const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 12345, success: true });
+			const settled = vi.fn();
+			const turn = groomContext(
+				{ projectRoot: '/project', agentType: 'claude-code', prompt: 'summarize', timeoutMs },
+				mockPM,
+				createMockAgentDetector(agent)
+			).then(
+				(result) => ({ result, error: undefined }),
+				(error: Error) => ({ result: undefined, error })
+			);
+			void turn.then(settled);
+			await vi.advanceTimersByTimeAsync(0);
+			return { sessionId: spawn.mock.calls[0][0].sessionId, turn, settled };
+		};
+
+		afterEach(() => {
+			const pendingTimers = vi.getTimerCount();
+			vi.restoreAllMocks();
+			vi.useRealTimers();
+			// Whatever ended the turn, nothing of it may stay behind.
+			for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+			expect(getActiveGroomingSessionCount()).toBe(0);
+			expect(pendingTimers).toBe(0);
 		});
 
-		const result = await groomContext(
-			{
-				projectRoot: '/project',
-				agentType: 'claude-code',
-				prompt: 'summarize',
-				timeoutMs: 200,
-			},
-			mockPM,
-			detector
-		);
+		it('waits through a pause and returns the whole answer', async () => {
+			const { sessionId, turn, settled } = await start();
+			mockPM._emitData(sessionId, PART);
+			await vi.advanceTimersByTimeAsync(45_000);
+			expect(settled).not.toHaveBeenCalled();
 
-		expect(result.response.length).toBeGreaterThan(0);
-		expect(result.completionReason).toContain('timeout with content');
+			mockPM._emitData(sessionId, REST);
+			mockPM._emitExit(sessionId, 0, undefined, { outcome: 'completed', answerCaptured: true });
+
+			expect((await turn).result).toMatchObject({
+				response: PART + REST,
+				completionReason: 'process exited with code 0',
+			});
+			expect(mockPM.kill).not.toHaveBeenCalled();
+		});
+
+		it('accepts a clean exit of a provider that sends no explicit end', async () => {
+			const { sessionId, turn } = await start();
+			mockPM._emitData(sessionId, PART);
+			mockPM._emitExit(sessionId, 0, undefined, {
+				outcome: 'completed-with-warning',
+				answerCaptured: true,
+			});
+			expect((await turn).result?.response).toBe(PART);
+		});
+
+		it.each([
+			['a partial answer', PART, 'Grooming timed out before the answer was complete'],
+			['no answer', '', 'Grooming timed out with no response'],
+		])('fails and stops the process at the deadline with %s', async (_name, text, message) => {
+			const { sessionId, turn } = await start(30_000);
+			if (text) mockPM._emitData(sessionId, text);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect((await turn).error?.message).toBe(message);
+			expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(sessionId);
+		});
+
+		it.each<[string, [number, number?, TurnSettlement?], string]>([
+			[
+				'a failed exit',
+				[1, undefined, { outcome: 'completed-with-warning', answerCaptured: true }],
+				'Grooming error: the agent exited with code 1 before it finished',
+			],
+			['a failed exit with no settlement', [3], 'exited with code 3 before it finished'],
+			['a signal', [0, 15], 'Grooming error: the agent was terminated before it finished'],
+			[
+				'a crash the exit code hides',
+				[0, undefined, { outcome: 'crashed', answerCaptured: true }],
+				'Grooming error: the agent exited with code 0 before it finished',
+			],
+		])('fails on %s instead of returning part of an answer', async (_name, exit, message) => {
+			const { sessionId, turn } = await start();
+			mockPM._emitData(sessionId, PART);
+			mockPM._emitExit(sessionId, ...exit);
+			const { error } = await turn;
+			expect(error).toBeInstanceOf(GroomingAgentError);
+			expect(error).toMatchObject({ agentErrorType: 'agent_crashed' });
+			expect(error?.message).toContain(message);
+		});
+
+		it('reports a turn stopped from outside as cancelled', async () => {
+			const { sessionId, turn } = await start();
+			mockPM._emitData(sessionId, PART);
+			mockPM._emitExit(sessionId, 0, undefined, { outcome: 'interrupted', answerCaptured: true });
+			expect((await turn).error?.message).toBe('Grooming cancelled by user');
+		});
 	});
 
 	it('sets correct spawn config fields', async () => {
@@ -1223,37 +1343,35 @@ describe('groomContext', () => {
 				}
 			);
 
-			it.each(['idle', 'deadline'] as const)(
-				'stops the file reader on %s completion',
-				async (reason) => {
-					vi.useFakeTimers();
-					const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 12345, success: true });
-					const pending = groomContext(
-						{
-							projectRoot: path.resolve('project'),
-							agentType: 'grok',
-							prompt: 'private input',
-							timeoutMs: reason === 'idle' ? 20_000 : 100,
-							sessionSshRemoteConfig: { enabled: ssh, remoteId: SSH_REMOTE.id },
-							sshStore: createSshStore(),
-						},
-						mockPM,
-						createMockAgentDetector(agent)
-					);
-					await vi.advanceTimersByTimeAsync(0);
-					const config = spawn.mock.calls[0][0];
-					expect(config.promptArtifact?.owner).toBe(ssh ? 'remote' : 'local');
-					mockPM._emitData(config.sessionId, 'response '.repeat(20));
-					await vi.advanceTimersByTimeAsync(reason === 'idle' ? 6_000 : 100);
-					expect(await pending).toMatchObject({
-						completionReason: `${reason === 'idle' ? 'idle' : 'overall'} timeout with content`,
-					});
-					expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(config.sessionId);
-					for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
-					expect(getActiveGroomingSessionCount()).toBe(0);
-					expect(vi.getTimerCount()).toBe(0);
-				}
-			);
+			it('stops the file reader at the deadline', async () => {
+				vi.useFakeTimers();
+				const spawn = vi.spyOn(mockPM, 'spawn').mockReturnValue({ pid: 12345, success: true });
+				const pending = groomContext(
+					{
+						projectRoot: path.resolve('project'),
+						agentType: 'grok',
+						prompt: 'private input',
+						timeoutMs: 100,
+						sessionSshRemoteConfig: { enabled: ssh, remoteId: SSH_REMOTE.id },
+						sshStore: createSshStore(),
+					},
+					mockPM,
+					createMockAgentDetector(agent)
+				);
+				await vi.advanceTimersByTimeAsync(0);
+				const config = spawn.mock.calls[0][0];
+				expect(config.promptArtifact?.owner).toBe(ssh ? 'remote' : 'local');
+				mockPM._emitData(config.sessionId, 'response '.repeat(20));
+				const rejected = expect(pending).rejects.toThrow(
+					'Grooming timed out before the answer was complete'
+				);
+				await vi.advanceTimersByTimeAsync(100);
+				await rejected;
+				expect(mockPM.kill).toHaveBeenCalledExactlyOnceWith(config.sessionId);
+				for (const handlers of mockPM._handlers.values()) expect(handlers).toHaveLength(0);
+				expect(getActiveGroomingSessionCount()).toBe(0);
+				expect(vi.getTimerCount()).toBe(0);
+			});
 		});
 
 		it.each(['ssh', 'spawn'] as const)(

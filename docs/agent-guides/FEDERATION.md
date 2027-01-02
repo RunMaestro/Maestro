@@ -125,6 +125,14 @@ A disconnect or removal of the SSH configuration leaves the last known rows in p
 
 Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
 
+## The host on this computer
+
+A desktop opened beside a headless host (**Open alongside** in the hand-over window, or `--attach-host`) shows that host as a linked station with the ID `local:host`. `claimStartupDataDir()` moves the app to its own profile, so the host stays the only writer of its data directory. `localHostStation()` is synthesized at start and never stored with the paired stations, and `acquireLocalHostLease()` reads the host's port from its discovery file.
+
+Its rows carry no station SSH configuration: the files, git, and terminals are on this computer. A row keeps the SSH configuration that the host itself uses. The ID does not start with `paired:`, so the refusals for paired stations do not apply.
+
+An agent record made in the attached profile would disappear when the window takes the host over. Every path that creates an agent asks `isAttachedToHost()` or `refuseAgentOutsideHost()` first (`src/renderer/services/attachedHost.ts`). A new path must do the same.
+
 ## Terminals on a paired station
 
 A station paired without SSH has no terminal tab. `stationTerminalRefusal()` names the host, and every path that would create a tab asks it first: Cmd+J and the tab menu (`tabStore.createTerminalTab`), the mode toggle, tiling, a code block's Run button, and `maestro-cli open-terminal`. Main refuses `process:spawnTerminalTab` for such an agent as well, because a local shell would be on the wrong computer.
@@ -137,6 +145,30 @@ A real terminal there is **not built, and waits for the maintainer's decision**.
 4. **Visible on the host:** the host lists the open remote terminals by device, logs each open and close (never the content), and can end one. Removing the device ends its shells at once.
 
 The open question is item 2: use the approval that pairing already gives, or ask for terminals separately. Asking separately is the safer choice, and stations that are paired today would have to turn it on.
+
+## Browser tabs through a paired station
+
+`/tcp` on the paired connection (`src/main/web-server/routes/pairedTcpRoute.ts`) opens TCP connections from the host for the conductor's browser tabs. The **host** decides, in its main process:
+
+1. **Host switch, per paired device:** `networkAccess` on the record in `PairedDevices` (`lite-paired-devices.json`). Federation decision: **machine**, and it belongs to the host. It is no agent or tab setting, it never crosses the wire, and a conductor only learns it from a refusal (`TCP_NETWORK_OFF_CLOSE_CODE`). Absent means off, so a pairing made before the switch gains nothing by an update. A new Federation pairing starts with it on, because the approval text names it.
+2. **Who may change it:** the desktop window (`remoteAccess:*` is desktop-only IPC) and the local CLI. The CLI's `on` asks the person at the host in a native dialog, because a paired conductor can make an agent on the host run that command. Do not add a path that skips the question.
+3. **Off cuts open tunnels:** `PairedDevices.onReduced()` makes each open socket check again at once. A poll every 2 seconds catches the rest.
+4. **Link-local and metadata addresses** are refused after the host resolved the name, and the connection goes to the address that was checked (`checkedLookup()` in `src/main/browser-tunnel/address-filter.ts`), so DNS rebinding does not get through. Over SSH, `sshd` resolves names, so only a literal address can be refused there.
+5. **The log** has one line for each open and each refusal: device, target, result. Never a URL, a path, or content.
+
+The switch limits browser tabs only. A peer that may run agents can still reach the network through one.
+
+## Linked agents (every agent, both directions)
+
+`src/shared/agentLinks.ts` is the wire, `AgentLinkService` (`src/main/federation/agent-links.ts`) is both ends of it, and `agent-links-runtime.ts` wires it to the app. Three frames (`agent_link_state`, `_request`, `_reply`) share the paired socket.
+
+1. **Two switches, one per owner.** `agentLink` on the record in `PairedDevices` (the approving computer) and on `PairedStationConfig` (the pairing one). Federation decision: **machine**. Neither crosses the wire as a setting: a side says only whether it is on. Absent is off, and pairing never sets it.
+2. **The receiver decides.** `run()` reads its own switch and its own live agent list on each request. What the other side claims opens nothing. Do not add a path that trusts the frame.
+3. **Nothing is shared until both are on**, agent names included, and nothing of the other computer is stored: the list lives as long as the connection.
+4. **Who may change it:** the desktop window and the local CLI. The CLI's `on` asks the person in a native dialog (`HostAccess.askOwner()`, shared with network access).
+5. **Who may speak:** a socket admitted as a paired Federation device (`messageHandlers/agentLinks.ts`), by its credential. The station side reads frames only from the client it dialed (`PeerMirrorService`).
+6. **The budget.** `admitCliConsult()` spends where the caller runs, and the chain travels in the call. A request without one is refused.
+7. **The prompt.** `resolvePeerRosterForPrompt()` takes the linked agents as its last argument and adds them with source `link`. They are in no stored grant, so the Peers tab and the Delegation Graph do not show them. All three prompt builders pass them, and none does for an SSH agent, whose shell cannot reach this desktop.
 
 ## acappella: consult, delegation, peers, and the other branch-only settings
 
@@ -161,7 +193,8 @@ How the branch-only semantics are met:
 
 - **Edit Agent tabs and panels acappella adds**: each field in them is a row in `AGENT_PATCH_FEDERATION` (or `HOSTED_SETTINGS_NOT_YET_SYNCED`), and the hosted agent's normal Edit Agent saves them onto its record for the settings sync to send.
 - **Peer grants name agent ids.** The sync compares a pointer's rows in the host's ids (`splitPeerRowsForHost()`, `buildLiftPeerIdMap()`): a row for an agent lifted to the same host is rewritten to its host id, a row for an agent the host holds is kept, and a row for any other agent is never sent and stays on the pointer. A pull writes the host's rows back in local ids and keeps those rows (`peerRowsFromHost()`). A lift rewrites the rows in its follow-up patch (`liftFollowUpPatch(agent, peerIds)`); when the other end is lifted later, the next sync sends the row. Edit Agent marks a row the host cannot honor (`PeerAgentsSection` `rowNotice`), and its Peers picker adds the host's own agents.
-- **Delegation and consults from a hosted agent's turn.** Both hosts stamp `MAESTRO_HOSTED_TURN=1` on a hosted agent's turn through one helper, `hostedTurnEnv()` (`lift-pointer.ts`): `assembleTurn()` for every turn `maestro-cli host` runs, and the desktop for a turn that arrived over the client protocol (a queued item marked `hostedTurn`). `maestro-cli ask` and `dispatch` inside such a turn refuse a target the host does not hold, or a `peer:agent` route, with `hostedTurnTargetRefusal()` (`TARGET_OFF_HOST`).
+- **Delegation and consults from a hosted agent's turn.** Both hosts stamp `MAESTRO_HOSTED_TURN=1` on a hosted agent's turn through one helper, `hostedTurnEnv()` (`lift-pointer.ts`): `assembleTurn()` for every turn `maestro-cli host` runs, and the desktop for a turn that arrived over the client protocol (a queued item marked `hostedTurn`). `maestro-cli ask` and `dispatch` inside such a turn take a `peer:agent` route when the host has that peer. A target on a [linked computer](#linked-agents-every-agent-both-directions) works too, which is how such a turn delegates back to the computer that sent it. They refuse an id the host cannot resolve with `hostedTurnTargetRefusal()`, and a peer it does not have with `hostedTurnPeerRefusal()` (`peer-resolver.ts`), both as `TARGET_OFF_HOST`. A peer that is set up but ambiguous, opted out or down keeps its own `PEER_*` code.
+- **The consult chain crosses hosts.** A peer `ask` or `dispatch` sends `consultChain` with the message, and the host puts it in the turn's environment: the desktop as for a local dispatch, `maestro-cli host` through `TurnInput.consultChain`. A desktop that passes a prompt or consult on to a hosted agent sends the chain on too (`sendHostedTurn()`, `askMirrorConsult()`). Each machine counts the chain in its own ledger against its own limit. That is what stops two hosts handing work back and forth without end, so never drop the field on a peer path.
 - **The delegation summary card is the transcript owner's.** It is no agent setting: the `delegation-summary` task is this machine's Models choice (`machine`). The desktop whose exit listener ends the turn writes the card, and a hosted agent's card reaches its conductors as a transcript entry, the way the hand-off pill does. `maestro-cli host` has no dispatch callbacks, so no cascade ever completes there.
 - **Model pickers.** A hosted agent's Edit Agent and composer discover models on its SSH remote, the host's machine, which its lifted pointer still carries.
 
@@ -199,6 +232,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
 - **The environment and account of an agent whose turns a host runs:** `turnHostPointer()` in `src/shared/executionTarget.ts`; `resolveHostedAgentEnvironment()`, `hostEnvironmentNote()` in `src/shared/agentEnvironment.ts`; `hostedAgentAccountEnv()` in `src/shared/providerProfiles.ts`
+- **Which machine an agent's browser tabs load through (the SSH / paired-host tunnel):** `browserRouteOf()`, `runsOnAnotherMachine()` in `src/shared/browserTunnel.ts`; `prepareBrowserPartition()` in `src/main/browser-tunnel/index.ts`; `useBrowserTunnel()` in `src/renderer/hooks/browser/useBrowserTunnel.ts`
+- **Whether a browser tunnel may open an address, and connecting to what was checked:** `checkedLookup()`, `isBlockedTunnelAddress()`, `isBlockedTunnelHost()` in `src/main/browser-tunnel/address-filter.ts`; the host's per-device switch is `PairedDevices.setNetworkAccess()` in `src/main/lite/pairing/paired-devices.ts`
 - **Whether a tab's failed message goes again by itself (here or on its host):** `useTabRetrying()`, `useHostRetriesTab()` in `src/renderer/hooks/agent/useTabRetrying.ts`
 - **Finding the `maestro-cli host` on an SSH remote (Federation):** `discoverRemoteHost()`, `startRemoteHost()`, `buildRemoteMaestroCliScript()`, `buildRemoteScriptArgs()` in `src/shared/maestro-lib/client/remote-discovery.ts`
 - **Forwarding a Federation remote's host to the laptop:** `getSshForwardManager().acquire(remote)`, `SshForwardLease.setBackoffCeiling()`, `buildSshForwardMasterArgs()`, `buildSshMuxArgs()`, `buildSshForwardArgs()` in `src/shared/maestro-lib/client/ssh-forward.ts`
@@ -221,7 +256,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a hosted agent's settings on its host (Federation):** `planLiftedSettingsSync()`, `liftFollowUpPatch()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`; `startLiftedAgentSettingsSync()` in `src/renderer/services/liftedAgentSettingsSync.ts`
 - **Where a hosted agent's setting lives (Federation badges):** `describeFederationField()`, `splitPeerRowsForHost()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`; `<FederationFieldBadge>` in `src/renderer/components/HostedAgentSettings/FederationFieldBadge.tsx`
 - **Naming the computer a message was sent from:** `sentFromFields()`, `originHostFields()` in `src/renderer/services/thisComputer.ts`; `isSharedConversation()` in `src/renderer/utils/logEntries.ts`; `<OriginHostPill>` in `src/renderer/components/ui/OriginHostPill.tsx`
-- **A `peer:agent` target on the CLI (Federation):** `routeAgentTarget()`, `resolvePeerAgent()`, `withPeerAgent()`, `connectPeer()`, `listHostAgents()`, `listFederationPeers()`, `findPeerRemote()`, `peerIdFor()`, `watchPeerConnection()`, `liftedPeerTarget()`, `hostCallError()` in `src/cli/services/peer-resolver.ts`
+- **A `peer:agent` target on the CLI (Federation):** `routeAgentTarget()`, `hostedTurnPeerRefusal()`, `isKnownPeer()`, `resolvePeerAgent()`, `withPeerAgent()`, `connectPeer()`, `listHostAgents()`, `findPeerRemote()`, `peerIdFor()`, `watchPeerConnection()` in `src/cli/services/peer-resolver.ts`
+- **Agents on a linked computer (every agent, both directions):** `AgentLinkService` in `src/main/federation/agent-links.ts`; `shareableAgents()` in `src/main/federation/agent-links-runtime.ts`; `findLinkedAgent()` in `src/shared/agentLinks.ts`; `callLinkedAgent()` in `src/cli/services/linked-agents.ts`
 - **Connecting to a Federation peer's host (CLI and desktop):** `connectPeerClient()`, `federationPeersOf()`, `peerIdFor()`, `peerForwardError()`, `watchPeerConnection()`, `PeerConnectError` in `src/shared/maestro-lib/client/peer-connection.ts`
 - **Driving a Federation peer's agent (CLI and desktop):** `runPeerAgentAction()`, `parsePeerAgentAction()` in `src/shared/maestro-lib/client/peer-actions.ts`; `PeerMirrorService.act()` in `src/main/federation/`
 - **An agent's run settings on its host (Additional Directories, resilience, Codex auto reset, Cyber Access):** `AGENT_RUN_SETTINGS`, `runSettingsProblem()` in `src/shared/maestro-lib/agents/run-settings.ts`; `liftSyncValueText()` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`

@@ -37,11 +37,13 @@ import {
 import { REFUSAL_LOG_CONTEXT, type ModelRefusal } from '../../modelRefusal';
 import type { RefusalOutcome } from '../../stats-types';
 import type { AgentError, ToolType } from '../../types';
+import type { RefusalChain } from '../../refusalSideStep';
 import { runningTurnMessageIndex, userTurnSpan } from '../agents/rules';
 import {
 	withSteeredText,
 	type RefusalSideStep,
 	type RefusalSideStepDecision,
+	type RefusalSteps,
 	type RefusedExchangeRemoval,
 } from '../refusal/side-step';
 import {
@@ -66,6 +68,8 @@ export interface RetryItem {
 	agentContext?: string;
 	/** Asked again on the Refusal model already. */
 	refusalReask?: boolean;
+	/** The Refusal models it was asked on, this one included. */
+	refusalChain?: RefusalChain;
 	/** Sent in a provider session of its own. */
 	detachedSession?: boolean;
 	paused?: boolean;
@@ -109,8 +113,11 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		shareAccount(sessionId: string, otherId: string): boolean;
 		/** Hear about every change to an agent. Undefined when the host cannot tell. */
 		onChange(listener: () => void): (() => void) | undefined;
-		/** Why nothing may be sent to the agent now: never again, or not for `waitMs`. */
-		resendHold(sessionId: string): 'closed' | { waitMs: number } | null;
+		/**
+		 * Why nothing may be sent to the agent now: never again, or not for `waitMs`. `byUser` is
+		 * the person's own Try Now, which a host may let through a hold on automatic retries.
+		 */
+		resendHold(sessionId: string, byUser: boolean): 'closed' | { waitMs: number } | null;
 	};
 	queue: {
 		read(sessionId: string): readonly Item[];
@@ -179,11 +186,15 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 			sent: Item | undefined,
 			refusal: ModelRefusal
 		): RefusalSideStepDecision<Item>;
-		/** Why the Refusal model cannot answer now, or undefined when it can. */
+		/**
+		 * Why a Refusal model cannot answer now, or undefined when it can. `last` when no
+		 * other model follows, so it is worth a longer wait.
+		 */
 		modelProblem(
 			sessionId: string,
 			tabId: string,
-			step: RefusalSideStep<NonNullable<Item['turnSettings']>>
+			step: RefusalSideStep<NonNullable<Item['turnSettings']>>,
+			last: boolean
 		): Promise<string | undefined>;
 		/** Take the refused message and the refusal out of the session and the tab. */
 		remove(
@@ -191,12 +202,19 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 			tabId: string,
 			step: RefusalSideStep<NonNullable<Item['turnSettings']>>
 		): Promise<RefusedExchangeRemoval>;
-		/** Put the person's message back, with the pill when it is asked again. */
+		/**
+		 * Put the person's message back, with the pill when it is asked again. `settings`
+		 * is what it is asked on, for a host that keeps the tab there.
+		 */
 		restore(
 			sessionId: string,
 			tabId: string,
 			message: Extract<RefusedExchangeRemoval, { ok: true }>['message'],
-			reask?: { itemId: string; pill: RefusalSideStep['pill'] }
+			reask?: {
+				itemId: string;
+				pill: RefusalSideStep['pill'];
+				settings: NonNullable<Item['turnSettings']>;
+			}
 		): void;
 		/** Say in the tab why the refusal stands. */
 		noteStands(sessionId: string, tabId: string, reason: string, explanation?: string): void;
@@ -553,7 +571,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		const existing = getRetry(keyFor(sessionId, tabId));
 		if (existing) {
 			if (existing.status !== 'scheduled') return false;
-			retryNow(sessionId, tabId);
+			retryEarly(sessionId, tabId);
 			return true;
 		}
 		return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
@@ -577,16 +595,20 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	 */
 	function replayItem(entry: Entry, item: Item): Item {
 		if (entry.refusal) {
-			const { settings, excerpt } = entry.refusal.step;
+			const { settings, excerpt, chain } = entry.refusal.steps[0];
 			return {
 				...item,
 				refusalReask: true,
+				refusalChain: chain,
 				turnSettings: settings,
+				// The last re-ask may have carried an excerpt in a session of its own.
+				detachedSession: undefined,
+				agentContext: chain.ownContext,
 				...(excerpt !== undefined
 					? {
 							detachedSession: true,
 							// The item may bring agent-only text of its own, which has not been cleaned.
-							agentContext: [excerpt, item.agentContext && redactForModel(item.agentContext).text]
+							agentContext: [excerpt, chain.ownContext && redactForModel(chain.ownContext).text]
 								.filter(Boolean)
 								.join('\n\n'),
 						}
@@ -697,20 +719,24 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		finishRetryEntry(entry, 'stopped');
 	}
 
-	/** Fire a scheduled retry now: mark in-flight and re-run the failed work. */
-	async function fireRetry(key: string): Promise<void> {
+	/**
+	 * Fire a scheduled retry now: mark in-flight and re-run the failed work. `byUser` is a click
+	 * on Try Now, kept through a hold so the later attempt is still the person's own.
+	 */
+	async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 		const entry = getRetry(key);
 		if (!entry) {
 			removeEntry(key);
 			return;
 		}
-		const hold = host.agents.resendHold(entry.sessionId);
+		const fireAgain = () => void fireRetry(key, { byUser });
+		const hold = host.agents.resendHold(entry.sessionId, byUser);
 		if (hold === 'closed') {
 			finishRetryEntry(entry, 'stopped');
 			return;
 		}
 		if (hold) {
-			scheduleTimer(key, hold.waitMs);
+			scheduleTimer(key, hold.waitMs, fireAgain);
 			return;
 		}
 
@@ -727,9 +753,18 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		try {
 			if (needsRepair(entry)) {
 				const repaired = entry.refusal
-					? await removeRefusalBeforeReask(key, entry, entry.refusal.step)
+					? await removeRefusalBeforeReask(key, entry, entry.refusal.steps)
 					: await compactBeforeResend(key, entry);
 				if (!repaired) return;
+				// The host can start to hold sends while the repair runs.
+				const current = getRetry(key);
+				const holdNow = host.agents.resendHold(entry.sessionId, byUser);
+				if (current && holdNow && holdNow !== 'closed') {
+					settleTab(entry.sessionId, entry.tabId);
+					setRetry(key, { ...current, status: 'scheduled' });
+					scheduleTimer(key, holdNow.waitMs, fireAgain);
+					return;
+				}
 			}
 			const snapshot = snapshots.get(key);
 			if (!snapshot) {
@@ -740,8 +775,9 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			if (held) snapshot.item = held;
 
 			// Mark the tab busy before spawn so no queue drain overtakes the resend and no ghost turn occurs.
-			const item = replayItem(entry, snapshot.item);
 			const repaired = getRetry(key);
+			// The repair settled which Refusal model answers.
+			const item = replayItem(repaired ?? entry, snapshot.item);
 			const targetBusyIsOurs = !!(repaired?.compaction?.compacted || repaired?.refusal?.removed);
 			const blocked = host.turns.begin(entry.sessionId, item, { targetBusyIsOurs });
 			if (blocked) {
@@ -918,7 +954,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			nextRetryAt: now,
 			lastMessage: refusal.explanation ?? 'The model refused this message.',
 			heldItemId: item.id,
-			refusal: { step: decision.step, removed: false },
+			refusal: { steps: decision.steps, removed: false },
 		});
 		if (refusal.eventId) refusalsAskedAgain.set(key, refusal.eventId);
 		holdFailedItemInQueue(sessionId, tabId, item);
@@ -926,8 +962,8 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		host.log.info('Side-stepping a refusal once the turn ends', REFUSAL_LOG_CONTEXT, {
 			key,
 			category: refusal.category,
-			from: decision.step.pill.fromModel,
-			to: decision.step.pill.toModel,
+			from: decision.steps[0].pill.fromModel,
+			to: decision.steps.map((step) => step.pill.toModel),
 		});
 		armRepairExitTimer(key);
 		return true;
@@ -946,37 +982,54 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 	}
 
 	/**
-	 * Swap the refused exchange for the message alone, once the Refusal model is known to
-	 * answer. Returns true when the message can be sent again.
+	 * Swap the refused exchange for the message alone, once a Refusal model is known to
+	 * answer: the first of `steps` that does. Returns true when the message can be sent again.
 	 */
 	async function removeRefusalBeforeReask(
 		key: string,
 		entry: Entry,
-		step: RefusalSideStep<NonNullable<Item['turnSettings']>>
+		steps: RefusalSteps<NonNullable<Item['turnSettings']>>
 	): Promise<boolean> {
 		const { sessionId, tabId } = entry;
 		host.tabs.markRepairing(sessionId, tabId);
 
 		// Deleting first and asking second leaves the person with neither the refusal nor an answer.
-		const problem = await host.refusal.modelProblem(sessionId, tabId, step);
-		const checked = getRetry(key);
-		if (!checked?.refusal || checked.outageId !== entry.outageId) {
-			host.log.info(
-				'Stop pressed during the readiness check; nothing removed',
-				REFUSAL_LOG_CONTEXT,
-				{
-					key,
-				}
-			);
-			return false;
+		const problems: string[] = [];
+		let step: (typeof steps)[number] | undefined;
+		for (const [index, candidate] of steps.entries()) {
+			const last = index === steps.length - 1;
+			const problem = await host.refusal.modelProblem(sessionId, tabId, candidate, last);
+			const checked = getRetry(key);
+			if (!checked?.refusal || checked.outageId !== entry.outageId) {
+				host.log.info(
+					'Stop pressed during the readiness check; nothing removed',
+					REFUSAL_LOG_CONTEXT,
+					{
+						key,
+					}
+				);
+				return false;
+			}
+			if (!problem) {
+				step = candidate;
+				setRetry(key, { ...checked, refusal: { ...checked.refusal, steps: [candidate] } });
+				break;
+			}
+			problems.push(`${candidate.pill.toModel} cannot answer now. ${problem}`);
+			host.log.warn('A Refusal model cannot answer', REFUSAL_LOG_CONTEXT, {
+				key,
+				model: candidate.pill.toModel,
+				problem,
+				next: steps[index + 1]?.pill.toModel,
+			});
+			if (last) {
+				abandonRefusalSideStep(
+					checked,
+					`Your message was not asked again and nothing was deleted. ${problems.join(' ')}`
+				);
+			}
 		}
-		if (problem) {
-			abandonRefusalSideStep(
-				checked,
-				`${step.pill.toModel} cannot answer now, so your message was not sent to it and nothing was deleted. ${problem}`
-			);
-			return false;
-		}
+		if (!step) return false;
 		host.log.info('The Refusal model answers; removing the refused exchange', REFUSAL_LOG_CONTEXT, {
 			key,
 		});
@@ -1009,7 +1062,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 			sessionId,
 			tabId,
 			removal.message,
-			itemId ? { itemId, pill: step.pill } : undefined
+			itemId ? { itemId, pill: step.pill, settings: step.settings } : undefined
 		);
 		setRetry(key, { ...current, refusal: { ...current.refusal, removed: true } });
 		host.log.info('Refused exchange removed; asking the Refusal model', REFUSAL_LOG_CONTEXT, {
@@ -1028,7 +1081,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		// Gone before the error is raised, or `noteRefusedTurnError` would mask it again.
 		removeEntry(entry.key);
 		if (entry.refusal?.error) host.raiseError(sessionId, tabId, entry.refusal.error);
-		reportRefusalNotSideStepped(sessionId, tabId, reason, entry.refusal?.step.pill.explanation);
+		reportRefusalNotSideStepped(sessionId, tabId, reason, entry.refusal?.steps[0].pill.explanation);
 	}
 
 	/**
@@ -1193,13 +1246,23 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		removeEntry(key);
 	}
 
-	/** Fire a `'scheduled'` retry immediately (ignores `'in-flight'` entries). */
-	function retryNow(sessionId: string, tabId: string): void {
+	/** Fire a `'scheduled'` retry ahead of its countdown (ignores `'in-flight'` entries). */
+	function fireScheduledRetry(sessionId: string, tabId: string, byUser: boolean): void {
 		const key = keyFor(sessionId, tabId);
 		const entry = getRetry(key);
 		if (!entry || entry.status !== 'scheduled') return;
 		clearTimer(key);
-		void fireRetry(key);
+		void fireRetry(key, { byUser });
+	}
+
+	/** The person's Try Now: fires even while the host holds automatic retries. */
+	function retryNow(sessionId: string, tabId: string): void {
+		fireScheduledRetry(sessionId, tabId, true);
+	}
+
+	/** An early retry of the host's own, once what the turn waited for is back. A hold stops it. */
+	function retryEarly(sessionId: string, tabId: string): void {
+		fireScheduledRetry(sessionId, tabId, false);
 	}
 
 	/**
@@ -1225,7 +1288,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		for (const entry of Object.values(retries)) {
 			if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
 			if (!matches(entry)) continue;
-			retryNow(entry.sessionId, entry.tabId);
+			retryEarly(entry.sessionId, entry.tabId);
 			fired += 1;
 		}
 		return fired;
@@ -1466,6 +1529,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		noteOutageCutReply,
 		isAwaitingContextCompaction,
 		retryNow,
+		retryEarly,
 		retryConnectionOutagesNow,
 		retryStartupOutagesNow,
 		cancelRecoveryForTab,

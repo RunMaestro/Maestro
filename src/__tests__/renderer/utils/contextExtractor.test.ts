@@ -954,6 +954,29 @@ describe('estimateTokenCount', () => {
 		expect(tokens).toBe(700); // input + cacheCreation (cacheRead excluded - cumulative)
 	});
 
+	it("counts a Codex tab's cache writes once", async () => {
+		const context: ContextSource = {
+			type: 'tab',
+			sessionId: 'session-1',
+			projectRoot: '/project',
+			name: 'Test',
+			logs: [],
+			agentType: 'codex',
+			usageStats: {
+				inputTokens: 700,
+				outputTokens: 50,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 300,
+				inputCacheWriteTokens: 300,
+				totalCostUsd: 0,
+				contextWindow: 200_000,
+			},
+		};
+
+		expect(estimateTokenCount(context)).toBe(1050);
+		expect(await countContextTokens(context)).toBe(1050);
+	});
+
 	it('should estimate from log content when no usage stats', () => {
 		const context: ContextSource = {
 			type: 'tab',

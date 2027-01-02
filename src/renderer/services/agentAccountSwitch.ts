@@ -8,9 +8,9 @@
  * `src/shared/providerAccountSwitch.ts`; this module reads the live inputs the
  * spawner will use and applies the result.
  *
- * Two surfaces call it - the Switch Account modal and, through that modal, the
- * quota outage card - so the env they write and the conversations they carry
- * cannot drift apart.
+ * Every surface calls it - the Switch Account modal (also opened from the quota
+ * outage card and the login prompt) and `maestro-cli account switch` - so the
+ * env they write and the conversations they carry cannot drift apart.
  */
 
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -18,9 +18,11 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
+import { latestAuthRejection, releaseSwitchedAgent } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
-import { collectSnoozedAiTabs, isSnoozedGroup } from '../utils/snoozeHelpers';
+import { mapSnoozedAiTabs } from '../utils/snoozedAiTabs';
+import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
@@ -35,7 +37,7 @@ import {
 	accountSwitchEnv,
 	type ProviderAccountIdentity,
 } from '../../shared/providerAccountSwitch';
-import type { AITab, Session, SnoozedTabEntry } from '../types';
+import type { AITab, Session } from '../types';
 
 export interface AgentAccountContext {
 	/** Why this agent cannot switch accounts, or null when it can. */
@@ -145,22 +147,37 @@ function forgetMissingConversation(tab: AITab, missing: Set<string>): AITab {
 		: tab;
 }
 
-/** Clears a missing conversation wherever a snoozed entry holds it: standalone or inside a group. */
-function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): SnoozedTabEntry {
-	if (isSnoozedGroup(entry)) {
-		return {
-			...entry,
-			members: entry.members.map((member) =>
-				member.type === 'ai'
-					? { ...member, tab: forgetMissingConversation(member.tab, missing) }
-					: member
-			),
-		};
-	}
-	return entry.type === 'ai'
-		? { ...entry, tab: forgetMissingConversation(entry.tab, missing) }
-		: entry;
+/**
+ * A save that failed after the live account moved to `accountKey` while the
+ * agent was blocked by the rejection at `blockedAt`. The live session keeps the
+ * new account, so the retry finds it already live and takes the `unchanged`
+ * path; that retry releases the agent only while that is its latest rejection.
+ */
+interface UnsavedAccountMove {
+	accountKey: string;
+	blockedAt: number;
 }
+const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
+
+/**
+ * When the login was rejected that blocks this agent now, or null when nothing
+ * blocks it. Per agent, not per outage: a rejection by the new account can join
+ * an outage that is still open.
+ */
+function blockedSince(sessionId: string): number | null {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	return session ? latestAuthRejection(sessionId, session.toolType) : null;
+}
+
+/**
+ * `repairedBlock` is when the account being left was rejected (see `blockedSince`).
+ * Null when nothing blocked the agent, or when the effective account did not change.
+ * `accountKey` is the account the agent ends on, set only for a successful move.
+ */
+type MoveResult = SwitchAgentAccountResult & {
+	repairedBlock?: number | null;
+	accountKey?: string;
+};
 
 /**
  * Point `sessionId` at `targetAccountKey`. The next turn on every tab runs on
@@ -169,6 +186,9 @@ function forgetMissingInSnoozed(entry: SnoozedTabEntry, missing: Set<string>): S
  * The agent is held for the whole switch: scheduled retries wait (see
  * `accountSwitchInFlight.ts`), and the busy check runs again after the
  * transcript copies, right before the env is written.
+ *
+ * An agent stopped by rejected credentials resumes once it is on the new
+ * account, the same way it would after a login.
  */
 export async function switchAgentAccount(
 	sessionId: string,
@@ -176,19 +196,34 @@ export async function switchAgentAccount(
 ): Promise<SwitchAgentAccountResult> {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return { ok: false, error: 'That agent no longer exists.' };
+	const pending = unsavedAccountMoves.get(sessionId);
 	const endSwitch = beginAccountSwitch(sessionId);
+	let moved: MoveResult;
 	try {
-		return await moveAgentToAccount(session, sessionId, targetAccountKey);
+		moved = await moveAgentToAccount(session, sessionId, targetAccountKey);
 	} finally {
 		endSwitch();
 	}
+	const { repairedBlock, accountKey, ...result } = moved;
+	if (!result.ok) return result;
+	unsavedAccountMoves.delete(sessionId);
+	// A pending recovery counts only for the account it was saved for. A same-account
+	// write (including the default account) still presents the login that was rejected,
+	// so it repairs nothing and the agent stays blocked.
+	const repaired =
+		repairedBlock ?? (pending?.accountKey === accountKey ? pending?.blockedAt : null);
+	// Only while that is still the agent's latest rejection: the new account can reject
+	// a turn while the save is pending, and that failure is not one the switch repaired.
+	// After the hold ends, so the replayed turn is not one the switch keeps back.
+	if (repaired != null && blockedSince(sessionId) === repaired) releaseSwitchedAgent(sessionId);
+	return result;
 }
 
 async function moveAgentToAccount(
 	session: Session,
 	sessionId: string,
 	targetAccountKey: string
-): Promise<SwitchAgentAccountResult> {
+): Promise<MoveResult> {
 	const config = getProviderProfileConfig(session.toolType);
 
 	const [providerEnv, homeDir] = await Promise.all([
@@ -216,7 +251,7 @@ async function moveAgentToAccount(
 		}));
 		const saveError = await saveAgentRecord(sessionId);
 		if (saveError) return { ok: false, error: saveError };
-		return { ok: true, unchanged: true, missingConversations: 0 };
+		return { ok: true, unchanged: true, missingConversations: 0, accountKey: target };
 	}
 	// Only a directory Maestro lists is a switch target. Anything else would point
 	// the agent at a dir with no login, and the next turn would fail to sign in.
@@ -277,6 +312,11 @@ async function moveAgentToAccount(
 		}
 	}
 
+	// Read before the account changes: a rejection during the save below comes from the
+	// new account. A default-account write that moves nothing keeps the rejected login,
+	// so it repairs nothing.
+	const repairedBlock = fromAccountKey !== target ? blockedSince(sessionId) : null;
+
 	updateSessionWith(sessionId, (s) => {
 		// The new account decides its key outright, including the default account.
 		// The env is built from the live session here, so an edit made during the
@@ -297,7 +337,9 @@ async function moveAgentToAccount(
 				: s.aiTabs,
 			snoozedTabs:
 				missing.size && s.snoozedTabs
-					? s.snoozedTabs.map((entry) => forgetMissingInSnoozed(entry, missing))
+					? s.snoozedTabs.map((entry) =>
+							mapSnoozedAiTabs(entry, (tab) => forgetMissingConversation(tab, missing))
+						)
 					: s.snoozedTabs,
 			// Both fields describe the account being left. The header's quota bars
 			// prefer the stamped snapshot key, so a stale one keeps drawing the old
@@ -310,8 +352,18 @@ async function moveAgentToAccount(
 	});
 
 	const saveError = await saveAgentRecord(sessionId);
-	if (saveError) return { ok: false, error: saveError };
-	return { ok: true, missingConversations: missing.size };
+	if (saveError) {
+		if (repairedBlock !== null && blockedSince(sessionId) === repairedBlock) {
+			unsavedAccountMoves.set(sessionId, { accountKey: target, blockedAt: repairedBlock });
+		}
+		return { ok: false, error: saveError };
+	}
+	return {
+		ok: true,
+		missingConversations: missing.size,
+		repairedBlock,
+		accountKey: target,
+	};
 }
 
 /**

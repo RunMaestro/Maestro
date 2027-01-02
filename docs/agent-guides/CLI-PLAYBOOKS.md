@@ -29,6 +29,7 @@ src/cli/
 │   ├── create-worktree.ts    # Create worktree agent off a parent via WebSocket (requires running app)
 │   ├── create-ssh-remote.ts  # Create SSH remote via disk I/O
 │   ├── goal-run.ts            # Goal-Driven Auto Run (free-text objective)
+│   ├── goal-verify.ts         # Try a goal run's verify command (the dialog's Test button)
 │   ├── list-agents.ts
 │   ├── list-groups.ts
 │   ├── list-playbooks.ts
@@ -68,6 +69,7 @@ src/cli/
 │   ├── agent-spawner.ts     # Spawn agent CLIs
 │   ├── batch-processor.ts   # Playbook (Spec-Driven) execution engine
 │   ├── goal-runner.ts       # Goal-Driven Auto Run engine (shared goalDriven core)
+│   ├── goal-verify.ts       # Runs a verify command for an agent; Ctrl+C cancels it
 │   ├── maestro-client.ts    # IPC client to running Maestro desktop app
 │   ├── maestro-bridge-errors.ts # MaestroNotRunningError / UnsupportedCommandError / CommandTimeoutError (no imports)
 │   ├── session-command.ts   # Shared helpers for desktop-driving commands (see below)
@@ -275,20 +277,27 @@ This command is lazy-loaded to avoid eager resolution of prompt templates.
 Launch a Goal-Driven Auto Run: instead of working through a checklist of documents (the `playbook` command), pursue a single free-text objective. Each iteration spawns a FRESH agent that makes one increment of progress, self-reports how far along it is via Maestro markers, and exits, repeating until the goal is reached, a deadlock is declared, the iteration limit is hit, or progress stalls.
 
 ```bash
-maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--max-iterations <n> | --persist <window>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
+maestro-cli goal-run <agent-id> "<goal>" [--exit-criteria <text>] [--verify <command>] [--max-iterations <n> | --persist <window>] [--no-history] [--json] [--verbose] [--model <model>] [--effort <effort>]
 ```
 
 Options:
 
-- `--exit-criteria <text>` - What "done" looks like and when to declare a deadlock (guides the agent; not matched automatically)
+- `--exit-criteria <text>` - What "done" looks like and when to declare a deadlock (guides the agent; not enforced)
+- `--verify <command>` - Command Maestro runs when the agent claims completion; only exit code 0 completes the run
 - `--max-iterations <n>` - Cap iterations (default: infinite, bounded by `GOAL_RUN_HARD_ITERATION_CAP`)
 - `--persist <window>` - Persist for `6h`, `12h`, `18h`, or `1d`-`7d` (stored as `persistHours`, one of `GOAL_PERSIST_HOURS_STEPS`): the run does not stop on a completion, deadlock or stall until the window closes, then ends as `completed` or `persisted`. Has no iteration cap, so it cannot be combined with `--max-iterations`. Helpers in `src/shared/goalDriven/goalPersistence.ts`
 - `--no-history` - Skip writing history entries
-- `--json` - Output as JSON Lines (events: `goal_start`, `goal_iteration_start`, `goal_iteration_complete`, `goal_complete`)
+- `--json` - Output as JSON Lines (events: `goal_start`, `goal_iteration_start`, `goal_iteration_complete`, `goal_verify_start`, `goal_verify_complete`, `goal_complete`)
 - `--verbose` - Show full prompt sent to agent on each iteration
 - `--model <model>` / `--effort <effort>` - Run-scoped model/effort override (see [Per-run model override](#per-run-model-override))
 
-Implemented by `services/goal-runner.ts` (`runGoal`), the CLI counterpart to the desktop `useGoalRunner` hook. Both drive the SAME pure engine in `src/shared/goalDriven/*` (marker parsing + exit evaluation) so CLI and desktop behave identically. Like `playbook`, it is lazy-loaded, refuses to start when the agent is busy (`services/agent-busy.ts`), and threads per-agent SSH remote + model/effort/args/env overrides into every spawn.
+Implemented by `services/goal-runner.ts` (`runGoal`), a thin adapter over the library engine `src/shared/maestro-lib/autorun/run-goal.ts` and the CLI counterpart to the desktop `useGoalRunner` hook. Both drive the SAME pure engine in `src/shared/goalDriven/*` (marker parsing, exit evaluation, verification) so CLI and desktop behave identically. A verify command runs through `runGoalVerify()` (`src/main/utils/goal-verify-runner.ts`) in both (the engine takes it as the `AutoRunDeps.verify` port); its result is stored on the iteration record, and `evaluateGoalExit()` decides from the record. Like `playbook`, it is lazy-loaded, refuses to start when the agent is busy (`services/agent-busy.ts`), and threads per-agent SSH remote + model/effort/args/env overrides into every spawn.
+
+With `--verify`, a headless run exits 0 only for `exitReason: 'completed'` and 1 for every other ending, except that a stop signal keeps its own code (130 for Ctrl+C). It tests the reason, not the event's `success`, so an ending added later fails until someone decides otherwise. That matters for `persisted`: `isSuccessfulGoalExit()` counts it as a success for History and stats, but no check passed at the end, so with `--verify` it exits 1. Without `--verify` every ending exits 0. With or without it, a run that cannot start or breaks off with an error exits 1, and `--visible` reports only whether the desktop started the run. The command sets `process.exitCode` and never calls `process.exit()` after the run, so `goal_complete` always reaches a piped stdout.
+
+### `goal-verify <agent-id> <command>`
+
+Run a verify command once, the way a goal run would, and say what the result means before a run exists. The CLI side of the dialog's **Test** button. Exits 0 whenever the check was made; `--json` prints one `goal_verify_test` line. A hosted agent's command runs on its host, from the CLI and from the button: an `agent-run` ask with `shell.goalVerify` makes the host use its own `runGoalVerify()`, with its own settings and the agent's environment there.
 
 ### `run-doc <docs...>`
 
@@ -462,7 +471,8 @@ Which source each Local Models task runs on. Implemented in `src/cli/commands/mo
 
 ```bash
 maestro-cli models assign <task-id> <off|agent-model|housekeeping-model|system-one|local:<model-id>|endpoint:<endpoint>:<model>> [--json]
-maestro-cli models map [agent|housekeeping|refusal <provider[:<agent-id>[:<model>]]|local:<model-id>|endpoint:<endpoint>:<model>>] [--json]
+maestro-cli models map [agent|housekeeping <provider[:<agent-id>[:<model>]]|local:<model-id>|endpoint:<endpoint>:<model>>] [--json]
+maestro-cli models refusal list|add <model> [--at <n>]|remove <n|model>|move <n|model> <n> [--json]
 maestro-cli models tasks [--json]
 ```
 
@@ -1164,6 +1174,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Paths, files, and strings
 
+- **Whether a goal run's completion claim is accepted (verify command):** `goalClaimNeedsCheck()`, `lastGoalVerification()`, `formatGoalVerification()` in `src/shared/goalDriven/goalVerification.ts`; run it with `runGoalVerify()` in `src/main/utils/goal-verify-runner.ts`.
 - **Asking before a CLI write that cannot be undone (`--yes`):** `confirmOrFail(question, { yes, json })` in `src/cli/utils/confirm-write.ts`, over `confirmOnTerminal()` in `src/cli/utils/confirm.ts`
 - **Reading standard input in a CLI verb:** `readStdinText()`, `readStdinIfReady(timeoutMs?)`, `isStdinTerminal()` in `src/cli/services/stdin.ts` (never a bare `fs.readFileSync(0)` for input nobody was told to pipe)
 - **The per-agent setting flags of a CLI verb (`--model`, `--env`, `--tier`, ...):** `buildConfigPatch()`, `buildSshPatch()`, `hasSshFlags()` in `src/cli/services/agent-setting-flags.ts`; peers in `peer-flags.ts`
@@ -1176,6 +1187,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **A CLI verb that needs the desktop app, when the app is absent:** `exitIfMaestroNotRunning(error, options)` / `failFromError()` in `src/cli/services/session-command.ts`, over `MaestroNotRunningError`
 - **An explicit data directory on a CLI verb (`--data-dir`):** `applyDataDirOption()`, `requireDataDirOrExit()` in `src/cli/services/data-dir-option.ts` (sets `MAESTRO_USER_DATA` so every reader agrees; never creates the folder)
+- **Clearing every error an agent shows (Left Bar Clear Error, `maestro-cli clear-error`):** `clearAgentErrors()`, `countAgentErrors()` in `src/renderer/services/agentErrors.ts`
 - **A maestro-cli verb that belongs to an Encore Feature:** `encoreCommand()`, `requireEncore()`, `requireEncoreForOptions()` in `src/cli/utils/encore-gate.ts`
 
 #### Composer, queue, and transcript
@@ -1199,6 +1211,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Un-parking an Auto Run stopped on an error:** `registerBatchResumer()`, `getBatchResumer()` in `src/renderer/services/batchResumer.ts`; `resolveAutoResumePolicy()` in `src/shared/autorunAutoResume.ts`; `scheduleAutoResume()`, `cancelPendingAutoResume()` in `src/renderer/stores/autoRunResumeStore.ts`
 - **Carrying a running Auto Run across an update restart or a confirmed quit:** `saveAutoRunsForRestart()`, `resumeAutoRunsAfterRestart()` in `src/renderer/services/autoRunRestartResume.ts`, over `src/shared/autorunRestartResume.ts`.
 - **Quitting the app from the renderer:** `quitApp({ resumeAutoRuns? })` in `src/renderer/services/appQuit.ts`; never call `window.maestro.app.confirmQuit()` bare.
+- **Whether an Auto Run goes round again after a pass:** `decidePassEnd()` in `src/shared/maestro-lib/autorun/pass-end.ts`; the reset-only rule is `AutoRunPolicy.resetOnlyLoop` in `policy.ts`
 - **Auto Run markers (HITL / halt / model hint):** `scanMaestroMarkers()`, `findPendingHitlGate()`, `detectHaltMarker()`, `hasMaestroMarker()`, `findHeldQuestion()` (a chat reply) in `src/shared/autorunMarkers.ts`, rendered by `<MarkerPill>`
 - **Turning an Auto Run prompt template into a task prompt:** `resolveAutoRunPromptTemplate()`, `namesAutoRunDocument()` in `src/shared/autorunPromptTemplate.ts`; desktop `buildDesktopAutoRunPrompt()` / `prepareDesktopAutoRunPrompt()` in `src/renderer/hooks/batch/batchUtils.ts`
 - **Whether an untyped value is a task-selection mode:** `isTaskSelectionMode()` in `src/shared/types.ts`
@@ -1215,6 +1228,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether an Auto Run is parked waiting on the user:** `useAutoRunErrorPaused(sessionId)` in `src/renderer/hooks/batch/useAutoRunPause.ts` (never `errorPaused` off the `batchRunState` prop)
 - **Folding a disk change into an Auto Run draft:** `reconcileDiskContent()`, `isAutoRunDocumentLocked()` in `src/renderer/utils/autoRunDraft.ts`
 - **When an automatic update may restart (wait vs. resume):** `decideAutoUpdateRestart()`, `projectAutoRunRemaining()` in `src/shared/autoUpdatePolicy.ts`; `evaluateAutoUpdateRestart()` in `src/renderer/services/autoUpdate.ts`
+- **The model and effort an Auto Run turn was sent with:** `describeAutoRunTurn()` in `src/shared/autoRunTurn.ts`; `recordingAutoRunTurns()` in `src/renderer/services/autoRunTurn.ts`; `<AutoRunTurnPills>` in `src/renderer/components/AutoRun/AutoRunRunProgress.tsx`
 - **Auto Run percent complete and ETA:** `autoRunProgressPercent()`, `estimateAutoRunEta()` in `src/shared/autorunProgress.ts`; `<AutoRunOverallProgress>`, `<AutoRunDocumentProgress>` in `src/renderer/components/AutoRun/AutoRunRunProgress.tsx`; `useAutoRunElapsedMs()` in `src/renderer/hooks/batch/useTimeTracking.ts`
 - **A goal run that persists for a set time:** `resolveGoalPersistence()`, `goalPersistHoursProblem()`, `formatGoalPersistenceBrief()` in `src/shared/goalDriven/goalPersistence.ts`; `isSuccessfulGoalExit()`, `goalSafetyCapDecision()` in `src/shared/goalDriven/goalExitEvaluator.ts`
 - **An Auto Run as a printed programme:** `createAutoRunProgrammeLedger()`, `buildAutoRunProgramme()` in `src/shared/autoRunProgramme.ts`; `renderAutoRunProgrammeImage()` in `src/renderer/components/AutoRunProgramme/programmeImage.ts`

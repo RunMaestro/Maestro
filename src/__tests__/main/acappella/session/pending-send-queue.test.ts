@@ -170,10 +170,11 @@ describe('PendingSendQueue', () => {
 		await vi.advanceTimersByTimeAsync(200);
 		expect(executeRoute).not.toHaveBeenCalled();
 
-		queue.enqueue(makeItem());
+		const item = makeItem();
+		queue.enqueue(item);
 		executeRoute.mockRejectedValueOnce(new VoiceDispatchError('gone'));
 		queue.schedule(100);
 		await vi.advanceTimersByTimeAsync(100);
-		expect(onRetryError).toHaveBeenCalledWith(expect.any(VoiceDispatchError));
+		expect(onRetryError).toHaveBeenCalledWith(expect.any(VoiceDispatchError), item);
 	});
 });

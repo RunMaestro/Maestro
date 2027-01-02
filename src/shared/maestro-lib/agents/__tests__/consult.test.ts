@@ -13,6 +13,7 @@ import {
 	CROSS_AGENT_MAX_DURATION_MS,
 	createConsultService,
 	type ConsultObserver,
+	type ConsultEnd,
 	type ConsultRunner,
 	type CrossAgentTargetSession,
 } from '../consult';
@@ -87,8 +88,8 @@ class FakeRunner implements ConsultRunner {
 	session(id: string) {
 		this.observer?.onSessionId(id);
 	}
-	end(exitCode: number | null, text: string) {
-		this.observer?.onEnd({ exitCode, readText: () => text });
+	end(exitCode: number | null, text: string, end: Partial<ConsultEnd> = {}) {
+		this.observer?.onEnd({ exitCode, readText: () => text, ...end });
 	}
 }
 
@@ -545,6 +546,50 @@ describe('the consult service completion rule', () => {
 		expect(chunks).toHaveLength(1);
 		expect(chunks[0].chunk).toBe('the answer');
 		expect(runner.stopped).toEqual([]);
+	});
+});
+
+describe('resuming a consult session the provider no longer has (#2487)', () => {
+	const resumed = (target: Partial<CrossAgentTargetSession> = {}) =>
+		harness({
+			request: { resumeAgentSessionId: 'dead-session' },
+			getTargetSession: () => ({ ...targetSession(), ...target }),
+		});
+	const lost = { sessionLost: true, repeatable: true };
+
+	it('starts over once on a fresh session and hands back its id', async () => {
+		const { dispatch, runner, chunks, service } = resumed();
+		await dispatch();
+		runner.end(9, '', lost);
+		await vi.waitFor(() => expect(runner.spawns).toHaveLength(2), { interval: 5 });
+
+		expect(chunks).toEqual([]);
+		expect(service.activeCount()).toBe(1);
+		expect(runner.spawns[0].isResume).toBe(true);
+		expect(runner.spawns[1].args).not.toContain('--resume');
+		expect(runner.spawns[1].isResume).toBe(false);
+
+		runner.session('fresh-session');
+		runner.end(0, 'The answer.');
+		expect(chunks).toHaveLength(1);
+		expect(chunks[0]).toMatchObject({
+			chunk: 'The answer.',
+			targetAgentSessionId: 'fresh-session',
+		});
+		expect(service.activeCount()).toBe(0);
+	});
+
+	it.each([
+		['the runner says it must not be repeated', {}, { sessionLost: true, repeatable: false }],
+		['the target is Grok, which keeps its native id', { toolType: 'grok' as const }, lost],
+	])('does not start over when %s', async (_why, target, end) => {
+		const { dispatch, runner, chunks } = resumed(target);
+		await dispatch();
+		runner.end(9, '', end);
+
+		expect(runner.spawns).toHaveLength(1);
+		expect(chunks).toHaveLength(1);
+		expect(chunks[0].error).toContain('exit code 9');
 	});
 });
 

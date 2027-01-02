@@ -240,10 +240,12 @@ describe('calculateContextTokens', () => {
 
 	describe('OpenAI agents (includes output tokens)', () => {
 		it('should include input, output, and cacheCreation tokens for codex', () => {
-			const stats = createStats();
+			const stats = createStats({ inputCacheWriteTokens: 1000 });
 			const result = calculateContextTokens(stats, 'codex');
 			// 10000 + 5000 + 1000 = 16000 (input + output + cacheCreation, excludes cacheRead)
 			expect(result).toBe(16000);
+			// Saved while the writes were still inside the input: they are there already.
+			expect(calculateContextTokens(createStats(), 'copilot-cli')).toBe(15000);
 		});
 	});
 
@@ -472,7 +474,12 @@ describe('calculateContextDisplay', () => {
 
 	it('should use Codex semantics (includes output tokens)', () => {
 		const result = calculateContextDisplay(
-			{ inputTokens: 50000, outputTokens: 30000, cacheCreationInputTokens: 20000 },
+			{
+				inputTokens: 50000,
+				outputTokens: 30000,
+				cacheCreationInputTokens: 20000,
+				inputCacheWriteTokens: 20000,
+			},
 			200000,
 			'codex'
 		);
@@ -707,6 +714,22 @@ describe('calculateDisplayInputTokens', () => {
 		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
 	});
 
+	it("adds back Codex's and Copilot's cache writes, which are split out of the input", () => {
+		const stats: Partial<UsageStats> = {
+			inputTokens: 9_000,
+			cacheReadInputTokens: 8_000,
+			cacheCreationInputTokens: 3_000,
+			inputCacheWriteTokens: 3_000,
+		};
+		expect(calculateDisplayInputTokens(stats, 'codex')).toBe(12_000);
+		expect(calculateDisplayInputTokens(stats, 'copilot-cli')).toBe(12_000);
+	});
+
+	it('does not add cache writes to a record saved with them inside the input', () => {
+		const saved = { inputTokens: 1_000, cacheCreationInputTokens: 300 };
+		expect(calculateDisplayInputTokens(saved, 'copilot-cli')).toBe(1_000);
+	});
+
 	it('handles all-zero / empty stats without throwing', () => {
 		expect(calculateDisplayInputTokens({}, 'claude-code')).toBe(0);
 		expect(calculateDisplayInputTokens({}, 'codex')).toBe(0);
@@ -820,7 +843,7 @@ describe('resolveGaugeTokenStats (issue #1782)', () => {
 	const ONE_M = 1_000_000;
 
 	it('measures the occupancy snapshot instead of the summed turn spend for Claude', () => {
-		const stats = resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall }, 'claude-code');
+		const stats = resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall });
 		const display = calculateContextDisplay(stats, ONE_M, 'claude-code');
 
 		expect(display.tokens).toBe(83_403);
@@ -839,20 +862,25 @@ describe('resolveGaugeTokenStats (issue #1782)', () => {
 	});
 
 	it('falls back to the top-level fields when no snapshot was attached', () => {
-		expect(resolveGaugeTokenStats(turnSpend, 'claude-code')).toBe(turnSpend);
+		expect(resolveGaugeTokenStats(turnSpend)).toBe(turnSpend);
 	});
 
-	it('uses the snapshot when the agent is unknown (Claude semantics are the default)', () => {
-		expect(resolveGaugeTokenStats({ ...turnSpend, absoluteUsage: lastCall })).toBe(lastCall);
-	});
+	it('measures the last call of a Codex turn, not the running total', () => {
+		// Numbers from a real two-turn thread: four calls of ~16.6k input.
+		const stats = {
+			inputTokens: 66_412,
+			outputTokens: 260,
+			cacheReadInputTokens: 52_000,
+			cacheCreationInputTokens: 0,
+			absoluteUsage: {
+				inputTokens: 16_694,
+				outputTokens: 5,
+				cacheReadInputTokens: 16_520,
+				cacheCreationInputTokens: 0,
+			},
+		};
 
-	it('keeps the top-level fields for combined-context providers', () => {
-		// Codex's snapshot is its CLI's running session total, not one call's
-		// input, and its gauge has always read the per-turn fields.
-		const stats = { ...turnSpend, absoluteUsage: lastCall };
-
-		expect(resolveGaugeTokenStats(stats, 'codex')).toBe(stats);
-		expect(resolveGaugeTokenStats(stats, 'copilot-cli')).toBe(stats);
+		expect(calculateContextTokens(resolveGaugeTokenStats(stats), 'codex')).toBe(16_699);
 	});
 });
 
@@ -1007,8 +1035,7 @@ describe('readTabContextUsage', () => {
 	it('is the Tab Switcher reading: one function, so the two cannot disagree', () => {
 		const stats = { inputTokens: 30_000, contextWindow: 100_000 };
 		expect(readTabContextUsage(stats, 'claude-code')?.percent).toBe(
-			calculateContextDisplay(resolveGaugeTokenStats(stats, 'claude-code'), 100_000, 'claude-code')
-				.percentage
+			calculateContextDisplay(resolveGaugeTokenStats(stats), 100_000, 'claude-code').percentage
 		);
 	});
 });

@@ -8,7 +8,7 @@
  * until it has synthesised the whole reply. Those have nothing in common except
  * the symptom, and guessing between them wastes an afternoon.
  *
- * So every turn records the same six spans, stamped against the provider
+ * So every turn records the same spans, stamped against the provider
  * configuration that produced them, and the last one is readable from a
  * developer panel. A report becomes "first partial took 2.4 s on whisper-local"
  * rather than a feeling.
@@ -37,6 +37,7 @@ export const TURN_SPANS = [
 	'firstPartial',
 	'finalTranscript',
 	'routeDecision',
+	'acknowledged',
 	'agentFirstToken',
 	'firstSpokenSentence',
 	'total',
@@ -48,6 +49,7 @@ export const TURN_SPAN_LABELS: Record<TurnSpan, string> = {
 	firstPartial: 'Speech end to first partial',
 	finalTranscript: 'Final transcript',
 	routeDecision: 'Route decision',
+	acknowledged: 'Said who has it',
 	agentFirstToken: 'Agent first token',
 	firstSpokenSentence: 'First spoken sentence',
 	total: 'Total turn',
@@ -92,7 +94,14 @@ export interface TurnBreakdown extends TurnMetrics {
 	 * ("at a pause (peek 140ms)"). Null when the turn recorded no ending.
 	 */
 	endingRow: { label: string; formatted: string } | null;
+	/**
+	 * The silence the user sat through: speech end to the first thing said, the
+	 * acknowledgement or the answer. Null when the turn said nothing.
+	 */
+	firstSound: { label: string; ms: number; formatted: string } | null;
 }
+
+export const FIRST_SOUND_LABEL = 'Speech end to first sound';
 
 export const UTTERANCE_ENDING_LABEL = 'Utterance ended';
 
@@ -211,7 +220,17 @@ export function describeTurn(metrics: TurnMetrics): TurnBreakdown {
 		});
 	}
 
-	return { ...metrics, deltas, endingRow: describeEnding(metrics) };
+	return {
+		...metrics,
+		deltas,
+		endingRow: describeEnding(metrics),
+		firstSound: describeFirstSound(metrics),
+	};
+}
+
+function describeFirstSound({ spans }: TurnMetrics): TurnBreakdown['firstSound'] {
+	const ms = Math.min(spans.acknowledged ?? Infinity, spans.firstSpokenSentence ?? Infinity);
+	return ms === Infinity ? null : { label: FIRST_SOUND_LABEL, ms, formatted: formatDuration(ms) };
 }
 
 /**
@@ -227,7 +246,11 @@ function describeEnding(metrics: TurnMetrics): TurnBreakdown['endingRow'] {
 /** One line per hop, for a log or a support bundle. */
 export function formatTurnBreakdown(breakdown: TurnBreakdown): string {
 	const config = `${breakdown.configuration.pipeline}: ${breakdown.configuration.providerIds.stt} / ${breakdown.configuration.providerIds.brain} / ${breakdown.configuration.providerIds.tts}`;
-	const rows = breakdown.endingRow ? [breakdown.endingRow, ...breakdown.deltas] : breakdown.deltas;
+	const rows: Array<{ label: string; formatted: string }> = [
+		...(breakdown.endingRow ? [breakdown.endingRow] : []),
+		...(breakdown.firstSound ? [breakdown.firstSound] : []),
+		...breakdown.deltas,
+	];
 	const lines = rows.map((row) => `  ${row.label}: ${row.formatted}`);
 	return [config, ...lines].join('\n');
 }

@@ -3,6 +3,7 @@ import path from 'path';
 import { isValidAgentId, type SessionInfo } from '../shared/types';
 import type { ContextFootprintAudit } from '../shared/contextFootprint';
 import { prepareMaestroSystemPromptCli } from '../cli/services/system-prompt';
+import { getAgentLinkService } from './federation/agent-links';
 import { collectContextFootprint, type FootprintTarget } from './context-footprint';
 import { resolveAgentAccountDir } from './agents/provider-account-dirs';
 import { resolveMemoryLayout } from './memory-location';
@@ -59,6 +60,7 @@ export async function auditStoredAgentContextFootprint(
 			{
 				readAgents: () => sessions as SessionInfo[],
 				readGroups: () => getGroupsStore().get('groups', []),
+				readLinkedAgents: async () => getAgentLinkService()?.roster() ?? [],
 				readSystemOneAccess: async () => undefined,
 				gitInfo: { isRepo: git.exitCode === 0, branch: git.stdout.trim() || undefined },
 			}

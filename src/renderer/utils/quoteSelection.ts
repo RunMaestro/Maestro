@@ -10,6 +10,7 @@
  */
 
 import { padDictatedText } from './dictationTargets';
+import { markdownFenceFor } from '../../shared/stringUtils';
 
 /**
  * Render text as a Markdown block quote: every line gets a `> ` prefix, blank
@@ -59,15 +60,6 @@ export function appendBlockToDraft(draft: string, block: string): string {
  */
 export function appendTextToDraft(draft: string, text: string): string {
 	return draft + padDictatedText(draft, text, '');
-}
-
-/**
- * A Markdown code fence that `body` cannot close early: one backtick longer
- * than the longest backtick run inside it, and never shorter than three.
- */
-export function markdownFenceFor(body: string): string {
-	const longestRun = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
-	return '`'.repeat(Math.max(3, longestRun + 1));
 }
 
 /** A passage of a file, as the File Preview editor hands it to an agent. */

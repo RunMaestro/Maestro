@@ -37,6 +37,7 @@ import type {
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import { generateUUID } from '../../../shared/uuid';
 import type { AgentDetector } from '../../agents';
+import { withEffortSupport } from '../../agents/opencode-effort';
 import { applyAgentConfigOverrides, buildAgentArgs } from '../../utils/agent-args';
 import { logger } from '../../utils/logger';
 import { wrapSpawnWithSsh } from '../../utils/ssh-spawn-wrapper';
@@ -164,11 +165,20 @@ export class ConductorAgentBrain implements BrainProvider {
 			readOnlyMode: true,
 			modelId: this.options.modelId,
 		});
-		const resolved = applyAgentConfigOverrides(agent, baseArgs, {
-			agentConfigValues: this.options.agentConfigValues ?? {},
-			sessionCustomEnvVars: this.options.customEnvVars,
-			readOnlyMode: true,
-		});
+		const ssh = this.options.sshRemoteConfig;
+		const resolved = applyAgentConfigOverrides(
+			agent,
+			baseArgs,
+			await withEffortSupport(
+				agent.id,
+				{ command: agent.command, remote: !!ssh?.enabled },
+				{
+					agentConfigValues: this.options.agentConfigValues ?? {},
+					sessionCustomEnvVars: this.options.customEnvVars,
+					readOnlyMode: true,
+				}
+			)
+		);
 
 		let spawnConfig: Record<string, unknown> = {
 			command: agent.command,
@@ -180,7 +190,6 @@ export class ConductorAgentBrain implements BrainProvider {
 			noPromptSeparator: agent.noPromptSeparator,
 		};
 
-		const ssh = this.options.sshRemoteConfig;
 		if (ssh?.enabled) {
 			if (!this.options.sshStore) {
 				// Loud, not local. The user asked for a remote; running here instead

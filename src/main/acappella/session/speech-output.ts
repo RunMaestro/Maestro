@@ -4,7 +4,9 @@
  * teardown of in-flight speech.
  */
 
+import { HeardSpeech } from '../speech/heard-speech';
 import type { SpeakEndReason } from '../../../shared/acappella/protocol';
+import { endsAtPause } from '../../../shared/acappella/sentences';
 import type { TtsChunk, TtsProvider } from '../../../shared/acappella/providers';
 import {
 	isVoiceProviderError,
@@ -61,6 +63,8 @@ interface ParkedStream extends StreamTarget {
 	heard: string;
 	/** Written since. */
 	text: string;
+	/** What went wrong, in the tap's own words. Said as it is, never reworded. */
+	failure: string;
 }
 
 /** A parked reply that is finished and has not been heard. */
@@ -72,6 +76,8 @@ export interface ParkedReply {
 	spoken: string;
 	/** The whole reply, for "tell me more". */
 	detail: string;
+	/** The agent did not finish. `spoken` ends with what went wrong. */
+	failed?: boolean;
 }
 
 export interface SpeechOutputCoordinatorDeps {
@@ -92,13 +98,15 @@ export interface SpeechOutputCoordinatorDeps {
 	emitSpeakSentence: (body: VoiceEventBody<'speak-sentence'>) => void;
 	emitSpeakEnd: (body: VoiceEventBody<'speak-end'>) => void;
 	emitAgentReply: (body: VoiceEventBody<'agent-reply'>) => void;
-	markTimer: (stage: 'agentFirstToken' | 'firstSpokenSentence') => void;
+	markTimer: (stage: 'acknowledged' | 'agentFirstToken' | 'firstSpokenSentence') => void;
 	closeTurnMetrics: () => void;
 	onProviderError: (error: VoiceProviderError, providerId?: string) => void;
 	onUnexpectedError: (error: Error, context: string) => void;
 	onFloorQuiet: () => void;
 	/** Audio handed to the host is still being heard. Delivery runs ahead of it. */
 	isPlaybackActive?: () => boolean;
+	/** Speech the host still holds, in milliseconds. Null when it cannot say. */
+	getPlaybackQueuedMs?: () => number | null;
 	/**
 	 * Whether the session may take the next request while a reply is still being
 	 * written, and hear that reply when it is done. True in a Conductor session.
@@ -110,12 +118,27 @@ export interface SpeechOutputCoordinatorDeps {
 	onParkedReply?: (reply: ParkedReply) => void;
 }
 
+/** How many sentences back an echo is looked for. */
+const RECENT_SENTENCES = 12;
+
 export class SpeechOutputCoordinator {
 	private activeUtteranceId: string | null = null;
 	private scheduler: SpeechScheduler | null = null;
 	private speechTeardown = false;
 	private speechError: Error | null = null;
 	private translationAbort: AbortController | null = null;
+	/** How much of the last {@link speakStream} answer has sounded. */
+	private readonly heard = new HeardSpeech();
+	/** The pieces of that answer, as they were handed to the voice. */
+	private handed: string[] = [];
+	/** What was said last, whoever's words: an echo of any of it can come back. */
+	private recentSpeech: string[] = [];
+	/** The last thing said: its text when it was known whole, and when its sound began. */
+	private lastRun: { utteranceId: string; line: string; soundsFrom: number | null } | null = null;
+	/** The run that answer is spoken in. */
+	private heardUtteranceId: string | null = null;
+	/** Set while an answer that may end in something to do is on its last words. */
+	private keepsFloor: (() => boolean) | null = null;
 
 	private streamTarget: StreamTarget | null = null;
 	private streamChain: Promise<void> = Promise.resolve();
@@ -126,6 +149,8 @@ export class SpeechOutputCoordinator {
 	/** Chunks accepted and not yet turned into speech. */
 	private chunksInHand = 0;
 	private readonly parked = new Map<string, ParkedStream>();
+	/** The tab whose answer is being read out, while one is. */
+	private speakingReplyOf: { agentSessionId: string; tabId: string } | null = null;
 	/** The line being spoken is Maestro's own and answers nothing. */
 	private aside = false;
 	private gapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -148,6 +173,10 @@ export class SpeechOutputCoordinator {
 	 */
 	isSpeakingAside(): boolean {
 		return this.aside;
+	}
+
+	isSpeakingReplyOf(tab: { agentSessionId: string; tabId: string }): boolean {
+		return this.speakingReplyOf !== null && isSameTab(this.speakingReplyOf, tab);
 	}
 
 	resetStreamMetadata(): void {
@@ -211,6 +240,7 @@ export class SpeechOutputCoordinator {
 		}
 
 		this.deps.transition('speaking');
+		this.speakingReplyOf = { agentSessionId: params.agentSessionId, tabId: params.tabId };
 		try {
 			await this.speak(spokenText, turn);
 		} catch (error) {
@@ -243,13 +273,18 @@ export class SpeechOutputCoordinator {
 			this.streamDetail = joinText(this.streamDetail, chunk.text);
 		}
 
+		this.sayInOrder(() =>
+			chunk.kind === 'waiting'
+				? this.speakWaiting(chunk, target.turn)
+				: this.speakChunk(chunk, target.turn)
+		);
+	}
+
+	/** One thing about the followed reply at a time, in the order it arrived. */
+	private sayInOrder(say: () => Promise<void>): void {
 		this.chunksInHand += 1;
 		this.streamChain = this.streamChain
-			.then(() =>
-				chunk.kind === 'waiting'
-					? this.speakAside(chunk, target.turn)
-					: this.speakChunk(chunk, target.turn)
-			)
+			.then(say)
 			.catch((error: Error) => {
 				if (isVoiceProviderError(error)) this.deps.onProviderError(error, error.providerId);
 				else this.deps.onUnexpectedError(error, 'acappella.pushAgentOutput');
@@ -271,10 +306,106 @@ export class SpeechOutputCoordinator {
 	}
 
 	/**
+	 * Speak an answer while it is still being written, from its first pause on.
+	 * The floor comes back when the last word is said, unless the caller keeps it.
+	 *
+	 * @param write The answer, cut into pieces a voice can say (`streamSpokenPieces`).
+	 *   Its signal aborts when the user talks over it or the turn is cancelled, and
+	 *   the writer stops writing.
+	 * @param keepsFloor Asked when the last word is said. True leaves the session
+	 *   `dispatching`, for an answer that ends in something to do.
+	 * @returns What was handed to the voice, and whether it was cut off. An answer
+	 *   with no words that was not cut off leaves the floor with the caller.
+	 */
+	async speakStream(
+		write: (signal: AbortSignal) => AsyncIterable<string>,
+		turn: number,
+		keepsFloor: () => boolean = () => false
+	): Promise<{ said: string; cutOff: boolean }> {
+		if (!this.parkStream()) this.stopStreaming();
+		this.streamSpoken = 0;
+		this.heard.begin();
+		const abort = new AbortController();
+		this.translationAbort = abort;
+		const over = (): boolean => abort.signal.aborted || !this.deps.isCurrentTurn(turn);
+
+		let scheduler: SpeechScheduler | null = null;
+		const said: string[] = [];
+		this.handed = said;
+		let failure: unknown = null;
+		try {
+			for await (const piece of write(abort.signal)) {
+				if (over()) break;
+				if (!scheduler) {
+					this.deps.transition('speaking');
+					scheduler = this.beginSpeechRun({ streaming: true, turn });
+					this.heard.begin();
+					this.heardUtteranceId = this.activeUtteranceId;
+				}
+				scheduler.pushSentence(piece);
+				said.push(piece);
+			}
+		} catch (error) {
+			// The failure of an answer nobody waits for is not the next turn's failure.
+			if (!over()) failure = error;
+		}
+		if (scheduler && !over()) {
+			// What it did say is finished first, and the caller says why there is no more.
+			this.keepsFloor = () => failure !== null || keepsFloor();
+			scheduler.close();
+			await scheduler.drained();
+			this.keepsFloor = null;
+		}
+		if (failure !== null && !over()) throw failure;
+		return { said: said.join(' '), cutOff: over() };
+	}
+
+	/** The sound of the last live answer stops here: the user talked over it. */
+	stopHearing(): void {
+		this.heard.stop(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
+	}
+
+	/**
+	 * What is being said, for a cut to be judged by. A line of Maestro's own ("Backend
+	 * is on it") does not say how far it came, so nothing of it counts as heard.
+	 */
+	sounding(): { isAnswer: boolean; whole: string; heard: string; soundedMs: number } {
+		const run = this.lastRun;
+		const now = Date.now();
+		if (run && run.utteranceId !== this.heardUtteranceId) {
+			const soundedMs = run.soundsFrom === null ? 0 : now - run.soundsFrom;
+			return { isAnswer: false, whole: run.line, heard: '', soundedMs };
+		}
+		return {
+			isAnswer: true,
+			whole: this.handed.join(' '),
+			heard: this.heardWords(),
+			soundedMs: this.heard.soundedMs(now, this.deps.getPlaybackQueuedMs?.() ?? null),
+		};
+	}
+
+	/** The last sentences that went to the speaker, whoever's words they were. */
+	spokenLately(): string {
+		return this.recentSpeech.join(' ');
+	}
+
+	/** The words of the last live answer that have sounded so far. */
+	heardWords(): string {
+		return this.heard.text(Date.now(), this.deps.getPlaybackQueuedMs?.() ?? null);
+	}
+
+	/**
 	 * Follow a dispatched tab's output. The turn stays open until the agent
 	 * finishes writing, which is what lets the reply be spoken as it arrives.
+	 *
+	 * @param acknowledgement Said while the user waits: who has the request. Null
+	 *   waits in silence.
 	 */
-	beginStreaming(result: VoiceDispatchResult, turn: number): void {
+	beginStreaming(
+		result: VoiceDispatchResult,
+		turn: number,
+		acknowledgement: string | null = null
+	): void {
 		if (!this.deps.agentReplyStream) return;
 		if (!result.promptSent) return;
 
@@ -297,6 +428,11 @@ export class SpeechOutputCoordinator {
 			tabId: result.tabId,
 		});
 		this.armHoldTimer();
+
+		// A reply that came back with the dispatch is the answer itself.
+		if (acknowledgement && result.replyText === undefined) {
+			this.sayInOrder(() => this.speakAside(acknowledgement, turn, 'acknowledged'));
+		}
 	}
 
 	/**
@@ -311,7 +447,12 @@ export class SpeechOutputCoordinator {
 		this.clearHoldTimer();
 		this.clearGapTimer();
 		this.streamTarget = null;
-		this.parked.set(tabKey(target), { ...target, heard: this.streamDetail, text: '' });
+		this.parked.set(tabKey(target), {
+			...target,
+			heard: this.streamDetail,
+			text: '',
+			failure: '',
+		});
 		this.streamDetail = '';
 		for (const [key, oldest] of this.parked) {
 			if (this.parked.size <= MAX_PARKED_REPLIES) break;
@@ -386,9 +527,12 @@ export class SpeechOutputCoordinator {
 		streaming: boolean;
 		turn: number;
 		aside?: boolean;
+		/** The span an aside marks as its first words are delivered. */
+		stage?: 'acknowledged';
 	}): SpeechScheduler {
 		const utteranceId = generateUUID();
 		this.activeUtteranceId = utteranceId;
+		this.lastRun = { utteranceId, line: params.seed ?? '', soundsFrom: null };
 		this.speechTeardown = false;
 
 		const scheduler = new SpeechScheduler({
@@ -409,20 +553,31 @@ export class SpeechOutputCoordinator {
 					...(params.aside ? { aside: true } : {}),
 				}),
 			onSentence: (event) => {
-				if (!params.aside) this.deps.markTimer('firstSpokenSentence');
+				const stage = params.aside ? params.stage : 'firstSpokenSentence';
+				if (stage) this.deps.markTimer(stage);
+				this.recentSpeech = [...this.recentSpeech, event.text].slice(-RECENT_SENTENCES);
 				this.deps.emitSpeakSentence(event);
 			},
-			onChunk: (chunk) => this.deps.onSpeechChunk?.(chunk),
+			onChunk: (chunk) => {
+				if (this.lastRun?.utteranceId === chunk.utteranceId) this.lastRun.soundsFrom ??= Date.now();
+				if (chunk.utteranceId === this.heardUtteranceId) {
+					this.heard.add(chunk, Date.now(), this.deps.getSpeechOptions?.().rate);
+				}
+				this.deps.onSpeechChunk?.(chunk);
+			},
 			onDry: () => this.armGapTimer(),
 			onError: (error) => {
 				this.speechError = error;
 			},
 			onEnd: (result) => {
-				if (params.streaming) this.streamSpoken += result.spoken.length;
+				if (params.streaming) {
+					this.streamSpoken += result.spoken.filter((piece) => !endsAtPause(piece)).length;
+				}
 				this.completeSpeechRun(result, params.turn);
 			},
 		});
 
+		this.heard.follow();
 		this.scheduler = scheduler;
 		this.deps.bargeIn.noteSpeechStarted();
 		scheduler.begin(utteranceId, params.seed);
@@ -430,8 +585,12 @@ export class SpeechOutputCoordinator {
 	}
 
 	private completeSpeechRun(result: SpeechRunResult, turn: number): void {
+		if (result.reason === 'interrupted' && result.utteranceId === this.heardUtteranceId) {
+			this.stopHearing();
+		}
 		this.scheduler = null;
 		this.activeUtteranceId = null;
+		this.speakingReplyOf = null;
 		this.deps.bargeIn.noteSpeechEnded();
 		this.clearGapTimer();
 
@@ -450,19 +609,27 @@ export class SpeechOutputCoordinator {
 			this.streamTarget !== null &&
 			this.deps.isCurrentTurn(turn) &&
 			this.deps.getState() === 'speaking';
-		const waitsOn = replyOpen && !this.deps.parksReplies?.();
+		// An aside answers nothing, so the session goes on waiting as it was before it.
+		const waitsOn = replyOpen && (aside || !this.deps.parksReplies?.());
+		const kept =
+			result.reason === 'completed' &&
+			this.deps.isCurrentTurn(turn) &&
+			(this.keepsFloor?.() ?? false);
 		this.deps.emitSpeakEnd({
 			utteranceId: result.utteranceId,
 			reason: speakEndReason(result),
-			...(waitsOn ? { replyOpen: true } : {}),
+			...(waitsOn || kept ? { replyOpen: true } : {}),
 		});
 		if (waitsOn) {
 			this.deps.transition('dispatching');
 			return;
 		}
 		if (replyOpen) {
-			this.deps.closeTurnMetrics();
 			this.releaseFloor();
+			return;
+		}
+		if (kept) {
+			this.deps.transition('dispatching');
 			return;
 		}
 
@@ -493,6 +660,8 @@ export class SpeechOutputCoordinator {
 
 		const abort = (this.translationAbort ??= new AbortController());
 		const spoken: string[] = [];
+		const quiet =
+			(!this.scheduler || this.scheduler.isDry) && !(this.deps.isPlaybackActive?.() ?? false);
 
 		for await (const sentence of this.deps.translator.translate({
 			agentSessionId: chunk.agentSessionId,
@@ -500,6 +669,7 @@ export class SpeechOutputCoordinator {
 			text: chunk.text,
 			kind: chunk.kind,
 			signal: abort.signal,
+			openAtPause: quiet,
 		})) {
 			if (abort.signal.aborted || !this.deps.isCurrentTurn(turn)) return;
 			const scheduler = this.ensureSpeechRun(turn);
@@ -524,33 +694,50 @@ export class SpeechOutputCoordinator {
 	 * A line that is not part of the reply, spoken while the agent still has the
 	 * request. The session returns to waiting afterwards (see `completeSpeechRun`).
 	 */
-	private async speakAside(chunk: AgentOutputChunk, turn: number): Promise<void> {
-		if (this.scheduler || this.deps.getState() !== 'dispatching') return;
-		if (!this.deps.isCurrentTurn(turn)) return;
+	private async speakAside(line: string, turn: number, stage?: 'acknowledged'): Promise<void> {
+		if (!this.canSpeakAside(turn)) return;
+		// Before the transition, which is what re-reads the microphone gate.
+		this.aside = true;
+		this.deps.transition('speaking');
+		const scheduler = this.beginSpeechRun({
+			seed: line,
+			streaming: false,
+			turn,
+			aside: true,
+			stage,
+		});
+		scheduler.close();
+		await scheduler.drained();
+	}
+
+	/** "It is still working on that one.", said by the tap for the agent. */
+	private async speakWaiting(chunk: AgentOutputChunk, turn: number): Promise<void> {
+		if (!this.canSpeakAside(turn)) return;
 		this.deps.emitAgentReply({
 			agentSessionId: chunk.agentSessionId,
 			tabId: chunk.tabId,
 			text: chunk.text,
 			spokenText: chunk.text,
 		});
-		// Before the transition, which is what re-reads the microphone gate.
-		this.aside = true;
-		this.deps.transition('speaking');
-		const scheduler = this.beginSpeechRun({
-			seed: chunk.text,
-			streaming: false,
-			turn,
-			aside: true,
-		});
-		scheduler.close();
-		await scheduler.drained();
+		await this.speakAside(chunk.text, turn);
+	}
+
+	/** Waiting on this turn's reply, with nothing being said. */
+	private canSpeakAside(turn: number): boolean {
+		return (
+			!this.scheduler &&
+			this.streamTarget !== null &&
+			this.deps.getState() === 'dispatching' &&
+			this.deps.isCurrentTurn(turn)
+		);
 	}
 
 	/** Collect a parked reply, and hand it over once it is finished. */
 	private pushParkedOutput(chunk: AgentOutputChunk): void {
 		const parked = this.parked.get(tabKey(chunk));
 		if (!parked || chunk.kind === 'waiting') return;
-		parked.text = joinText(parked.text, chunk.text).slice(-MAX_PARKED_REPLY_CHARS);
+		if (chunk.kind === 'status') parked.failure = joinText(parked.failure, chunk.text);
+		else parked.text = joinText(parked.text, chunk.text).slice(-MAX_PARKED_REPLY_CHARS);
 		if (chunk.kind !== 'final') return;
 
 		this.parked.delete(tabKey(chunk));
@@ -581,8 +768,9 @@ export class SpeechOutputCoordinator {
 			agentSessionId: parked.agentSessionId,
 			agentName: parked.agentName,
 			tabId: parked.tabId,
-			spoken: sentences.join(' '),
-			detail: joinText(parked.heard, parked.text),
+			spoken: joinText(sentences.join(' '), parked.failure),
+			detail: joinText(joinText(parked.heard, parked.text), parked.failure),
+			...(parked.failure ? { failed: true } : {}),
 		});
 	}
 
@@ -590,6 +778,7 @@ export class SpeechOutputCoordinator {
 	private releaseFloor(): void {
 		const target = this.streamTarget;
 		if (!target || !this.parkStream()) return;
+		this.deps.closeTurnMetrics();
 		this.deps.transition('listening');
 		this.deps.emitListenStart();
 		this.deps.onReplyParked?.(target);
@@ -634,6 +823,7 @@ export class SpeechOutputCoordinator {
 		if (this.scheduler) return this.scheduler;
 		if (this.deps.getState() === 'dispatching') this.deps.transition('speaking');
 		if (this.deps.getState() !== 'speaking') return null;
+		this.speakingReplyOf = this.streamTarget;
 		return this.beginSpeechRun({ streaming: true, turn });
 	}
 

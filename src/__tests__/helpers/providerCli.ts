@@ -8,6 +8,9 @@
 
 import { execFile, execFileSync } from 'child_process';
 
+/** What the user's Claude settings put in the shell of an agent. */
+const USER_SETTINGS_ENV = ['MAX_THINKING_TOKENS', 'ENABLE_TOOL_SEARCH', 'ENABLE_LSP_TOOL'];
+
 /**
  * The environment for a provider CLI: this process's, minus what an agent
  * shell leaks. A `CLAUDE_CODE_*` variable from a parent Claude Code session
@@ -18,6 +21,10 @@ import { execFile, execFileSync } from 'child_process';
  * hands its environment to the MCP servers it starts, and `maestro-cli` parses
  * no command when it sees `VITEST`, so a bridge started under a test would
  * exit without a word.
+ *
+ * The `env` block of the user's Claude settings reaches every command an agent
+ * runs, so a test started by an agent would get that user's thinking budget and
+ * tool loading, and the same test started from a terminal would not.
  */
 export function providerCliEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
@@ -25,7 +32,7 @@ export function providerCliEnv(extra: Record<string, string>): NodeJS.ProcessEnv
 		if (key === 'CLAUDECODE' || key === 'CLAUDE_PID' || key === 'CLAUDE_EFFORT') continue;
 		if (key.startsWith('CLAUDE_CODE_') || key.startsWith('MAESTRO_')) continue;
 		if (key === 'ANTHROPIC_BASE_URL' || key === 'OPENAI_BASE_URL') continue;
-		if (key === 'PWD') continue;
+		if (key === 'PWD' || USER_SETTINGS_ENV.includes(key)) continue;
 		if (key === 'VITEST' || key.startsWith('VITEST_')) continue;
 		env[key] = value;
 	}
@@ -72,6 +79,11 @@ export function runProviderCli(
 		);
 		// Always closed: an open pipe makes Codex wait for a prompt it was given as
 		// an argument.
+		// A command that exits without reading it breaks the pipe (EOF on Windows). That is no failure of
+		// the run: its exit code says how it ended.
+		child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+			if (error.code !== 'EPIPE' && error.code !== 'EOF') throw error;
+		});
 		child.stdin?.end(options.stdin ?? '');
 	});
 }

@@ -34,6 +34,7 @@ function totals(
 	return {
 		interactive: { count: interactive[0], durationMs: interactive[1] },
 		autoRun: { count: autoRun[0], durationMs: autoRun[1] },
+		autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 		cue: { count: cue[0], durationMs: cue[1] },
 	};
 }
@@ -61,18 +62,30 @@ describe('delegation totals', () => {
 		expect(trackedCount(t)).toBe(102);
 	});
 
+	it('counts Auto Drive as delegated, apart from Auto Run', () => {
+		const t = {
+			...totals([1, 1000], [1, 2000], [0, 0]),
+			autoDrive: { count: 2, durationMs: 1000, tokens: 50 },
+		};
+		expect(delegatedMs(t)).toBe(3000);
+		expect(trackedCount(t)).toBe(4);
+		expect(delegationPercent(t)).toBe(75);
+	});
+
 	it('sums a per-day series back into one split', () => {
 		const summed = sumDelegationDays([
 			{
 				date: '2026-01-01',
 				interactive: { count: 1, durationMs: 100 },
 				autoRun: { count: 2, durationMs: 200 },
+				autoDrive: { count: 0, durationMs: 0 },
 				cue: { count: 3, durationMs: 300 },
 			},
 			{
 				date: '2026-01-02',
 				interactive: { count: 4, durationMs: 400 },
 				autoRun: { count: 0, durationMs: 0 },
+				autoDrive: { count: 0, durationMs: 0 },
 				cue: { count: 1, durationMs: 50 },
 			},
 		]);
@@ -228,6 +241,7 @@ describe('delegationDayPeaks', () => {
 		date,
 		interactive: { count: 99, durationMs: 99_000 },
 		autoRun: { count: autoRun[0], durationMs: autoRun[1] },
+		autoDrive: { count: 0, durationMs: 0 },
 		cue: { count: cue[0], durationMs: cue[1] },
 	});
 

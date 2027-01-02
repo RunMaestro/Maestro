@@ -20,6 +20,7 @@ export * from './paths/complete';
 // The lock primitive and the data-dir lock built on it
 export * from './runtime/lock';
 export * from './runtime/data-dir-lock';
+export * from './runtime/takeover-reservation';
 
 // The runtime: the in-process MaestroClient that owns writes to a data directory (L1a, L2, L4, L5)
 export * from './runtime/index';
@@ -353,6 +354,7 @@ export * from './auto-drive/drive';
 export * from './auto-drive/evaluate';
 export * from './auto-drive/filters';
 export * from './refusal/check-reply';
+export * from './refusal/declined-step';
 export * from './refusal/side-step';
 
 // A turn that failed on something that passes

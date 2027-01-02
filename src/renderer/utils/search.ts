@@ -78,9 +78,18 @@ export const renderFuzzyHighlight = (
 	if (indices.size === 0) return text;
 	const matchStyle = styles?.match ?? DEFAULT_FUZZY_MATCH_STYLE;
 	const restStyle = styles?.rest ?? DEFAULT_FUZZY_REST_STYLE;
-	return Array.from(text).map((ch, i) =>
-		React.createElement('span', { key: i, style: indices.has(i) ? matchStyle : restStyle }, ch)
-	);
+	// `indices` count UTF-16 units and Array.from yields code points, so an emoji
+	// before the match would shift every later highlight without this offset.
+	let offset = 0;
+	return Array.from(text).map((ch) => {
+		const i = offset;
+		offset += ch.length;
+		return React.createElement(
+			'span',
+			{ key: i, style: indices.has(i) ? matchStyle : restStyle },
+			ch
+		);
+	});
 };
 
 /**

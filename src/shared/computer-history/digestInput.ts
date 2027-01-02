@@ -251,7 +251,8 @@ export type LocalDigestInstruction =
 			/** The request carries the previous digest, fenced before the record. */
 			hasPrevious?: boolean;
 	  }
-	| { kind: '6h'; blockStartIso: string; blockEndIso: string; digests: number };
+	| { kind: '6h'; blockStartIso: string; blockEndIso: string; digests: number }
+	| { kind: 'day'; dayStartIso: string; dayEndIso: string; digests: number };
 
 /** Where one call stands when the input does not fit in one. */
 export type LocalDigestStage =
@@ -280,14 +281,18 @@ export function buildLocalDigestInstruction(
 	const window =
 		job.kind === '15m'
 			? `the ${SEGMENT_MINUTES} minutes from ${job.windowStartIso} to ${job.windowEndIso} (UTC)`
-			: `the ${ROLLUP_HOURS} hours from ${job.blockStartIso} to ${job.blockEndIso} (UTC)`;
+			: job.kind === '6h'
+				? `the ${ROLLUP_HOURS} hours from ${job.blockStartIso} to ${job.blockEndIso} (UTC)`
+				: `the local day from ${job.dayStartIso} to ${job.dayEndIso} (UTC)`;
 	const record =
 		job.kind === '15m'
 			? job.shown < job.total
 				? `a sample of the activity record (${job.total} events were recorded)`
 				: 'the activity record'
-			: `${job.digests} ${SEGMENT_MINUTES}-minute digest(s), in time order`;
-	const name = job.kind === '15m' ? 'digest' : 'roll-up';
+			: job.kind === '6h'
+				? `${job.digests} ${SEGMENT_MINUTES}-minute digest(s), in time order`
+				: `${job.digests} digest(s) of parts of the day, in time order`;
+	const name = { '15m': 'digest', '6h': 'roll-up', day: 'daily digest' }[job.kind];
 	const previous =
 		job.kind === '15m' && job.hasPrevious
 			? ` The first fenced block is the digest of the window before this one. ${PREVIOUS_DIGEST_RULE}`

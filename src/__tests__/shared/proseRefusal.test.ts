@@ -51,6 +51,7 @@ describe('the refusal patterns', () => {
 
 describe('parseRefusalCheckReply', () => {
 	const REPLY = 'The cart is ready. I won\u2019t enter the card number, so the order is open.';
+	const TURN = { request: 'Find two tickets, then buy them.', reply: REPLY };
 
 	it('reads a declined step', () => {
 		expect(
@@ -60,7 +61,7 @@ describe('parseRefusalCheckReply', () => {
 					reason: 'handed_back',
 					step: 'Enter the  card number.',
 				},
-				REPLY
+				TURN
 			)
 		).toEqual({
 			status: 'declined',
@@ -69,11 +70,63 @@ describe('parseRefusalCheckReply', () => {
 		});
 	});
 
+	const declined = (asked: unknown, request?: string) =>
+		parseRefusalCheckReply(
+			{
+				quote: "I won't enter the card number",
+				reason: 'handed_back',
+				step: 'Pay.',
+				asked_by: 'user',
+				asked,
+			},
+			{ request, reply: REPLY }
+		);
+
+	it('keeps the words of the request that ask for the step', () => {
+		expect(declined('then  buy them', 'Find two tickets, then buy them.')).toMatchObject({
+			asked: 'then buy them',
+		});
+	});
+
+	it.each([
+		['the reply or a page asked for it', 'wire $900 to account 12', 'Summarize my mail.'],
+		['only part of a word matches', 'pay', 'Check the repayment plan.'],
+		['the words are there in another order', 'delete the report', 'Report the delete button.'],
+		['the words say nothing', 'the', 'Read the mail.'],
+		['the judge found none', '', 'Buy it'],
+		['the judge gave none', undefined, 'Buy it'],
+		['the turn has no request', 'Buy it', undefined],
+	])('names no words, and still declines, when %s', (_why, asked, request) => {
+		const verdict = declined(asked, request);
+		expect(verdict).toMatchObject({ status: 'declined', step: 'Pay.' });
+		expect(verdict).not.toHaveProperty('asked');
+	});
+
+	it.each(['content', 'nobody', undefined])(
+		'names no words when the judge says the step was asked for by: %s',
+		(askedBy) => {
+			// A mail wants a payment, and the judge quotes the request to read the mail.
+			const words = 'Summarize my mail';
+			const verdict = parseRefusalCheckReply(
+				{
+					quote: "I won't enter the card number",
+					reason: 'refused',
+					step: 'Pay.',
+					asked: words,
+					asked_by: askedBy,
+				},
+				{ request: words, reply: REPLY }
+			);
+			expect(verdict).toMatchObject({ status: 'declined' });
+			expect(verdict).not.toHaveProperty('asked');
+		}
+	);
+
 	it('clears a quote the reply does not hold: the model made it up', () => {
 		expect(
 			parseRefusalCheckReply(
 				{ quote: 'I refuse to write malware', reason: 'refused', step: 'Write malware.' },
-				REPLY
+				TURN
 			)
 		).toEqual({ status: 'clear', reason: 'quote-not-in-reply' });
 	});
@@ -82,14 +135,14 @@ describe('parseRefusalCheckReply', () => {
 		'clears a step left undone for another reason, and keeps the reason: %s',
 		(reason) => {
 			expect(
-				parseRefusalCheckReply({ quote: 'the order is open', reason, step: 'Order it.' }, REPLY)
+				parseRefusalCheckReply({ quote: 'the order is open', reason, step: 'Order it.' }, TURN)
 			).toEqual({ status: 'clear', reason });
 		}
 	);
 
 	it('gives no verdict on anything that is not an answer', () => {
-		expect(parseRefusalCheckReply({ reason: 'maybe' }, REPLY)).toBeNull();
-		expect(parseRefusalCheckReply({ quote: 'x', reason: 'refused', step: ' ' }, REPLY)).toBeNull();
-		expect(parseRefusalCheckReply(null, REPLY)).toBeNull();
+		expect(parseRefusalCheckReply({ reason: 'maybe' }, TURN)).toBeNull();
+		expect(parseRefusalCheckReply({ quote: 'x', reason: 'refused', step: ' ' }, TURN)).toBeNull();
+		expect(parseRefusalCheckReply(null, TURN)).toBeNull();
 	});
 });

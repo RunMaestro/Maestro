@@ -1,5 +1,4 @@
-import { useState, useEffect, useRef, useCallback, RefObject } from 'react';
-import { useClickOutside } from '../ui';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { logger } from '../../utils/logger';
 import type { NamedTunnelSummary } from '../../../shared/liveMode';
 import type { StableLinkAction, StableLinkSummary } from '../../../shared/stableLink';
@@ -19,14 +18,6 @@ export type UrlTab = 'local' | 'remote';
  * Return type for the useLiveOverlay hook
  */
 export interface UseLiveOverlayReturn {
-	// Overlay state
-	/** Whether the live overlay panel is open */
-	liveOverlayOpen: boolean;
-	/** Set the live overlay open state */
-	setLiveOverlayOpen: (open: boolean) => void;
-	/** Ref for the overlay container (for click-outside detection) */
-	liveOverlayRef: RefObject<HTMLDivElement>;
-
 	// Cloudflared state
 	/** Whether cloudflared is installed (null = not checked yet) */
 	cloudflaredInstalled: boolean | null;
@@ -66,12 +57,6 @@ export interface UseLiveOverlayReturn {
 	/** Turn it on or off, or change its port. Resolves with an error message, or null on success. */
 	changeHttps: (change: WebHttpsChange) => Promise<string | null>;
 
-	// Copy flash state
-	/** Flash message shown after copying URL */
-	copyFlash: string | null;
-	/** Set the copy flash message (auto-clears after 2s) */
-	setCopyFlash: (message: string | null) => void;
-
 	// Handlers
 	/** Toggle the tunnel on/off */
 	handleTunnelToggle: () => Promise<void>;
@@ -80,26 +65,16 @@ export interface UseLiveOverlayReturn {
 }
 
 /**
- * Hook that manages the Live overlay panel state in SessionList.
+ * The connection state behind the Remote Control modal: the Cloudflare tunnel,
+ * the fixed addresses, and HTTPS.
  *
- * Features:
- * - Manages overlay open/close state with click-outside detection
- * - Checks cloudflared installation status when overlay opens
- * - Handles Cloudflare tunnel start/stop for remote access
- * - Manages URL tab switching between local and remote
- * - Provides copy-to-clipboard feedback
- * - Resets tunnel state when live mode is disabled
+ * Lives in `RemoteControlModalHost`, which stays mounted while the modal is
+ * closed, so a tunnel that is still starting is not forgotten.
  *
- * Extracted from SessionList.tsx to reduce file size and improve maintainability.
- *
- * @param isLiveMode - Whether global live mode is enabled
- * @returns Object containing overlay state, tunnel state, and handlers
+ * @param isLiveMode - Whether the web interface is on
+ * @param isOpen - Whether the modal is open. Settings are read from main then.
  */
-export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
-	// Overlay state
-	const [liveOverlayOpen, setLiveOverlayOpen] = useState(false);
-	const liveOverlayRef = useRef<HTMLDivElement>(null);
-
+export function useLiveOverlay(isLiveMode: boolean, isOpen: boolean): UseLiveOverlayReturn {
 	// Cloudflared installation status (cached after first check)
 	const [cloudflaredInstalled, setCloudflaredInstalled] = useState<boolean | null>(null);
 	const [cloudflaredChecked, setCloudflaredChecked] = useState(false);
@@ -113,51 +88,20 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	const [stableLink, setStableLink] = useState<StableLinkSummary | null>(null);
 	const [https, setHttps] = useState<WebHttpsStatus | null>(null);
 
-	// Copy flash state
-	const [copyFlash, setCopyFlashState] = useState<string | null>(null);
-	const copyFlashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	// Wrapper for setCopyFlash that auto-clears after 2 seconds
-	const setCopyFlash = useCallback((message: string | null) => {
-		if (copyFlashTimeoutRef.current) {
-			clearTimeout(copyFlashTimeoutRef.current);
-			copyFlashTimeoutRef.current = null;
-		}
-		setCopyFlashState(message);
-		if (message) {
-			copyFlashTimeoutRef.current = setTimeout(() => {
-				copyFlashTimeoutRef.current = null;
-				setCopyFlashState(null);
-			}, 2000);
-		}
-	}, []);
-
+	// Check for cloudflared when the modal opens
 	useEffect(() => {
-		return () => {
-			if (copyFlashTimeoutRef.current) {
-				clearTimeout(copyFlashTimeoutRef.current);
-				copyFlashTimeoutRef.current = null;
-			}
-		};
-	}, []);
-
-	// Close live overlay when clicking outside
-	useClickOutside(liveOverlayRef, () => setLiveOverlayOpen(false), liveOverlayOpen);
-
-	// Check for cloudflared installation when Live overlay opens
-	useEffect(() => {
-		if (isLiveMode && liveOverlayOpen && !cloudflaredChecked) {
+		if (isOpen && !cloudflaredChecked) {
 			window.maestro.tunnel.isCloudflaredInstalled().then((installed: boolean) => {
 				setCloudflaredInstalled(installed);
 				setCloudflaredChecked(true);
 			});
 		}
-	}, [isLiveMode, liveOverlayOpen, cloudflaredChecked]);
+	}, [isOpen, cloudflaredChecked]);
 
-	// Read the saved named tunnel when the panel opens. Its service address
+	// Read the saved named tunnel when the modal opens. Its service address
 	// carries the Live server's port, so read again when Live flips.
 	useEffect(() => {
-		if (!liveOverlayOpen) return;
+		if (!isOpen) return;
 		let cancelled = false;
 		window.maestro?.tunnel
 			?.getNamedTunnel?.()
@@ -187,7 +131,7 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		return () => {
 			cancelled = true;
 		};
-	}, [liveOverlayOpen, isLiveMode]);
+	}, [isOpen, isLiveMode]);
 
 	// Reset tunnel state when live mode is disabled
 	useEffect(() => {
@@ -476,11 +420,6 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	}, []);
 
 	return {
-		// Overlay state
-		liveOverlayOpen,
-		setLiveOverlayOpen,
-		liveOverlayRef,
-
 		// Cloudflared state
 		cloudflaredInstalled,
 		cloudflaredChecked,
@@ -503,10 +442,6 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		// HTTPS
 		https,
 		changeHttps,
-
-		// Copy flash state
-		copyFlash,
-		setCopyFlash,
 
 		// Handlers
 		handleTunnelToggle,

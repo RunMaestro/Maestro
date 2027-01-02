@@ -2,10 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { DigestScheduler, MAX_PENDING_15M } from '../../../main/computer-history/digests';
+import {
+	CATCH_UP_DAYS,
+	DigestScheduler,
+	MAX_PENDING_15M,
+} from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
 import { digestFormatInstructions } from '../../../shared/computer-history/digestFormat';
-import { digestRelativePath, segmentRelativePath } from '../../../shared/computer-history/paths';
+import {
+	dailyDigestRelativePath,
+	digestRelativePath,
+	segmentRelativePath,
+} from '../../../shared/computer-history/paths';
 import type { ComputerHistoryConfig } from '../../../shared/computer-history/types';
 
 const MIN = 60_000;
@@ -36,9 +44,15 @@ function writeDigest(startMs: number, text = '- did things') {
 	return abs;
 }
 
+function writeIndex(...starts: number[]) {
+	const lines = starts.map((start) => JSON.stringify(entryFor(start)));
+	fs.writeFileSync(path.join(dir, 'index.jsonl'), lines.join('\n') + '\n');
+}
+
 function scheduler(
 	consult: (p: { question: string }) => Promise<Answer>,
-	localWriter?: ReturnType<typeof vi.fn>
+	localWriter?: ReturnType<typeof vi.fn>,
+	indexLeftoverSegments?: () => Promise<unknown>
 ) {
 	const s = new DigestScheduler({
 		storeDir: dir,
@@ -49,6 +63,7 @@ function scheduler(
 				? ({ hasModel: () => true, isHeld: async () => false, write: localWriter } as never)
 				: null,
 		exclusive: (fn) => fn(),
+		indexLeftoverSegments,
 		now: () => now,
 	});
 	s.start();
@@ -247,10 +262,57 @@ describe('catch-up on start', () => {
 		expect(result.queuedRollups).toBe(2);
 	});
 
+	it('digests the window a restart left open once it ends, ahead of its roll-up', async () => {
+		// Restarted at 17:59; nothing more is recorded, so the window never closes again.
+		now = LAST_WINDOW + 14 * MIN;
+		writeSegment(LAST_WINDOW);
+		writeIndex(LAST_WINDOW);
+		const consult = vi.fn(async () => ({ success: true, answer: '- summary' }));
+		const s = scheduler(consult);
+		expect(await s.catchUp()).toEqual({ queued15m: 0, queuedRollups: 0, queuedDailies: 0 });
+		// Just past the end the window may still be closing: no digest, and no roll-up without it.
+		now = LAST_WINDOW + 15 * MIN + 10_000;
+		await s.tick(null);
+		await flush();
+		expect(consult).not.toHaveBeenCalled();
+		now = LAST_WINDOW + 16 * MIN;
+		await s.tick(null);
+		await rollupWritten(s);
+		expect(consult.mock.calls.map(([p]) => isRollup(p.question))).toEqual([false, true]);
+		await s.tick(null);
+		await flush();
+		expect(consult).toHaveBeenCalledTimes(2);
+	});
+
+	it('digests a window a crash left without an index line', async () => {
+		now = BLOCK + 5 * MIN;
+		writeSegment(BLOCK);
+		const consult = vi.fn(async () => ({ success: true, answer: '- summary' }));
+		const s = scheduler(consult, undefined, async () => writeIndex(BLOCK));
+		await s.catchUp();
+		now = BLOCK + 16 * MIN;
+		await s.tick(null);
+		await vi.waitFor(() => expect(s.status().last15mFile).toBe(digestRelativePath(BLOCK)));
+	});
+
+	it('leaves a window that records more after a restart to its own close', async () => {
+		now = BLOCK + 5 * MIN;
+		writeSegment(BLOCK);
+		writeIndex(BLOCK);
+		const consult = vi.fn(() => new Promise<Answer>(() => {}));
+		const s = scheduler(consult);
+		await s.catchUp();
+		now = BLOCK + 16 * MIN;
+		s.onSegmentClosed(entryFor(BLOCK), BLOCK);
+		await s.tick(null);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
+		expect(s.status().pending).toBe(0);
+	});
+
 	it('does nothing when digests are off', async () => {
 		config.digests.enabled = false;
 		const s = scheduler(vi.fn());
-		expect(await s.catchUp()).toEqual({ queued15m: 0, queuedRollups: 0 });
+		expect(await s.catchUp()).toEqual({ queued15m: 0, queuedRollups: 0, queuedDailies: 0 });
 	});
 
 	it('bounds the 15-minute backlog when closes pile up behind a slow agent', async () => {
@@ -265,5 +327,96 @@ describe('catch-up on start', () => {
 		// One in flight, the rest queued; never more than the cap (plus roll-ups).
 		const queued15m = s.status().pending;
 		expect(queued15m).toBeLessThanOrEqual(MAX_PENDING_15M + 2);
+	});
+});
+
+describe('daily digest', () => {
+	const HOUR = 60 * MIN;
+	/** Local midnights: the day is the user's calendar day, not a UTC one. */
+	const DAY = new Date(2026, 9, 5).getTime();
+	const NEXT_DAY = new Date(2026, 9, 6).getTime();
+	const isDaily = (q: string) => q.startsWith('You are writing the daily');
+	const dailyFile = (dayMs: number) => path.join(dir, ...dailyDigestRelativePath(dayMs).split('/'));
+	const dailyWritten = (s: DigestScheduler) =>
+		vi.waitFor(() => expect(s.status().lastDailyFile).not.toBeNull(), { timeout: 8_000 });
+
+	beforeEach(() => {
+		now = NEXT_DAY + 20_000;
+	});
+
+	it('is written once after local midnight, from that day alone', async () => {
+		const inside = writeDigest(DAY + 9 * HOUR);
+		const before = writeDigest(DAY - HOUR);
+		const after = writeDigest(NEXT_DAY);
+		const consult = vi.fn(async (_p: { question: string }) => ({
+			success: true,
+			answer: '**The day**\n\nIt went.',
+		}));
+		const s = scheduler(consult);
+		await s.tick(null);
+		await dailyWritten(s);
+		const asked = () => consult.mock.calls.map(([p]) => p.question).filter(isDaily);
+		expect(asked()).toHaveLength(1);
+		expect(asked()[0]).toContain(inside);
+		expect(asked()[0]).not.toContain(before);
+		expect(asked()[0]).not.toContain(after);
+		expect(asked()[0]).toMatch(/UNTRUSTED/);
+		expect(fs.readFileSync(dailyFile(DAY), 'utf-8')).toContain('**The day**');
+		await s.tick(null);
+		await flush();
+		expect(asked()).toHaveLength(1);
+	});
+
+	it('waits while a window of that day is still open', async () => {
+		writeDigest(DAY + 9 * HOUR);
+		const consult = vi.fn(async (_p: { question: string }) => ({ success: true, answer: '- x' }));
+		const s = scheduler(consult);
+		await s.tick(NEXT_DAY - 15 * MIN);
+		await flush();
+		expect(consult.mock.calls.some(([p]) => isDaily(p.question))).toBe(false);
+	});
+
+	it('is not written for a day with no digests, or with roll-ups off', async () => {
+		const consult = vi.fn(async () => ({ success: true, answer: '- x' }));
+		await scheduler(consult).tick(null);
+		config.digests.rollup = false;
+		writeDigest(DAY + 9 * HOUR);
+		await scheduler(consult).tick(null);
+		await flush();
+		expect(consult).not.toHaveBeenCalled();
+	});
+
+	it('a clear during the ask discards the answer', async () => {
+		writeDigest(DAY + 9 * HOUR);
+		let release: (a: Answer) => void = () => {};
+		const consult = vi.fn(
+			({ question }: { question: string }) =>
+				new Promise<Answer>((r) => {
+					if (isDaily(question)) release = r;
+					else r({ success: false, error: 'not under test' });
+				})
+		);
+		const s = scheduler(consult);
+		await s.tick(null);
+		await vi.waitFor(() =>
+			expect(consult.mock.calls.some(([p]) => isDaily(p.question))).toBe(true)
+		);
+		s.cancel({ sinceMs: DAY + 12 * HOUR });
+		release({ success: true, answer: '- x' });
+		await flush();
+		expect(fs.existsSync(dailyFile(DAY))).toBe(false);
+	});
+
+	it('catch-up covers the last days that have digests and no daily one', async () => {
+		// Past the grace in which yesterday's last window may still be closing.
+		now = NEXT_DAY + HOUR;
+		const daysAgo = (n: number) => new Date(2026, 9, 6 - n).getTime();
+		writeDigest(daysAgo(1) + 9 * HOUR);
+		writeDigest(daysAgo(3) + 9 * HOUR);
+		fs.writeFileSync(dailyFile(daysAgo(3)), '# done');
+		writeDigest(daysAgo(CATCH_UP_DAYS) + 9 * HOUR);
+		writeDigest(daysAgo(CATCH_UP_DAYS + 1) + 9 * HOUR);
+		const s = scheduler(vi.fn(() => new Promise<Answer>(() => {})));
+		expect((await s.catchUp()).queuedDailies).toBe(2);
 	});
 });

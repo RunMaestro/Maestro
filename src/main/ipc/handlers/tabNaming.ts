@@ -21,6 +21,7 @@ import {
 } from '../../../shared/ompWorkbench';
 import { logger } from '../../utils/logger';
 import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
+import { withEffortSupport } from '../../agents/opencode-effort';
 import { buildAgentArgs, applyAgentConfigOverrides, filterYoloArgs } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
@@ -365,18 +366,39 @@ export async function generateTabName(
 		// On the chat's model, the turn takes the chat's arguments with it, as the
 		// chat turn and a side question do.
 		const chatModel = cheapNaming.model === undefined ? sessionCustomModel : undefined;
-		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
-			agentConfigValues,
-			readOnlyMode,
-			// A Model Map model the user chose always decides, for every provider:
-			// a cheap tier never replaces it, and this is the one model flag the
-			// turn gets, so the agent's configured model cannot follow and replace it.
-			sessionCustomModel: utility.modelId || (cheapNaming.model ?? chatModel),
-			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
-				? { sessionCustomArgs: config.sessionCustomArgs }
-				: {}),
-			sessionCustomEffort: cheapNaming.effort,
-		});
+		const ownLocalBinary =
+			sessionCustomPath && !sshRemote
+				? await resolveAgentBinary({
+						sessionCustomPath,
+						sshEnabled: false,
+						// Undefined falls through to the provider rungs below.
+						getDetectedPath: async () => undefined,
+						onWarn: (message) => logger.warn(message, LOG_CONTEXT, { sessionId }),
+					})
+				: undefined;
+		if (signal?.aborted) return null;
+		let command = ownLocalBinary || (agent.promptFile && customPath) || agent.path || agent.command;
+		const configResolution = applyAgentConfigOverrides(
+			agent,
+			finalArgs,
+			await withEffortSupport(
+				effectiveAgentType,
+				{ command, remote: !!sshRemote },
+				{
+					agentConfigValues,
+					readOnlyMode,
+					// A Model Map model the user chose always decides, for every provider: a
+					// cheap tier never replaces it, and this is the one model flag the turn
+					// gets, so the agent's configured model cannot follow and replace it.
+					sessionCustomModel: utility.modelId || (cheapNaming.model ?? chatModel),
+					...(chatModel !== undefined && config.sessionCustomArgs !== undefined
+						? { sessionCustomArgs: config.sessionCustomArgs }
+						: {}),
+					sessionCustomEffort: cheapNaming.effort,
+				}
+			)
+		);
+		if (signal?.aborted) return null;
 		finalArgs = configResolution.args;
 		// A naming turn reads an untrusted message, so a read-only one keeps no permission bypass
 		// from the chat's arguments or the provider's (Codex's would undo `--sandbox read-only`).
@@ -400,19 +422,7 @@ export async function generateTabName(
 			finalArgs = [...finalArgs, ...agent.noToolsArgs];
 		}
 
-		// Determine command and working directory
-		const ownLocalBinary =
-			sessionCustomPath && !sshRemote
-				? await resolveAgentBinary({
-						sessionCustomPath,
-						sshEnabled: false,
-						// Undefined falls through to the provider rungs below.
-						getDetectedPath: async () => undefined,
-						onWarn: (message) => logger.warn(message, LOG_CONTEXT, { sessionId }),
-					})
-				: undefined;
-		if (signal?.aborted) return null;
-		let command = ownLocalBinary || (agent.promptFile && customPath) || agent.path || agent.command;
+		// Determine working directory
 		let cwd = effectiveCwd;
 		// Preserve legacy naming's environment merge. Explicit file turns below
 		// use the canonical planner's selected account layers, including an empty

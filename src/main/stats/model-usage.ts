@@ -623,6 +623,7 @@ export function getModelUsage(
 			byMode: proxy.byMode,
 			byRoute: proxy.byRoute,
 			effectiveness: proxy.effectiveness,
+			netSavings: proxy.netSavings,
 		},
 	};
 

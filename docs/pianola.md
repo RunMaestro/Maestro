@@ -32,7 +32,7 @@ Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pi
 
 The page then shows which of your agents stand still right now, the words Pianola would decide by, and one button: **Keep my agents moving**. That is the whole setup. It covers every agent, chat, worktree and group, now and later. **Pick agents** covers only some, and **Only watch** sees everything and answers nothing.
 
-**For one agent only**, you do not need the page. Open **Edit Agent**, switch **Pianola** on, and write what counts for this agent alone. When Pianola was off, saving switches it on for this agent and no other: what it did before you switched it off stays on hold until you start it on its page. If Pianola has no agent of its own yet, it gets one on the provider and model of the agent you switched it on for, so it also works when that is the only provider you are signed in to. Once Pianola is on, the agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
+**For one agent only**, you do not need the page. With Pianola on, open **Edit Agent**, switch **Pianola** on there, and write what counts for this agent alone. While Pianola is off, **Edit Agent** does not show it. The agent's right-click menu has the switch too, as **Keep Moving with Pianola**, and `maestro-cli pianola keep-moving --agent <agent>` does the same. Local, SSH, and Federation hosted agents can all be selected either individually or as part of all of Maestro.
 
 ## Keeping agents moving
 
@@ -73,7 +73,7 @@ Damage that the agent tells about in passing is put right first when that is pos
 
 When no model can be asked, because it is signed out, at its limit or silent, nothing is sent and nothing is called finished. Pianola says so once and tries again by itself. A turn that stays unread for twelve hours goes to you.
 
-The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Who reads the end of a turn** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
+The model is the strongest one of the provider Pianola's own agent runs on. **Instructions -> Turn reader** shows what it cost today, and lets you choose a smaller model, any supported CLI provider and model id, or a local Ollama or OpenAI-compatible loopback endpoint on this device. You can inspect or change the reader from the terminal with `maestro-cli pianola reader` and `maestro-cli pianola set-reader <strong|small|custom|local>` (owner approval required). Use the strongest one for work you leave alone. In our tests a small model believed an agent that made up what a command does.
 
 If the agent writes an explicit Maestro halt marker (`<!-- maestro:halt -->`) or a pending HITL gate (`<!-- MAESTRO:HITL ... -->`), Pianola immediately hands the turn to you without calling the reader model.
 
@@ -211,7 +211,7 @@ maestro-cli pianola memory recall "storage decisions" --project /path/to/project
 
 Discovery supports Claude Code, Codex, OpenCode, Factory Droid, Copilot CLI, OMP, and Grok. Select custom roots with `--provider` and `--root`; exclude roots, projects, or files with `--exclude`. Exclusions include descendants and linked Git worktrees and are enforced before evidence extraction or hosted submission.
 
-Local extraction uses a loopback Ollama endpoint; embeddings also remain local. CLI, Hosted, and Batch modes require explicit off-device consent, and Hosted/Batch modes require credentials and configured budgets. CLI mode uses the detected executable and configured account, disables tools where supported or enforces read-only mode, and uses an isolated temporary workspace; omitting `--model` inherits the CLI's default. Prompts that exceed the operating system's command-line limit are rejected before they are marked as sent. Changing provider clears consent unless it is explicitly supplied again. Pause stops ingestion without deleting the bank; resume retains checkpoints and budget reservations.
+Local extraction uses a loopback Ollama endpoint; embeddings also remain local. CLI and Hosted modes require explicit off-device consent, and Hosted mode requires credentials and configured budgets. A bank saved in the retired Batch mode moves to Hosted with OpenAI and keeps its consent, model, prices, and budgets. CLI mode uses the detected executable and configured account, disables tools where supported or enforces read-only mode, and uses an isolated temporary workspace; omitting `--model` inherits the CLI's default. Prompts that exceed the operating system's command-line limit are rejected before they are marked as sent. Changing provider clears consent unless it is explicitly supplied again. Pause stops ingestion without deleting the bank; resume retains checkpoints and budget reservations.
 
 Assertions require exact citations and independent evidence verification. Default recall returns a bounded advisory shortlist and does not assess answerability. Use `--intent current|previous|proposed|contested|history`, or `--intent as-of --at <date>` for lifecycle-specific recall. Optional `--qualify` applies model review; optional `--rerank` sends the question and shortlisted assertions to the configured hosted reranker. Neither feature grants authority or overrides exclusions, evidence status, or validity dates.
 
@@ -298,7 +298,13 @@ maestro-cli pianola resolve <ask-id> --option "Next Tuesday" --json
 maestro-cli pianola dismiss <ask-id> --json
 ```
 
-An open ask from the same agent and program is updated, preserving the higher severity; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed under **Needs you** too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
+When the choices are known, give each one as a repeatable `--option "Label:value"`, and name the one you advise with `--recommended <value>`. Each option is a button on the card under **Needs you**. One click records its value as the decision. On a high or critical ask, the click only selects the option, and **Decide** records it. You can still type another decision or add a note. The detail and the requested action render as Markdown, including `https://` and `maestro://` links.
+
+```bash
+maestro-cli pianola escalate --title "Where should build 42 go?" --detail "Tests pass. See the [release chat](maestro://session/<agent-id>/tab/<tab-id>)." --agent <agent-id> --tab <tab-id> --option "Deploy to staging:staging" --option "Hold:hold" --recommended staging --json
+```
+
+An open ask from the same agent and program is updated, preserving the higher severity and replacing its options; pass --distinct to record a separate ask. Founder asks can be resolved or dismissed under **Needs you** too. Pianola still asks before creating agents or dispatching plans on the founder's behalf.
 
 ## Program loop
 

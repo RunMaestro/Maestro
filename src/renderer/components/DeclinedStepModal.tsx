@@ -66,7 +66,7 @@ export function DeclinedStepModal({
 	return (
 		<Modal
 			theme={theme}
-			title={preview ? `Ask ${preview.toModel}` : 'Ask the Refusal model'}
+			title={preview ? `Ask ${preview.toModel}` : 'Ask a Refusal model'}
 			headerIcon={<CornerDownRight className="w-4 h-4" style={{ color: theme.colors.warning }} />}
 			priority={MODAL_PRIORITIES.DECLINED_STEP}
 			onClose={onClose}

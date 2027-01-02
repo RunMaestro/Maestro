@@ -66,6 +66,11 @@ import {
 	parseSendPhrases,
 } from '../../../shared/acappella/voice-controls';
 import {
+	clampLiveLimitUsd,
+	readLiveModel,
+	type LiveModel,
+} from '../../../shared/acappella/live-mode';
+import {
 	getVoiceProvider,
 	summariseVoiceEgress,
 	BUILTIN_BRAIN_PROVIDER_ID,
@@ -75,6 +80,7 @@ import {
 	LOCAL_STT_PROVIDER_ID,
 	OPENAI_REALTIME_PROVIDER_ID,
 	OPENAI_REALTIME_TEXT_PROVIDER_ID,
+	OPENAI_STT_PROVIDER_ID,
 	OPENAI_TTS_PROVIDER_ID,
 	QWEN3_BRAIN_PROVIDER_ID,
 	SYSTEM_TTS_PROVIDER_ID,
@@ -212,6 +218,11 @@ export interface VoiceProviderSettings {
 	 * in Conductor mode. On unless stored as a literal `false`.
 	 */
 	commandsInEveryMode?: boolean;
+	/** Whether typed lines get a live answer (ADR-003). Only a stored literal `true` turns it on. */
+	liveMode?: boolean;
+	liveModel?: LiveModel;
+	/** What live mode may spend in one session, in USD. */
+	liveLimitUsd?: number;
 	/**
 	 * Whether a quiet interface command that landed plays a short tick. On unless
 	 * stored as a literal `false`.
@@ -513,9 +524,11 @@ registerVoiceProvider({
 	create: ({ settings }) => new ElevenLabsTtsProvider({ voiceId: settings.voiceId }),
 });
 
+const OPENAI_BRAIN_PROVIDER_ID = 'openai-brain';
+
 registerVoiceProvider({
 	role: 'brain',
-	id: 'openai-brain',
+	id: OPENAI_BRAIN_PROVIDER_ID,
 	label: 'OpenAI (hosted)',
 	tier: 'cloud',
 	create: () => new OpenAiBrainProvider(),
@@ -589,6 +602,43 @@ export function createNoticeTtsProvider(settings: VoiceProviderSettings): TtsPro
 	const registration = catalog.tts.get(noticeTtsProviderId(settings));
 	if (!registration) throw new Error('The system voice is not registered.');
 	return registration.create({ settings });
+}
+
+/**
+ * The settings to hear or speak ONE thing with, outside a session.
+ *
+ * A realtime provider is a conversation: it has no "transcribe this" and no
+ * "read this out". Whoever picked one picked OpenAI to hear them and, unless the
+ * session answers in text, to speak, so one utterance goes to OpenAI's own
+ * Speech-to-Text and Text-to-Speech, on the same key. That is the same choice in
+ * its one-shot form, not a substitute for it. An unknown realtime id stays
+ * unknown and is refused by name.
+ */
+export function oneShotSpeechSettings(settings: VoiceProviderSettings): VoiceProviderSettings {
+	if (settings.pipeline !== 'realtime') return settings;
+	const realtime = settings.realtime ?? OPENAI_REALTIME_PROVIDER_ID;
+	const cascade: VoiceProviderSettings = { ...settings, pipeline: 'cascade' };
+	if (getVoiceProvider(realtime)?.role !== 'realtime') {
+		return { ...cascade, stt: realtime, tts: realtime };
+	}
+	return {
+		...cascade,
+		stt: OPENAI_STT_PROVIDER_ID,
+		tts: realtime === OPENAI_REALTIME_TEXT_PROVIDER_ID ? settings.tts : OPENAI_TTS_PROVIDER_ID,
+	};
+}
+
+/**
+ * Build one speech provider with no pipeline around it, for a caller that runs
+ * no session. A selection that cannot be built is the refusing provider, as it
+ * is for a session. The caller tears it down with `releaseVoiceProvider`.
+ */
+export function createSpeechProvider<R extends 'stt' | 'tts'>(
+	role: R,
+	settings: VoiceProviderSettings
+): VoiceProviderByRole[R] {
+	const oneShot = oneShotSpeechSettings(settings);
+	return resolveRole(role, oneShot[role], [], { settings: oneShot }).provider;
 }
 
 function resolveCascade(
@@ -752,8 +802,16 @@ function unresolved<R extends VoiceProviderRole>(
  *   2. Clear the mock provider trio an early build persisted.
  *   3. Move the old default wake phrase ("hey maestro") to the new one.
  *   4. Move a stored local Brain (`qwen3-local`) to the `voice-routing` assignment.
+ *   5. Move the old default send phrases to the new ones.
+ *   6. Move routing off an OpenAI model that OpenAI has shut down.
  */
-export const VOICE_PROVIDERS_SETTINGS_VERSION = 5;
+export const VOICE_PROVIDERS_SETTINGS_VERSION = 6;
+
+/** OpenAI's own server. */
+const OPENAI_API_HOST = 'api.openai.com';
+
+/** Routing models OpenAI closes on 2027-01-14, dated name or not. */
+const RETIRED_OPENAI_ROUTING_MODEL = /^gpt-4o-mini(-\d{4}-\d{2}-\d{2})?$/;
 
 /** Settings key of the Local Models task assignments, read here for the Brain. */
 const LOCAL_MODEL_ASSIGNMENTS_KEY = 'localModelAssignments';
@@ -792,6 +850,12 @@ const LEGACY_DEFAULT_STT_IDS = new Set<string>([MOCK_PROVIDER_IDS.stt, ECHO_STT_
  * go". The default now leads with "go maestro", and a stored copy of the old
  * list would keep winning over it. Only that exact list is cleared; an edited
  * list, and an emptied one, are the user's own and stay.
+ *
+ * Step 6: a user can route with a model they typed for an endpoint. If that is
+ * OpenAI's own server and a model it has closed, routing moves to the OpenAI
+ * Brain. A new name alone would not work: the replacement refuses a field that an
+ * endpoint request carries, and the Brain knows how to ask it. The same name on
+ * any other server is that server's own model and stays.
  *
  * @returns true when any step changed something.
  */
@@ -877,6 +941,29 @@ export function migrateLegacyVoiceProviders(store: {
 		}
 	}
 
+	if (version < 6) {
+		const assignments = parseLocalModelAssignments(store.get(LOCAL_MODEL_ASSIGNMENTS_KEY, {}));
+		const routing = resolveLocalModelAssignment(assignments, VOICE_ROUTING_TASK_ID);
+		const endpoint =
+			routing.type === 'endpoint' && RETIRED_OPENAI_ROUTING_MODEL.test(routing.model.trim())
+				? parseLocalModelEndpoints(store.get(LOCAL_MODEL_ENDPOINTS_KEY, [])).find(
+						({ id }) => id === routing.endpointId
+					)
+				: undefined;
+		if (endpoint && new URL(endpoint.baseUrl).hostname === OPENAI_API_HOST) {
+			store.set(
+				LOCAL_MODEL_ASSIGNMENTS_KEY,
+				withLocalModelAssignment(assignments, VOICE_ROUTING_TASK_ID, { type: 'off' })
+			);
+			next.providers = {
+				...((next.providers ?? {}) as Record<string, unknown>),
+				brain: OPENAI_BRAIN_PROVIDER_ID,
+			};
+			changed = true;
+			logger.info('Moved voice routing off an OpenAI model that has shut down', LOG_CONTEXT);
+		}
+	}
+
 	store.set(ACAPPELLA_SETTINGS_KEY, {
 		...next,
 		providersVersion: VOICE_PROVIDERS_SETTINGS_VERSION,
@@ -931,6 +1018,9 @@ export function readVoiceProviderSettings(store: {
 			typeof controls.commandsInEveryMode === 'boolean'
 				? controls.commandsInEveryMode
 				: DEFAULT_COMMANDS_IN_EVERY_MODE,
+		liveMode: controls.liveMode === true,
+		liveModel: readLiveModel(controls.liveModel),
+		liveLimitUsd: clampLiveLimitUsd(controls.liveLimitUsd),
 		commandSounds:
 			typeof controls.commandSounds === 'boolean' ? controls.commandSounds : DEFAULT_COMMAND_SOUNDS,
 		adaptiveSendWait:
@@ -1004,7 +1094,10 @@ function asAnnouncementSetting(value: unknown): BackgroundAnnouncementSetting | 
 // ---------------------------------------------------------------------------
 
 /** The `provider-state` event body for a resolution. */
-export function buildProviderState(resolution: VoiceProviderResolution): {
+export function buildProviderState(
+	resolution: VoiceProviderResolution,
+	options: { liveMode?: boolean } = {}
+): {
 	pipeline: VoicePipelineShape;
 	slots: ProviderSlotState[];
 	egressStatement: string;
@@ -1033,7 +1126,7 @@ export function buildProviderState(resolution: VoiceProviderResolution): {
 	// would be the one sentence in this feature that must never be wrong.
 	const egress = summariseVoiceEgress(
 		slots.map((slot) => slot.providerId),
-		{ endpointName: resolution.brainEndpointName }
+		{ endpointName: resolution.brainEndpointName, liveMode: options.liveMode }
 	);
 
 	return {

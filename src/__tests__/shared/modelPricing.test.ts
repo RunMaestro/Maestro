@@ -9,6 +9,7 @@ import {
 	normalizeModelId,
 	sameModel,
 	calculateModelCost,
+	calculateWithPricing,
 	computeClaudeUsageCost,
 	createClaudeUsageAccumulator,
 	DEFAULT_MODEL_PRICING,
@@ -488,9 +489,31 @@ describe('buildPricing (provider semantics)', () => {
 		for (const provider of ['openai', 'xai'] as const) {
 			const p = buildPricing({ provider, input: 2, output: 10 });
 			expect(p.CACHE_READ_SUBSET_OF_INPUT, provider).toBe(true);
-			expect(p.CACHE_CREATION_PER_MILLION, provider).toBe(0);
 			expect(p.CACHE_CREATION_1H_PER_MILLION, provider).toBeUndefined();
 		}
+	});
+
+	it('bills OpenAI cache writes at the published rate, else as the input they are', () => {
+		const rates = { provider: 'openai', input: 2, output: 10, cacheRead: 0.2 } as const;
+		// 1M input as Codex reports it: 100K read from the cache, 500K written to it.
+		const tokens = {
+			inputTokens: 500_000,
+			outputTokens: 0,
+			cacheReadTokens: 100_000,
+			cacheCreationTokens: 500_000,
+		};
+		// 400K at $2, 100K at $0.20 and 500K at $2.50.
+		expect(calculateWithPricing(tokens, buildPricing({ ...rates, cacheWrite: 2.5 }))).toBeCloseTo(
+			2.07,
+			10
+		);
+		// With no write rate, the 500K cost what the rest of the input does.
+		expect(calculateWithPricing(tokens, buildPricing(rates))).toBeCloseTo(1.82, 10);
+	});
+
+	it('has no cache write charge for xAI', () => {
+		const p = buildPricing({ provider: 'xai', input: 2, output: 10 });
+		expect(p.CACHE_CREATION_PER_MILLION).toBe(0);
 	});
 
 	it('counts Gemini and DeepSeek cache reads beside input, with no write charge', () => {
@@ -692,6 +715,23 @@ describe('resolveAgentPricing', () => {
 		// `auto` is an Antigravity setting, not a model id.
 		expect(resolveAgentPricing('auto', 'antigravity')).toBe(MODEL_PRICING['gemini-4-hydrogen']);
 		expect(resolveAgentPricing(undefined, 'grok')).toBe(MODEL_PRICING['grok-4.5']);
+	});
+
+	it("bills a Claude model's cache reads once when Copilot runs it", () => {
+		// 100K input as Copilot reports it, 90K of them read from the cache.
+		const tokens = { inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 90_000 };
+		const cost = (agentType: string, inputTokens: number) =>
+			calculateWithPricing(
+				{ ...tokens, inputTokens, cacheCreationTokens: 0 },
+				resolveAgentPricing('claude-haiku-4.5', agentType)
+			);
+		expect(cost('copilot-cli', 100_000)).toBeCloseTo(cost('claude-code', 10_000), 12);
+	});
+
+	it('leaves a model that already counts them inside alone for Copilot', () => {
+		expect(resolveAgentPricing('gpt-5-mini', 'copilot-cli')).toBe(
+			resolveModelPricing('gpt-5-mini')
+		);
 	});
 
 	it('takes the default tier for a provider with no default of its own', () => {

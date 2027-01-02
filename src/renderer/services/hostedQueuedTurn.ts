@@ -92,7 +92,7 @@ import {
 } from './crossAgentHandoff';
 import { resolveConsultTargets } from './crossAgentConsultHold';
 import { cutTurnFate } from './hostedLinkLoss';
-import { hostedTargetOf, sendHostedTurn } from './hostedTurns';
+import { hostedTargetOf, sendHostedTurn, unconfirmedEntryId } from './hostedTurns';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { hostTabTurnStartedAt } from '../utils/hostedSession';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
@@ -247,7 +247,7 @@ export function keepTurnForHost(
 	// The message's bubble, above the retry card, as an SSH agent's send draws it before its link
 	// fails: once, for a message the host never had (a cut turn's is the host's own entry).
 	const resend = waiting?.heldItemId === item.id;
-	const bubble = resend ? null : keptBubbleFor(item);
+	const bubble = resend ? null : keptBubbleFor(session, item);
 	const kept = bubble ? { ...item, keptEntryId: bubble.id } : item;
 	// Refused again: the host did not get it, so no host message may stand in for its bubble.
 	if (resend) markKeptBubble(sessionId, item, false);
@@ -301,12 +301,15 @@ function markKeptBubble(sessionId: string, item: QueuedItem, sending: boolean): 
 	});
 }
 
-/** The bubble a kept message draws, or null when it has one already or is not a message. */
-function keptBubbleFor(item: QueuedItem): LogEntry | null {
+/**
+ * The bubble a kept message draws, or null when it has one already or is not a message. One whose
+ * first receipt was lost keeps that copy's id, so the host never runs it a second time.
+ */
+function keptBubbleFor(session: Session, item: QueuedItem): LogEntry | null {
 	if (item.type !== 'message' || item.hostEntryId || item.keptEntryId) return null;
 	if (!item.text && !item.images?.length) return null;
 	return {
-		id: generateId(),
+		id: unconfirmedEntryId(session, item.tabId, item.text ?? '', item.images ?? []) ?? generateId(),
 		timestamp: Date.now(),
 		source: 'user',
 		text: item.text ?? '',
@@ -424,6 +427,7 @@ function consultWhileHostDown(
 	if (!session || !tabId) return item;
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	return {
 		...item,
@@ -449,6 +453,7 @@ function consultFirstWhileHostDown(
 	if (!session || !tabId) return false;
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	return true;
 }
@@ -498,6 +503,8 @@ function forwardToHost(
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
 			...(item.originHost ? { originHost: item.originHost } : {}),
+			...(item.automated ? { automated: true } : {}),
+			...(item.consultChain ? { consultChain: item.consultChain } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId
@@ -675,6 +682,7 @@ function fireMentionsForHostTurn(
 			if (!current) return;
 			dispatchCrossAgentMentions(mention, item.text ?? '', current, tabId, item.images, {
 				settings: item,
+				consultChain: item.consultChain,
 			});
 			markHandoffSentToHost(
 				sessionId,
@@ -689,6 +697,7 @@ function fireMentionsForHostTurn(
 	}
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	if (mention.routing === 'handoff') {
 		markHandoffSentToHost(
@@ -1193,7 +1202,7 @@ export function fireHostStartedMentions(
 			session,
 			tabId,
 			waiting.item.images,
-			{ settings: waiting.item }
+			{ settings: waiting.item, consultChain: waiting.item.consultChain }
 		);
 		releaseHostedTabLine(waiting.sessionId, lineTabId, `start:${hostItemId}`);
 	}
@@ -1323,6 +1332,7 @@ export async function sendTakenItemToHost(sessionId: string, item: QueuedItem): 
 		if (mention && tabId) {
 			dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 				settings: item,
+				consultChain: item.consultChain,
 			});
 		}
 		return true;

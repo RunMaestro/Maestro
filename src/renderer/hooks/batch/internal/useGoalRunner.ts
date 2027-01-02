@@ -27,6 +27,16 @@ import {
 	formatPredecessorHandoff,
 	sanitizeHandoffBlurb,
 } from '../../../../shared/goalDriven/goalHandoff';
+import {
+	capUnverifiedProgress,
+	formatGoalVerification,
+	goalClaimNeedsCheck,
+	goalVerifyCommand,
+	goalVerifyHistoryEntry,
+	goalVerifyHistoryLines,
+	withGoalVerificationPlaceholder,
+} from '../../../../shared/goalDriven/goalVerification';
+import { goalRunVerifyKey, runVerifyCommand } from '../../../services/goalVerify';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
 import {
 	formatElapsedTime,
@@ -55,6 +65,7 @@ import {
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
 import { formatGoalStartDetails } from '../../../../shared/maestro-lib/autorun/history-entries';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
@@ -82,6 +93,7 @@ import {
 	joinAutoRunPromptBlocks,
 	type AutoRunSteeringNote,
 } from '../../../../shared/autorunSteering';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import {
 	clearPendingSteeringNotes,
 	clearSteeringNotes,
@@ -190,6 +202,8 @@ function exitReasonLabel(reason: GoalExitReason): string {
 			return 'Goal run stalled';
 		case 'persisted':
 			return 'Goal run persisted for its full window';
+		case 'verification-failed':
+			return 'Goal run failed verification';
 		case 'stopped-by-user':
 			return 'Goal run stopped by user';
 	}
@@ -205,7 +219,9 @@ function exitReasonLabel(reason: GoalExitReason): string {
  * honors SSH and agent-config overrides - do NOT bypass it), parses the agent's
  * self-reported `<!-- maestro:... -->` markers, feeds the running history into the
  * pure `evaluateGoalExit` decision function, and stops on
- * completion / deadlock / max-iterations / stall / user-stop.
+ * completion / deadlock / max-iterations / stall / user-stop. With a verify
+ * command, a completion claim is checked before it counts (see
+ * `src/shared/goalDriven/goalVerification.ts`).
  */
 export function useGoalRunner({
 	getSessions,
@@ -315,7 +331,10 @@ export function useGoalRunner({
 				if (!promptResult.success) {
 					throw new Error(promptResult.error || 'unknown error');
 				}
-				goalPromptTemplate = promptResult.content ?? '';
+				goalPromptTemplate = withGoalVerificationPlaceholder(
+					promptResult.content ?? '',
+					goalConfig
+				);
 			} catch (err) {
 				window.maestro.logger.log('error', 'Failed to load autorun-goal prompt', 'GoalRunner', {
 					sessionId,
@@ -495,6 +514,9 @@ export function useGoalRunner({
 
 			// State machine: INITIALIZING -> RUNNING.
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
+			);
 
 			// Prevent system sleep while the goal run is active.
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -637,6 +659,7 @@ export function useGoalRunner({
 					goalExitCriteria: goalConfig.exitCriteria,
 					predecessorHandoff: formatPredecessorHandoff(predecessorBlurb),
 					goalPersistence: formatGoalPersistenceBrief(goalConfig, Date.now()),
+					goalVerification: formatGoalVerification(goalConfig, history, Date.now()),
 				};
 				// Each goal iteration spawns a fresh provider session, so prefix the
 				// agent's New Session Message onto every spawn (matches interactive behavior).
@@ -663,13 +686,16 @@ export function useGoalRunner({
 				}
 
 				const iterationStart = Date.now();
+				// The turn spawns with the agent's settings as they are now, which the user
+				// may have changed since the run started. The verify command must match them.
+				const turnSession = selectSessionById(sessionId)(useSessionStore.getState()) ?? session;
 				delete resumedErrorRefs.current[sessionId];
 				// The programme's pass time comes off the run's own clock, as its running
 				// time does, so machine sleep in the pass never outgrows the run.
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
 				let result: Awaited<ReturnType<SpawnAgentFn>>;
 				try {
-					result = await onSpawnAgent(
+					result = await spawnTurn(
 						sessionId,
 						prompt,
 						effectiveCwd !== session.cwd ? effectiveCwd : undefined,
@@ -696,7 +722,7 @@ export function useGoalRunner({
 				}
 
 				const countUsage = () => {
-					totalInputTokens += result.usageStats?.inputTokens || 0;
+					totalInputTokens += reportedInputTokens(result.usageStats);
 					totalOutputTokens += result.usageStats?.outputTokens || 0;
 					totalCost += result.usageStats?.totalCostUsd || 0;
 				};
@@ -818,20 +844,23 @@ export function useGoalRunner({
 				// spike can't trigger a false stall, and neither can sub-1% gains on a
 				// long goal (48.27 -> 48.33) that a rounded series would read as flat.
 				const markers = parseGoalMarkers(isFailedGrokTurn ? '' : (result.response ?? ''));
-				const { reported: reportedProgress, display: displayProgress } =
+				const { reported: reportedProgress, display: claimedProgress } =
 					resolveGoalIterationProgress(markers, history, finalProgress);
+				// With a verify command, 100 waits for the check to pass.
+				const displayProgress = capUnverifiedProgress(claimedProgress, goalConfig, history);
 				finalProgress = displayProgress;
 
-				history.push({
+				const record: GoalIterationRecord = {
 					iteration,
 					// Raw self-report - feeds the exit evaluator's stall/completion logic,
 					// which relies on real upward movement to reset a stall window.
-					progress: reportedProgress,
+					progress: capUnverifiedProgress(reportedProgress, goalConfig, history),
 					rationale: markers.rationale,
 					complete: markers.complete,
 					deadlock: markers.deadlock,
 					deadlockReason: markers.deadlockReason,
-				});
+				};
+				history.push(record);
 
 				// Snapshot now: the updater may run after `history` grows.
 				const goalLoops = summarizeGoalLoops(
@@ -955,6 +984,61 @@ export function useGoalRunner({
 					}
 				}
 
+				// The agent says it is done: check it. This runs after the History entry
+				// and the commit, so the work being judged is already on record.
+				const verifyCommand = goalVerifyCommand(goalConfig);
+				if (verifyCommand && goalClaimNeedsCheck(markers, goalConfig)) {
+					const showVerification = (patch: Partial<BatchRunState>) =>
+						updateBatchStateAndBroadcastRef.current!(
+							sessionId,
+							(prev) => ({ ...prev, [sessionId]: { ...prev[sessionId], ...patch } }),
+							true
+						);
+
+					// A Stop pressed while the iteration ran must not start the command.
+					showVerification({ goalRationale: `Running verify command: ${verifyCommand}` });
+					const verification = stopRequestedRefs.current[sessionId]
+						? null
+						: await runVerifyCommand(goalRunVerifyKey(sessionId), turnSession, verifyCommand);
+					if (!verification) {
+						exitReason = 'stopped-by-user';
+						exitDetail = 'Stopped by user.';
+						break;
+					}
+
+					record.verification = verification;
+					record.progress = capUnverifiedProgress(reportedProgress, goalConfig, history);
+					finalProgress = capUnverifiedProgress(claimedProgress, goalConfig, history);
+
+					// A persisting run goes on after a pass, so the panel gets the settled number.
+					const entry = goalVerifyHistoryEntry(verification);
+					showVerification({
+						goalRationale: entry.summary,
+						goalProgress: finalProgress,
+						goalLoops: summarizeGoalLoops(
+							history,
+							goalConfig,
+							timeTracking.getElapsedTime(sessionId)
+						),
+						completedTasksAcrossAllDocs: finalProgress,
+						completedTasks: finalProgress,
+					});
+					onAddHistoryEntry({
+						type: 'AUTO',
+						timestamp: Date.now(),
+						...entry,
+						projectPath: effectiveCwd,
+						sessionId,
+						elapsedTimeMs: verification.durationMs,
+					});
+					window.maestro.logger.autorun(entry.summary, session.name, {
+						iteration,
+						status: verification.status,
+						exitCode: verification.exitCode,
+						durationMs: verification.durationMs,
+					});
+				}
+
 				// Feed the running history into the pure exit evaluator. Work this
 				// iteration delegated keeps a self-reported "complete" from ending the
 				// run: the next iteration waits for it and judges the goal again.
@@ -1017,7 +1101,7 @@ export function useGoalRunner({
 							() => ({ success: false, response: '' })
 						);
 						if (handoff.usageStats) {
-							totalInputTokens += handoff.usageStats.inputTokens || 0;
+							totalInputTokens += reportedInputTokens(handoff.usageStats);
 							totalOutputTokens += handoff.usageStats.outputTokens || 0;
 							totalCost += handoff.usageStats.totalCostUsd || 0;
 						}
@@ -1084,6 +1168,7 @@ export function useGoalRunner({
 				`- **Iterations:** ${iteration}`,
 				`- **Total Duration:** ${formatElapsedTime(totalElapsedMs)}`,
 				`- **Goal:** ${goalConfig.goal}`,
+				...goalVerifyHistoryLines(goalConfig),
 			].join('\n');
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history +

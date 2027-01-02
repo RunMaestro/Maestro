@@ -14,20 +14,6 @@ import {
 } from '../../shared/toastClickAction';
 
 describe('parseToastClickAction', () => {
-	it('validates a tab translation review destination', () => {
-		const action = {
-			kind: 'review-translation',
-			sessionId: 'agent',
-			tabId: 'tab',
-			provider: 'codex',
-		};
-		expect(parseToastClickAction(action)).toEqual({ action });
-		for (const patch of [{ sessionId: '' }, { tabId: '' }, { provider: 'unknown' }]) {
-			expect(parseToastClickAction({ ...action, ...patch }).error).toContain(
-				'requires sessionId, tabId and a valid provider'
-			);
-		}
-	});
 	it('returns nothing for an absent action', () => {
 		expect(parseToastClickAction(undefined)).toEqual({});
 		expect(parseToastClickAction(null)).toEqual({});

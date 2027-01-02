@@ -25,11 +25,8 @@ import {
 	claudeCatalogModelIds,
 } from './claude-model-catalog';
 import { logger } from '../utils/logger';
-import {
-	buildSshCommand,
-	execSshCommand,
-	RemoteCommandOptions,
-} from '../utils/ssh-command-builder';
+import { buildSshCommand, execSshProbe, RemoteCommandOptions } from '../utils/ssh-command-builder';
+import { createSingleFlight } from '../utils/concurrency';
 import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
@@ -97,13 +94,14 @@ async function readRemoteTextFiles(
 		env: sshRemote.remoteEnv,
 	};
 
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const timeout = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => reject(new Error(`${what} read timed out`)), SSH_MODEL_TIMEOUT_MS);
-		});
-		const result = await Promise.race([execSshCommand(sshRemote, sshCommand), timeout]);
+		const result = await execSshProbe(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			`${what} read timed out`
+		);
 		if (result.exitCode !== 0) {
 			logger.warn(
 				`Reading ${what} on ${sshRemote.host} exited with ${result.exitCode}`,
@@ -129,8 +127,6 @@ async function readRemoteTextFiles(
 	} catch (error) {
 		logger.warn(`Failed to read ${what} on ${sshRemote.host}`, LOG_CONTEXT, { error });
 		return [];
-	} finally {
-		if (timer) clearTimeout(timer);
 	}
 }
 
@@ -144,27 +140,6 @@ export interface CodexCachedModel {
 	slug?: string;
 	visibility?: string;
 	supported_reasoning_levels?: Array<{ effort?: string }>;
-}
-
-/**
- * Execute an SSH command with a bounded timeout, cleaning up the timer on settlement.
- */
-export async function execSshWithTimeout(
-	sshRemote: SshRemoteConfig,
-	sshCommand: Awaited<ReturnType<typeof buildSshCommand>>,
-	timeoutMs: number,
-	timeoutMessage: string,
-	execOptions?: Parameters<typeof execSshCommand>[2]
-): ReturnType<typeof execSshCommand> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeoutPromise = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-	});
-	try {
-		return await Promise.race([execSshCommand(sshRemote, sshCommand, execOptions), timeoutPromise]);
-	} finally {
-		if (timer !== undefined) clearTimeout(timer);
-	}
 }
 
 /**
@@ -200,6 +175,8 @@ export function readCodexModelsCacheFile(codexHome?: string): CodexCachedModel[]
 	if (!Array.isArray(cache.models)) return null;
 	return cache.models.filter((m) => m.visibility !== 'hide');
 }
+
+const shareRemoteDiscovery = createSingleFlight<string[]>();
 
 /**
  * Read OpenCode config files from a remote SSH host and extract model IDs.
@@ -391,6 +368,9 @@ async function discoverCopilotModelsRemote(sshRemote: SshRemoteConfig): Promise<
  * (`REMOTE_MODEL_LIST_ARGS`), or the files the CLI keeps on the remote.
  * Returns an empty array on timeout, non-zero exit, or unknown agent.
  * Throws on unexpected errors (e.g., SSH config issues, parsing bugs).
+ *
+ * Callers that arrive while the same discovery is running share its result. A
+ * forced refresh can join too: a running discovery is already reading live.
  */
 export async function discoverModelsRemote(
 	agentId: string,
@@ -408,6 +388,17 @@ export async function discoverModelsRemote(
 		}
 	}
 
+	return shareRemoteDiscovery(`${agentId}\0${JSON.stringify(sshRemote)}`, () =>
+		runRemoteModelDiscovery(agentId, sshRemote, cacheKey)
+	);
+}
+
+/** Run one live discovery for {@link discoverModelsRemote} and cache its result. */
+async function runRemoteModelDiscovery(
+	agentId: string,
+	sshRemote: SshRemoteConfig,
+	cacheKey: string
+): Promise<string[]> {
 	if (agentId === 'claude-code') {
 		const models = await discoverClaudeModelsRemote(sshRemote);
 		logger.info(
@@ -469,8 +460,7 @@ export async function discoverModelsRemote(
 			LOG_CONTEXT
 		);
 
-		// Execute with timeout matching detectAgentsRemote pattern
-		const result = await execSshWithTimeout(
+		const result = await execSshProbe(
 			sshRemote,
 			sshCommand,
 			SSH_MODEL_TIMEOUT_MS,

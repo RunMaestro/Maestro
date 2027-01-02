@@ -14,6 +14,7 @@ import type { ConsultAnswer } from '../client/types';
 import type { StatsRecordResult } from '../turns/stats';
 import { createAgentRunLedger, type AgentRunLedger } from './agent-run-ledger';
 import { createAutoRunTurnRunner } from './autorun-turns';
+import { goalVerifyAnswer, goalVerifyRequest, type GoalVerifyAgent } from './goal-verify';
 import { fail, ok } from './result';
 import { runShellAsk } from './shell-process';
 import type { RuntimeSideQuestionsOptions } from './side-questions';
@@ -48,6 +49,22 @@ export function createRuntimeAgentRuns(options: RuntimeAgentRunsOptions): AgentR
 			if (moved) return fail(method, 'rejected', moved);
 			if (ask.shell) {
 				const { prompt: command, shell, querySource } = ask;
+				if (shell.goalVerify) {
+					const verify = options.host.runGoalVerify;
+					if (!verify) return fail(method, 'unsupported', 'This host cannot run a verify command.');
+					const request = goalVerifyRequest(options.paths, record as GoalVerifyAgent, command);
+					const removed = new AbortController();
+					const stop = () => removed.abort();
+					const done = verify(request, AbortSignal.any([signal, removed.signal]));
+					// Removing the agent ends the check, as it ends the agent's other commands.
+					options.registry.registerShell(record.id, {
+						done,
+						interrupt: stop,
+						terminate: stop,
+						terminateNow: stop,
+					});
+					return goalVerifyAnswer(await done, record.name);
+				}
 				return runShellAsk({ command, shell, querySource }, record, signal, (running) =>
 					options.registry.registerShell(record.id, running.turn)
 				);

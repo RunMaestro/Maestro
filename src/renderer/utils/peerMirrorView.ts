@@ -16,6 +16,7 @@ import {
 	type LogEntrySource,
 } from '../../shared/maestro-lib/store/transcript';
 import { asThinkingMode, type AgentError, type UsageStats } from '../../shared/types';
+import { sumInputCacheWrites } from '../../shared/usageStats';
 import type { AITab, LogEntry, QueuedItem } from '../types';
 
 const KNOWN_SOURCES = new Set<string>(LOG_ENTRY_SOURCES);
@@ -178,6 +179,8 @@ export function mirrorUsageStats(value: unknown): UsageStats | undefined {
 		totalCostUsd: tokenCount(raw.totalCostUsd) ?? 0,
 		contextWindow: tokenCount(raw.contextWindow) ?? 0,
 	};
+	const inputCacheWriteTokens = tokenCount(raw.inputCacheWriteTokens);
+	if (inputCacheWriteTokens) usage.inputCacheWriteTokens = inputCacheWriteTokens;
 	if (raw.contextWindowResolved === true) usage.contextWindowResolved = true;
 	if (typeof raw.contextWindowModel === 'string' && raw.contextWindowModel) {
 		usage.contextWindowModel = raw.contextWindowModel.slice(0, 200);
@@ -203,6 +206,9 @@ export function mirrorUsageStats(value: unknown): UsageStats | undefined {
 				outputTokens,
 				cacheReadInputTokens,
 				cacheCreationInputTokens,
+				...sumInputCacheWrites({
+					inputCacheWriteTokens: tokenCount(snap.inputCacheWriteTokens),
+				}),
 				reasoningTokens,
 			};
 		}

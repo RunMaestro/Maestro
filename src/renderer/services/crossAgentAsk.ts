@@ -77,6 +77,8 @@ export interface CrossAgentAskRequest extends RemoteAskerContext {
 	 * consult's environment (see `CrossAgentRequest.consultChain`).
 	 */
 	consultChain?: ConsultChain;
+	/** When the blocked caller stops waiting for the answer (epoch ms). */
+	startBefore?: number;
 }
 
 export interface CrossAgentAskResult {
@@ -199,6 +201,7 @@ export async function runCrossAgentAsk(
 			...(request.handoffAnswer !== undefined ? { handoffAnswer: request.handoffAnswer } : {}),
 			sourceCwd: source?.cwd,
 			...(request.consultChain ? { consultChain: request.consultChain } : {}),
+			startBefore: request.startBefore,
 			onComplete: finish,
 		});
 	});

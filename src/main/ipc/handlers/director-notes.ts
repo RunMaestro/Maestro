@@ -32,8 +32,11 @@ import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import {
 	generateDirectorNotesSynopsis,
 	readConfiguredIdealEndState,
+	readSynopsisDigests,
 } from '../../utils/director-notes-synopsis';
+import { isRemoteBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
 import type {
+	OffsetForTimestampOptions,
 	RichAgentStat,
 	RichOverviewStats,
 	RichOverviewStatsOptions,
@@ -174,8 +177,14 @@ interface CueCorpusOptions {
  * - An agent whose only activity is Cue has no history file at all, so it is
  *   absent from `listSessionsWithHistory()` and has to be added here.
  */
-function foldCueRunsIntoCorpus(corpus: CorpusAgent[], cue: CueCorpusOptions): CorpusAgent[] {
-	const scopes = cueScopeAgentsFromRecords(readSessionRecords());
+function foldCueRunsIntoCorpus(
+	corpus: CorpusAgent[],
+	cue: CueCorpusOptions,
+	only?: ReadonlySet<string>
+): CorpusAgent[] {
+	const scopes = cueScopeAgentsFromRecords(readSessionRecords()).filter(
+		(scope) => !only || only.has(scope.id)
+	);
 	// An agent deleted from the Left Bar keeps its history file, so the corpus
 	// can name agents the store no longer does. Keep their runs in scope.
 	const known = new Set(scopes.map((scope) => scope.id));
@@ -223,17 +232,23 @@ function foldCueRunsIntoCorpus(corpus: CorpusAgent[], cue: CueCorpusOptions): Co
  * `shared` is passed in rather than fetched here so callers that can prove
  * there is nothing shared (or that must not pay for an SSH round trip) can hand
  * over an empty collection.
+ *
+ * `only` narrows the corpus to those local agents before anything is read.
+ * Foreign-host agents sit in no local group, so a narrowed corpus has none.
  */
 async function loadUnifiedCorpus(
 	historyManager: ReturnType<typeof getHistoryManager>,
 	sessionNameMap: Map<string, string>,
 	shared: SharedHistoryCollection,
-	cue: CueCorpusOptions = {}
+	cue: CueCorpusOptions = {},
+	only?: ReadonlySet<string>
 ): Promise<CorpusAgent[]> {
-	const [sessionIds, hosted] = await Promise.all([
+	const [liveIds, hostedAgents] = await Promise.all([
 		listLiveSessionsWithHistory(historyManager),
 		collectHostedHistory(readSessionRecords()),
 	]);
+	const sessionIds = only ? liveIds.filter((sid) => only.has(sid)) : liveIds;
+	const hosted = only ? hostedAgents.filter(({ agentId }) => only.has(agentId)) : hostedAgents;
 	// Parallel reads - independent files.
 	const sessionEntries = await Promise.all(sessionIds.map((sid) => historyManager.getEntries(sid)));
 
@@ -251,7 +266,8 @@ async function loadUnifiedCorpus(
 		else corpus.push({ sourceSessionId: agentId, agentName, entries, canBeTruncated: true });
 	}
 
-	if (cue.query) corpus = foldCueRunsIntoCorpus(corpus, cue);
+	if (cue.query) corpus = foldCueRunsIntoCorpus(corpus, cue, only);
+	if (only) return corpus;
 
 	const foreignEntries = mergeEntriesById(
 		shared.entries,
@@ -434,7 +450,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					graphBuckets?: GraphBucket[];
 				}
 			> => {
-				const { lookbackDays, filter, limit, offset, graphBucketCount, search } = options;
+				const { lookbackDays, filter, limit, offset, graphBucketCount, search, agentIds } = options;
 				const matchesSearch = createHistorySearchMatcher(search);
 				const now = Date.now();
 				// lookbackDays <= 0 means "all time" - no cutoff
@@ -446,8 +462,9 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				const corpus = await loadUnifiedCorpus(
 					historyManager,
 					buildSessionNameMap(),
-					await collectSharedHistoryEntries(),
-					cueSince(cutoffTime)
+					agentIds ? NO_SHARED_HISTORY : await collectSharedHistoryEntries(),
+					cueSince(cutoffTime),
+					agentIds && new Set(agentIds)
 				);
 
 				// Collect all entries within time range (unfiltered by type for stats)
@@ -587,7 +604,8 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 			handlerOpts('getGraphData'),
 			async (
 				bucketCount: number,
-				lookbackHours: number | null
+				lookbackHours: number | null,
+				agentIds?: string[]
 			): Promise<HistoryGraphData & { stats: UnifiedHistoryStats }> => {
 				const safeBucketCount = Math.max(1, bucketCount | 0);
 				const lookbackMs =
@@ -620,7 +638,10 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				// A hosted agent's turns are on its host, which the fingerprint
 				// cannot see either.
 				const mayHaveSharedHistory = hasSharedHistorySources();
-				const cacheable = !mayHaveSharedHistory && !hasHostedAgents(readSessionRecords());
+				// A group selection is not cached either: the key would have to name
+				// every agent in it, and each combination would leave its own file.
+				const cacheable =
+					!agentIds && !mayHaveSharedHistory && !hasHostedAgents(readSessionRecords());
 
 				// Stats need session/agent counts that aren't part of the bucket
 				// aggregate. Compute them once per cache miss; on hit, derive
@@ -643,6 +664,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 						userCount: hit.userCount,
 						cueCount: hit.cueCount,
 						agentCount: hit.agentCount,
+						relayCount: hit.relayCount,
 						hostCounts: hit.hostCounts,
 						cached: true,
 						stats: {
@@ -660,7 +682,11 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				const corpus = await loadUnifiedCorpus(
 					historyManager,
 					buildSessionNameMap(),
-					mayHaveSharedHistory ? await collectSharedHistoryEntries() : NO_SHARED_HISTORY
+					mayHaveSharedHistory && !agentIds
+						? await collectSharedHistoryEntries()
+						: NO_SHARED_HISTORY,
+					{},
+					agentIds && new Set(agentIds)
 				);
 				const allEntries = corpus.flatMap((agent) => agent.entries);
 				const { agentCount, sessionCount } = countAgentsAndSessions(corpus);
@@ -673,7 +699,11 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				const agg = buildBucketAggregate(allEntries, safeBucketCount, {
 					lookbackMs,
 					endTime: now,
-					cueCounts: readCueGraphBuckets(deps.getCueHistoryBuckets, { since: cueSinceMs }),
+					cueCounts: agentIds
+						? agentIds.flatMap((sessionId) =>
+								readCueGraphBuckets(deps.getCueHistoryBuckets, { sessionId, since: cueSinceMs })
+							)
+						: readCueGraphBuckets(deps.getCueHistoryBuckets, { since: cueSinceMs }),
 				});
 				// Fire-and-forget the disk write - the renderer doesn't need to
 				// wait for it; the in-memory cache layer was already updated.
@@ -694,6 +724,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 						userCount: agg.userCount,
 						cueCount: agg.cueCount,
 						agentCount: agg.agentCount,
+						relayCount: agg.relayCount,
 						hostCounts: agg.hostCounts,
 						computedAt: Date.now(),
 					});
@@ -709,6 +740,7 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 					userCount: agg.userCount,
 					cueCount: agg.cueCount,
 					agentCount: agg.agentCount,
+					relayCount: agg.relayCount,
 					hostCounts: agg.hostCounts,
 					cached: false,
 					stats: {
@@ -733,12 +765,10 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 		'director-notes:getOffsetForTimestamp',
 		withIpcErrorLogging(
 			handlerOpts('getOffsetForTimestamp'),
-			async (
-				timestamp: number,
-				options?: { lookbackDays?: number; filter?: UnifiedHistoryFilter }
-			): Promise<number> => {
+			async (timestamp: number, options?: OffsetForTimestampOptions): Promise<number> => {
 				const lookback = options?.lookbackDays ?? 0;
 				const filter = options?.filter ?? null;
+				const agentIds = options?.agentIds;
 				const cutoff = lookback > 0 ? Date.now() - lookback * 24 * 60 * 60 * 1000 : 0;
 
 				// Must aggregate exactly what `getUnifiedHistory` does, shared
@@ -747,8 +777,9 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				const corpus = await loadUnifiedCorpus(
 					historyManager,
 					buildSessionNameMap(),
-					await collectSharedHistoryEntries(),
-					cueSince(cutoff)
+					agentIds ? NO_SHARED_HISTORY : await collectSharedHistoryEntries(),
+					cueSince(cutoff),
+					agentIds && new Set(agentIds)
 				);
 
 				const all: HistoryEntry[] = [];
@@ -917,44 +948,50 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 	);
 
 	// Generate AI synopsis via batch-mode agent
-	ipcMain.handle(
-		'director-notes:generateSynopsis',
-		withIpcErrorLogging(
-			handlerOpts('generateSynopsis'),
-			async (options: SynopsisOptions): Promise<SynopsisResult> => {
-				// Spawns a batch agent, so it is refused outright while Director's
-				// Notes is off (the CLI's WS path checks the same flag).
-				requireEncoreFeature(getSettingsStore(), 'directorNotes', 'DirectorNotesDisabled');
-				logger.info(
-					`Synopsis generation requested for ${options.lookbackDays} days via ${options.provider}`,
-					LOG_CONTEXT
-				);
+	const generateSynopsis = withIpcErrorLogging(
+		handlerOpts('generateSynopsis'),
+		async (options: SynopsisOptions, remoteCaller: boolean): Promise<SynopsisResult> => {
+			// Spawns a batch agent, so it is refused outright while Director's
+			// Notes is off (the CLI's WS path checks the same flag).
+			requireEncoreFeature(getSettingsStore(), 'directorNotes', 'DirectorNotesDisabled');
+			logger.info(
+				`Synopsis generation requested for ${options.lookbackDays} days via ${options.provider}`,
+				LOG_CONTEXT
+			);
 
-				const processManager = requireDependency(getProcessManager, 'Process manager');
-				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+			const processManager = requireDependency(getProcessManager, 'Process manager');
+			const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
-				return generateDirectorNotesSynopsis({
+			return generateDirectorNotesSynopsis({
+				lookbackDays: options.lookbackDays,
+				provider: options.provider,
+				customPath: options.customPath,
+				customArgs: options.customArgs,
+				customEnvVars: options.customEnvVars,
+				processManager,
+				agentDetector,
+				agentConfigsStore,
+				historyManager,
+				sessionNameMap: buildSessionNameMap(),
+				excludeSessionIds: dormantAgentIds(),
+				idealEndState: readConfiguredIdealEndState(getSettingsStore()),
+				computerHistoryDigests: await readSynopsisDigests({
+					settingsStore: getSettingsStore(),
 					lookbackDays: options.lookbackDays,
-					provider: options.provider,
-					customPath: options.customPath,
-					customArgs: options.customArgs,
-					customEnvVars: options.customEnvVars,
-					processManager,
-					agentDetector,
-					agentConfigsStore,
-					historyManager,
-					sessionNameMap: buildSessionNameMap(),
-					excludeSessionIds: dormantAgentIds(),
-					idealEndState: readConfiguredIdealEndState(getSettingsStore()),
-					onProgress: (update) => {
-						safeSend('director-notes:synopsisProgress', update);
-					},
-					parseNarrative: true,
-					emptyResponseError:
-						'Agent returned an empty response. Try again or use a different provider.',
-					log: true,
-				});
-			}
-		)
+					remoteCaller,
+				}),
+				onProgress: (update) => {
+					safeSend('director-notes:synopsisProgress', update);
+				},
+				parseNarrative: true,
+				emptyResponseError:
+					'Agent returned an empty response. Try again or use a different provider.',
+				log: true,
+			});
+		}
+	);
+	// The event says who asked, which the logging wrapper strips.
+	ipcMain.handle('director-notes:generateSynopsis', (event, options: SynopsisOptions) =>
+		generateSynopsis(event, options, isRemoteBridgeInvokeEvent(event))
 	);
 }

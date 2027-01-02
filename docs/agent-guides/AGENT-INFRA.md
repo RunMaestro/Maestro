@@ -519,6 +519,9 @@ the renderer merges and draws.
    `toolCallId` (some providers) always emit and are attributed downstream by
    tool name.
 3. **Forward over IPC** (`src/main/process-listeners/forwarding-listeners.ts`).
+   A call id that is only a counter (`codex exec` restarts at `item_0` in every
+   run) is made unique to its run first, with `turnScopedCallId()` in
+   `src/shared/toolCallIds.ts`, since the renderer keeps rows as `tool-<id>`.
    The `tool-execution` event is sent to the renderer on the
    `process:tool-execution` channel and, for web-desktop parity, broadcast to
    connected web clients.
@@ -886,7 +889,7 @@ For a single tab, reuse `planTabTranslation()` / `applyTabTranslation()` and pas
 
 `NativeTranslationService.prepare()` uses open `aiTabs` for an agent-wide switch. The full `translationSessionTabs()` inventory supplies ownership and `deferredTabs`, including closed, unified-closed, snoozed/grouped, orphaned and History-only identities, without reading those native transcripts. Commit parks their source IDs and retains `pendingTranslation`. Edit Agent and CLI dry-run report open and deferred counts. Reopening, waking or History resume through `resolveHistorySession()` must stay lazy; do not call translation from tab lifecycle handlers.
 
-The send gate is `prepareTabForSend()` in `translation/send.ts`, before a message is consumed or resume arguments are built. Desktop direct sends and `agentStore` queue processing use `prepareProviderTranslationForSend()`; headless `createRuntimeTurns()` calls the same library gate with `createRuntimeTranslationService()`. A pending marker takes precedence over an older destination slot; otherwise fresh tabs and existing destination sessions pass without extraction. After success, callers reload the committed native ID and retain the provider/model/effort captured at send or enqueue time. Info passes silently, accepted complete warnings pass only for the same direction and CLI versions, and new warnings, blocks or ambiguous sources raise `TranslationSendHeldError`. When nothing converts the pair (or no source can be picked), the error is marked `unsupported` and the user picks a fallback through `continueWithoutTranslation()`. Live sources defer without interruption. Keep held drafts/queue items intact; the desktop wrapper supplies translation progress and a tab-specific `review-translation` toast. See [the shared contract](../../PROVIDER-SUPPORT.md#tab-scope-and-translate-at-send).
+The send gate is `prepareTabForSend()` in `translation/send.ts`, before a message is consumed or resume arguments are built. Desktop direct sends and `agentStore` queue processing use `prepareProviderTranslationForSend()`; headless `createRuntimeTurns()` calls the same library gate with `createRuntimeTranslationService()`. A pending marker takes precedence over an older destination slot; otherwise fresh tabs and existing destination sessions pass without extraction. After success, callers reload the committed native ID and retain the provider/model/effort captured at send or enqueue time. The gate asks nothing: warnings are recorded, and a block, a missing converter, several parked sources, a thrown preflight or a failed apply settles the conversion (recover, then roll back) and carries the conversation as plain text through `continueTabWithoutConversion()`. A live source turn raises `TranslationSendWaitError`, and the message goes back in the queue to send by itself. See [the shared contract](../../PROVIDER-SUPPORT.md#tab-scope-and-translate-at-send).
 
 Adapters declare `minVersion` and `testedVersions`; directions declare `sourceMinVersion`, `destinationMinVersion`, `sourceTestedVersions` and `destinationTestedVersions`. Reuse `translationVersionLimitation()` for every version check. Invalid semver and versions below the minimum block with `unknown-version`; versions at or above the minimum outside the tested list warn with `untested-version`, naming the installed and tested versions. Untested versions keep a plan unverified even for a certified direction. Record/schema validation remains unchanged.
 
@@ -1007,11 +1010,12 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Paths, files, and strings
 
+- **OpenCode effort levels (`provider/model#variant` on 2.x, `--variant` on 1.x):** `withEffortSupport()`, `getOpenCodeEffortSupport()` in `src/shared/maestro-lib/launch/opencode-effort.ts`, over `openCodeModelEffortArgs()`, `splitOpenCodeVariant()`, `hasPerModelEffort()` in `src/shared/opencodeModelVariant.ts`
 - **Encoding answers to provider questions:** `encodeQuestionAnswer()`, `hasAnswer()`, `QuestionForAnswer`, `QuestionSelection` in `src/shared/questionAnswer.ts`
 
 #### Composer, queue, and transcript
 
-- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; `decideRefusalSideStep()` in `src/shared/maestro-lib/refusal/side-step.ts`
+- **A message the model refused (detect it, ask another model):** `createClaudeRefusalTracker()` in `src/shared/modelRefusal.ts`; `planRefusalSideStep()`, `refusalModelsLeft()`, `wouldSideStepRefusal()` in `src/shared/refusalSideStep.ts`; `decideRefusalSideStep()` in `src/shared/maestro-lib/refusal/side-step.ts`
 - **A refused turn with no chat tab (Cue, Auto Run, consult, CLI):** `createUnattendedSideStep()`, `runSideSteppedTurn()` in `src/shared/maestro-lib/refusal/unattended.ts`; `RefusalHolds` in `src/main/process-manager/refusal-hold.ts`; `createDesktopSideStep()` in `src/main/local-models/refusal-side-step.ts`
 - **The automatic retry engine (outage, lost link, full context, refusal):** `createRetryEngine(host)`, `RetryHost` in `src/shared/maestro-lib/resilience/retry-engine.ts`, records in `resilience/outage.ts`; the desktop binding is `src/renderer/stores/retryStore.ts`
 - **Auto Drive on a headless host, and a one-shot answer there:** `createRuntimeAutoDrive()`, `readHostAutoDrive()` in `src/shared/maestro-lib/runtime/auto-drive.ts`; `createRuntimeHelperModels()` in `src/shared/maestro-lib/runtime/helper-models.ts`
@@ -1021,10 +1025,11 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **A step declined in the prose of a finished turn:** `checkReplyForRefusal()` in `src/shared/maestro-lib/refusal/check-reply.ts`; `checkFinishedTurnForDecline()`, `prepareDeclinedStep()`, `askDeclinedStep()` in `src/renderer/services/declinedStep.ts`
 - **The relevant part of a conversation, for a model that should not get all of it:** `selectRelevantContext()`, `redactForModel()` in `src/shared/relevantContext.ts`
 - **A turn in a session of its own, in a tab that keeps its session:** `QueuedItem.detachedSession`; `handBackDetachedTurn()` in `src/renderer/services/detachedTurn.ts`; `readFinishedTurn()` in `src/renderer/services/finishedTurn.ts`
-- **The Refusal model's real context window:** `refusalModelWindow()`, `followRefusalModelWindow()` in `src/renderer/services/refusalModelWindow.ts`
+- **A Refusal model's real context window:** `refusalModelWindow()`, `followRefusalModelWindow()` in `src/renderer/services/refusalModelWindow.ts`
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
+- **A tool call id that is unique to its turn:** `turnScopedCallId(id, scope)` in `src/shared/toolCallIds.ts`.
 - **Project memory a switched agent's provider must be told about:** `buildProjectKnowledge()`, `bindProjectKnowledge()`, `bindRemoteProjectKnowledge()`, `projectKnowledgePrompt()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `resolveProjectMemory()` in `src/shared/maestro-lib/translation/resources.ts`
 - **Args an env var switches on or off (Claude's `Monitor` denial), and the env a spawn inherits:** `envGatedArgs` on the agent definition, `applyAgentConfigOverrides()`, `gatedDefaultEnvVars()`, `inheritedSpawnEnv()` in `src/shared/maestro-lib/launch/agent-args.ts`
 - **Spawning an agent turn that keeps the computer awake until it exits:** `spawnTurn()`, `holdAwakeForTurn()` in `src/main/ipc/handlers/process/spawn-turn.ts`
@@ -1039,20 +1044,21 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Codex translation import connection:** `openCodexTranslationConnection()` in `src/shared/maestro-lib/codex/connection.ts`
 - **Single-tab provider translation:** `planTabTranslation()` in `src/shared/maestro-lib/translation/registry.ts`, `applyTabTranslation()` in `src/shared/maestro-lib/translation/transaction.ts`, `commitTranslationSession()` and `translationSessionTabs()` in `src/shared/maestro-lib/translation/session.ts`
 - **Showing a committed provider translation:** `ContextTranslationRecord` in `src/shared/maestro-lib/translation/types.ts`; `<ContextTranslationCard>` in `src/renderer/components/ContextTranslationCard.tsx`
-- **Translating context before a send:** `prepareTabForSend()`, `pendingTranslationSource()`, `TranslationSendHeldError` in `src/shared/maestro-lib/translation/send.ts`; `NativeTranslationService` in `translation/service.ts`; `prepareProviderTranslationForSend()` in `src/renderer/services/providerTranslation.ts`
-- **Continuing a tab whose conversation nothing converts:** `continueWithoutTranslation()` in `src/renderer/services/providerTranslation.ts`; `translationHasNoConverter()` in `src/shared/maestro-lib/translation/limitations.ts`
-- **A conversation as plain-text context for another tab or provider:** `buildInjectedContext()` in `src/renderer/utils/contextExtractor.ts`
+- **Translating context before a send:** `prepareTabForSend()`, `TranslationSendWaitError` in `src/shared/maestro-lib/translation/send.ts`; hosts `prepareProviderTranslationForSend()` in `src/renderer/services/providerTranslation.ts`, `createRuntimeSendHost()` in `runtime/translation-send.ts`
+- **Continuing a tab as plain text:** `continueTabWithoutConversion()`, `waitingHandoffText()`, `withoutSpentHandoff()` in `src/shared/maestro-lib/translation/plain-text.ts`; `continueWithoutTranslation()` in `src/renderer/services/providerTranslation.ts`; `translationHasNoConverter()` in `translation/limitations.ts`
+- **A conversation as plain-text context for another tab or provider:** `buildInjectedContext()` in `src/shared/injectedContext.ts`
 - **Finding a Codex native transcript:** `findCodexSessionFile()`, `listCodexSessionFiles()`, `extractSessionIdFromFilename()` in `src/shared/maestro-lib/codex/session-files.ts`
 - **Where an agent's memory store is, without the desktop's stores:** `resolveProviderMemoryLayout()` in `src/main/memory-manager.ts` (worktrees keyed by the main checkout; the Memory Viewer and `maestro-cli agent footprint` both call it)
 - **Project instruction file names and skill roots:** `INSTRUCTION_FILE_NAMES`, `PROJECT_SKILL_ROOTS` in `src/shared/maestro-lib/translation/resources.ts`
 - **What could be adding to an agent's prompt (context footprint audit):** `auditContextFootprint()`, `formatContextFootprint()` in `src/shared/contextFootprint.ts`; `collectContextFootprint()` in `src/main/context-footprint.ts`; `auditStoredAgentContextFootprint()` in `src/main/context-footprint-service.ts`
 - **What a session loaded before any work, and what went unused (start context):** `createStartContextFold()`, `summarizeStartContext()` in `src/shared/startContext.ts`; `collectStartContext()` in `src/main/start-context.ts`
+- **Continuing the provider session of a wizard's previous message:** `wizardSessionToResume()`, `recordWizardTurn()` in `src/renderer/utils/wizardContinuation.ts`
 - **Provider translation version compatibility:** `translationVersionLimitation()` in `src/shared/maestro-lib/translation/support.ts`
-- **Provider translation acceptance:** `limitationsNeedingAcceptance()`, `translationWarningsAccepted()`, `summarizeLimitations()`, `boundTranslationHoldReason()` in `src/shared/maestro-lib/translation/limitations.ts`
+- **Provider translation acceptance:** `limitationsNeedingAcceptance()`, `summarizeLimitations()` in `src/shared/maestro-lib/translation/limitations.ts`
 - **Provider translation knowledge scope (operations from older builds only):** `translationKnowledgeRoot()`, `assertTranslationKnowledgeDirectory()` in `src/shared/maestro-lib/translation/knowledge-binding.ts`; `translationWriteRoot()` in the sibling `transaction.ts`
 - **Provider translation context window:** `activeContextRecords()`, `formatTranslationRecordCounts()` in `src/shared/maestro-lib/translation/context-window.ts`
 - **Recognizing a tool across providers by its name:** `normalizeToolName()`, `describeToolCommand()`, `describeToolTaskList()`, `describesFileEdit()`, `describeToolKind()` in `src/shared/toolActivityLabel.ts` (`read_file`, `readFile` and `ReadFile` collapse to one key)
-- **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()` in `src/main/agents/claude-model-catalog.ts`
+- **Claude Code's model list on any host:** `CLAUDE_MODEL_ALIASES`, `claudeCatalogModelIds()`, `isClaudeCatalogFileName()`, `isClaudeModelId()` in `src/main/agents/claude-model-catalog.ts`
 - **Selecting one tab's provider:** `resolveTabProvider()`, `resolveTabNativeProvider()`, `switchTabProviderFor()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `useTabStore.setTabSettings()` in `src/renderer/stores/tabStore.ts`
 - **Inspecting tab providers:** `inspectTabProvider()`, `TabProviderInspection`, `TabConfigResult` in `src/shared/desktopTabs.ts`
 - **Projecting one tab for launch:** `projectTabProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`
@@ -1067,7 +1073,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip`
 - **Codex Cyber Access Program (Daybreak) and model compatibility:** `codexModelStatus()`, `filterModelsForCyberProgram()`, `describeHiddenCodexModels()`, `describeCodexModelIssue()`, `describeCodexModelReroute()` in `src/shared/codexCyberAccess.ts`, `readCodexAccountAccess()` in `src/main/agents/codex-model-access.ts`
 - **The Daybreak switch and per-model Daybreak support (every Codex model picker):** `describeCodexDaybreak()` in `src/shared/codexCyberAccess.ts`, `useCodexDaybreak()` in `src/renderer/hooks/agent/useCodexDaybreak.ts`, `pickTabModel()`, `setTabDaybreak()` in `src/renderer/services/codexDaybreak.ts`
-- **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown through the optional `AgentOutputParser.extractNotice()` hook.
+- **A Claude cyber-safeguard refusal and the account's Cyber Verification Program (CVP) status:** `parseClaudeCyberRefusal()`, `describeClaudeCyberRefusal()` in `src/shared/claudeCyberRefusal.ts`, shown at the turn's end through `TurnRefusal.notice`.
 - **Changing an agent's provider:** `switchAgentProvider()`, `switchTabProvider()`, `resolveTurnProvider()`, `resolveErrorProvider()` in `src/shared/maestro-lib/agents/providerSwap.ts`; `swapProviderOverrides()` in `src/shared/maestro-lib/agents/providerOverrides.ts`
 - **Which Hermes home (profile) an agent runs in:** `resolveHermesHome()`, `scanHermesProfileFlag()` in `src/shared/maestro-lib/providers/hermes-home.ts`
 - **Asking Codex something without a turn:** `queryCodexAppServer()` in `src/main/agents/codex-app-server-query.ts`

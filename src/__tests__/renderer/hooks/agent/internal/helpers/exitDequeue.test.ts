@@ -37,6 +37,17 @@ function chooseNextQueuedItem(session: MinSession, exitingTabId: string, holds?:
 }
 
 describe('chooseNextQueuedItem', () => {
+	it('leaves the next item queued while a deferred quit holds the queues', () => {
+		const session = {
+			id: 'session-1',
+			executionQueue: [item()],
+			state: 'busy',
+			aiTabs: [tab({ state: 'busy' })],
+		} as unknown as Session;
+		expect(chooseNext(session, 'tab-1', new Map()).action).toBe('dequeue');
+		expect(chooseNext(session, 'tab-1', new Map(), true).action).toBe('wait');
+	});
+
 	it('returns "none" when the queue is empty', () => {
 		const session: MinSession = {
 			executionQueue: [],

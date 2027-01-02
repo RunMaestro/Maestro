@@ -14,9 +14,11 @@ import { VOICE_AGENT_HOTKEY_ID, VOICE_CONDUCTOR_HOTKEY_ID } from '../../shared/g
 import type { EncoreFeatureFlags, Shortcut } from '../types';
 import { canOpenComputerHistory } from './computerHistoryAvailability';
 import { canUseSketchBook } from './sketchBookAvailability';
+import { canOpenSeasonReview } from './seasonReviewAvailability';
 
 export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureFlags>> = {
 	usageDashboard: 'usageStats',
+	seasonReview: 'usageStats',
 	openSymphony: 'symphony',
 	directorNotes: 'directorNotes',
 	searchDirectorNotes: 'directorNotes',
@@ -57,12 +59,14 @@ const FLAG_AVAILABILITY: Partial<
 	sketchBook: canUseSketchBook,
 };
 
-/** False only for a shortcut whose Encore Feature is switched off. */
+/** False only for a shortcut whose Encore Feature is switched off, or that is out of season. */
 export function isShortcutAvailable(shortcutId: string, encoreFeatures: EncoreFlagsInput): boolean {
 	const flag = SHORTCUT_ENCORE_FLAGS[shortcutId];
 	if (!flag) return true;
 	const available = FLAG_AVAILABILITY[flag];
 	if (available) return available(encoreFeatures);
+	// Offered from December 1 to January 15 only.
+	if (shortcutId === 'seasonReview') return canOpenSeasonReview(encoreFeatures);
 	return encoreFeatures?.[flag] === true;
 }
 

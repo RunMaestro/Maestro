@@ -18,11 +18,13 @@
  *   - It never runs on the provider's model. A target that is Provider has
  *     nothing to test, and a plan that came back without the target applied
  *     ends the test before anything is spawned.
- *   - It has a budget. A model that loops is stopped and reported.
+ *   - It has a budget. A model that loops is stopped and reported, and a source
+ *     that refuses the request is retried only a few times.
  */
 
 import { redactSecrets } from '../../shared/redactSecrets';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { formatDurationVerbose } from '../../shared/duration';
 import {
 	agentRunOnSupport,
 	parseRunOnTestRequest,
@@ -47,6 +49,7 @@ import { getAgentCapabilities, getAgentDefinition } from '../agents';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
 import { createOutputParser } from '../parsers';
 import { planSpawnShell } from '../process-manager/utils/windowsSpawnShell';
+import { withEffortSupport } from '../agents/opencode-effort';
 import { applyAgentConfigOverrides, buildAgentArgs } from '../utils/agent-args';
 import { logger } from '../utils/logger';
 import { buildSpawnPath } from '../utils/spawnPath';
@@ -61,6 +64,14 @@ const LOG_CONTEXT = '[RunOnTest]';
  * cold first token from a large local model is the slow case this covers.
  */
 export const RUN_ON_TEST_TURN_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * Claude Code retries a 429 or a 5xx ten times with a growing wait, minutes in all,
+ * and gives the server's reason only after the last one. The budget can stop the test
+ * first, so an account with no credit read as "did not finish". Four retries (about
+ * ten seconds) still ride out a blip. Other harnesses ignore the variable.
+ */
+const RUN_ON_TEST_ENV_VARS = { CLAUDE_CODE_MAX_RETRIES: '4' };
 
 export interface RunOnTestDeps {
 	/** The provider-level config (Settings -> Agents) for one provider. */
@@ -114,11 +125,21 @@ function envVarsField(record: object | undefined, key: string): Record<string, s
 
 /** What the harness said went wrong, short enough for one line and with no key in it. */
 function failureDetail(text: string | undefined): string {
-	const trimmed = (text ?? '').trim();
+	// Redacted before it is cut: a key that lost its prefix to the cut is not recognized.
+	const trimmed = redactSecrets((text ?? '').trim()).text;
 	if (trimmed === '') return '';
 	const lines = trimmed.split('\n').filter((line) => line.trim() !== '');
-	const tail = lines.slice(-3).join(' ').slice(-RUN_ON_TEST_REPLY_MAX_CHARS);
-	return redactSecrets(tail).text;
+	return lines.slice(-3).join(' ').slice(-RUN_ON_TEST_REPLY_MAX_CHARS);
+}
+
+/**
+ * What the server answered when the harness reports it is retrying a failed request
+ * (Claude Code's `api_retry`), or undefined for any other event.
+ */
+function retriedFailure(raw: unknown): string | undefined {
+	const event = raw as { type?: unknown; subtype?: unknown; error_status?: unknown } | undefined;
+	if (event?.type !== 'system' || event.subtype !== 'api_retry') return undefined;
+	return typeof event.error_status === 'number' ? `HTTP ${event.error_status}` : 'no HTTP reply';
 }
 
 /**
@@ -228,12 +249,20 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 	});
 	// The agent's own arguments and config options, as its turns get them. Its
 	// model is left to the target, which replaces whatever is named here.
-	args = applyAgentConfigOverrides(agent, args, {
-		agentConfigValues,
-		sessionCustomArgs,
-		sessionCustomEnvVars: sessionEnvVars,
-		readOnlyMode: true,
-	}).args;
+	args = applyAgentConfigOverrides(
+		agent,
+		args,
+		await withEffortSupport(
+			toolType,
+			{ command, remote: sshEnabled },
+			{
+				agentConfigValues,
+				sessionCustomArgs,
+				sessionCustomEnvVars: sessionEnvVars,
+				readOnlyMode: true,
+			}
+		)
+	).args;
 
 	const sshStore = resolver.sshStore();
 	const prepared = await prepareLaunchRunOn({
@@ -255,6 +284,7 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		globalShellEnvVars: resolver.shellEnvVars(),
 		agentCustomEnvVars: agentEnvVars,
 		sessionCustomEnvVars: sessionEnvVars,
+		maestroEnvVars: RUN_ON_TEST_ENV_VARS,
 		readOnlyMode: true,
 		runOn: prepared.kind === 'ready' ? prepared.runOn : undefined,
 		// A person pressed Test.
@@ -332,16 +362,33 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		}
 	}
 
+	const turnTimeoutMs = Math.min(
+		request.turnTimeoutMs ?? RUN_ON_TEST_TURN_TIMEOUT_MS,
+		RUN_ON_TEST_TURN_TIMEOUT_MS
+	);
 	const startedAt = Date.now();
-	const turn = await (resolver.runTurn ?? runToCompletion)(spec, {
-		agentId: toolType,
-		sessionId,
-		label: 'run-on-test',
-		stopGraceMs: BACKGROUND_STOP_GRACE_MS,
-		signal: AbortSignal.timeout(RUN_ON_TEST_TURN_TIMEOUT_MS),
-		// Codex `exec` announces it is reading stdin when handed an open pipe.
-		emptyStdin: 'ignore',
-	});
+	let lastFailure: string | undefined;
+	let eventCount = 0;
+	let lastEvent: string | undefined;
+	const turn = await (resolver.runTurn ?? runToCompletion)(
+		spec,
+		{
+			agentId: toolType,
+			sessionId,
+			label: 'run-on-test',
+			stopGraceMs: BACKGROUND_STOP_GRACE_MS,
+			signal: AbortSignal.timeout(turnTimeoutMs),
+			// Codex `exec` announces it is reading stdin when handed an open pipe.
+			emptyStdin: 'ignore',
+		},
+		{
+			onEvent: (event) => {
+				lastFailure = retriedFailure(event.raw) ?? lastFailure;
+				eventCount++;
+				lastEvent = event.type;
+			},
+		}
+	);
 	const durationMs = Date.now() - startedAt;
 	const reply = (turn.answerText ?? '').trim();
 
@@ -357,9 +404,21 @@ export async function testAgentRunOn(rawRequest: unknown): Promise<RunOnTestResu
 		};
 	}
 	if (turn.outcome === 'interrupted') {
+		// The message says only that time ran out. No events means the harness never
+		// got going; events and then silence means it was waiting on the model.
+		logger.warn('The model source test ran out of time', LOG_CONTEXT, {
+			sessionId,
+			toolType,
+			model: prepared.model,
+			durationMs,
+			eventCount,
+			lastEvent,
+			lastFailure,
+			stderr: failureDetail(turn.exit.stderrText),
+		});
 		return failure(
 			'run-on-test-timeout',
-			`${agentName} did not finish a turn on ${prepared.label} within ${Math.round(RUN_ON_TEST_TURN_TIMEOUT_MS / 60_000)} minutes, so the test stopped it.`,
+			`${agentName} did not finish a turn on ${prepared.label} within ${formatDurationVerbose(turnTimeoutMs)}, so the test stopped it.${lastFailure ? ` The model's server had already failed a request (${lastFailure}).` : ''}`,
 			durationMs
 		);
 	}

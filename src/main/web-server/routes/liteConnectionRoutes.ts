@@ -24,6 +24,8 @@ import { ConcertoRoutes } from './concertoRoutes';
 import type { ApiRoutes } from './apiRoutes';
 import type { WsRoute } from './wsRoute';
 import { registerLiteRoutes, type RemoteHostStatus } from './liteRoutes';
+import { registerPairedTcpRoute } from './pairedTcpRoute';
+import { PAIRED_DEVICE_USER_PREFIX } from '../types';
 
 /** Dedicated paired-device routes reuse the production application without changing legacy account policy.
  */
@@ -42,7 +44,7 @@ export function registerLiteConnectionRoutes(
 	const token = CONNECT_PATH.slice(1);
 	const resolveHost = (request: FastifyRequest) => options.getHost(request);
 	const toActingUser = (device: { id: string; name: string }) => ({
-		id: 'paired-device:' + device.id,
+		id: PAIRED_DEVICE_USER_PREFIX + device.id,
 		username: 'paired-device',
 		displayName: device.name,
 	});
@@ -157,5 +159,21 @@ export function registerLiteConnectionRoutes(
 		new ImageRoutes(token).registerRoutes(scope);
 		new ConcertoRoutes(token).registerRoutes(scope);
 		options.wsRoute.registerRoute(scope, token, wsAdmission);
+		registerPairedTcpRoute(scope, {
+			admission: (request) => {
+				const { status, device } = resolveAdmission(request);
+				const verdict = () => {
+					if (device?.purpose === 'federation' && device.networkAccess !== true) {
+						return 'network-off';
+					}
+					// A transport that is refreshing says nothing about the grant, so it ends nothing.
+					if (status === 'unavailable') return 'unknown';
+					return status === 'admitted' && device?.purpose === 'federation' ? 'granted' : 'refused';
+				};
+				return { verdict: verdict(), device: device?.name };
+			},
+			onAccessReduced: (request, listener) =>
+				resolveHost(request)?.devices.onReduced(listener) ?? (() => {}),
+		});
 	});
 }

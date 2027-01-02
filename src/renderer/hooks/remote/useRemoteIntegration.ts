@@ -21,7 +21,8 @@ import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import type { Session, AITab, Theme, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
-import type { MentionRouting } from '../../../shared/crossAgentContext';
+import { deriveConsultSubject, type MentionRouting } from '../../../shared/crossAgentContext';
+import { buildConsultTabName } from '../../../shared/maestro-lib/agents/consult-prompt';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
@@ -74,10 +75,13 @@ import {
 	hostedTargetOf,
 	openHostedTab,
 	openHostedTabOrHere,
+	renameHostedTab,
 	renameHostedTabSettled,
 	sendHostedTurn,
 } from '../../services/hostedTurns';
+import { queuedItemHostText } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
+import { tabRunsUserEntry, userEntryAnswered } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
 import {
@@ -94,12 +98,13 @@ import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteSketchCommand } from '../../services/sketchRemoteCommands';
 import { useSketchSessionStore } from '../../stores/sketchSessionStore';
 import { runRemoteSessionRefresh } from '../../services/ompSessionImporter';
+import { runRemoteClearAgentErrors } from '../../services/agentErrors';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { programmeStock } from '../../components/AutoRunProgramme/programmeStyle';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteAchievementCardCommand } from '../../services/achievementShare';
-import { runRemoteDraftCommand } from '../../services/draftMessages';
+import { attachStationFilesToDraft, runRemoteDraftCommand } from '../../services/draftMessages';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
@@ -108,6 +113,7 @@ import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../servic
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
+import { requestConsultTabAutoName } from '../../services/tabAutoNaming';
 import { persistHandoffRows } from '../../services/handoffRows';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import { setTabStarredAndConfirm } from '../../services/tabStar';
@@ -138,6 +144,7 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../../stores/sessionStore';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
 import { buildThinkingItems } from '../../utils/thinkingItems';
@@ -1163,9 +1170,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						const pendingTabIds = aiTabs
 							.filter((tab) => deferredTabIds.has(tab.id))
 							.map((tab) => tab.id);
+						// A tab parked here that the desktop still has open is that same tab. Its rows load
+						// from the desktop, so the copy here is dropped, not folded in: it can be behind.
+						const parked = s.orphanedThinkingTabs?.filter((tab) => !hostTabIds.has(tab.id));
 						updatedSession = {
 							...s,
 							aiTabs,
+							orphanedThinkingTabs: parked?.length ? parked : undefined,
 							deferredContent:
 								pendingTabIds.length > 0 || s.deferredContent?.commands
 									? { ...s.deferredContent, tabIds: pendingTabIds }
@@ -1310,7 +1321,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				control?: PianolaNewTabControl,
-				quietCompletion?: boolean
+				quietCompletion?: boolean,
+				fromSessionId?: string
 			) => {
 				// Main's own background tab (a dispatch callback with no tab to return to):
 				// hidden, no completion toast, and always saved to History, which is
@@ -1338,6 +1350,30 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						ack({ success: false, error: 'A terminal agent cannot receive a new AI tab prompt' });
 						return;
 					}
+					// Work another agent handed over: name the tab after that agent, the
+					// way its consult tab is named. With no sender (a person at a shell) or
+					// an agent opening a tab on itself, the tab stays unnamed here and the
+					// send path names it like any other. Named BEFORE the prompt goes out,
+					// so the send path's own namer leaves it alone. A managed Pianola tab
+					// is created before its prompt is known, so it keeps that namer too.
+					const sourceAgentName =
+						!control && fromSessionId && fromSessionId !== sessionId
+							? selectSessionById(fromSessionId)(useSessionStore.getState())?.name
+							: undefined;
+					const createdName = sourceAgentName
+						? buildConsultTabName(sourceAgentName, deriveConsultSubject(prompt))
+						: undefined;
+					const describeDispatchedTab = (tabId: string) => {
+						if (!sourceAgentName || !createdName) return;
+						requestConsultTabAutoName({
+							sessionId,
+							tabId,
+							prefix: `${buildConsultTabName(sourceAgentName)} `,
+							createdName,
+							question: prompt,
+							label: 'dispatch',
+						});
+					};
 					// A hosted agent's tabs and turns are its host's: the new tab opens there, placed
 					// and shown (or hidden) as a local one is, and the prompt runs there as typed (the
 					// host expands a slash command). A managed Pianola admission stays with its owner.
@@ -1347,6 +1383,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								saveToHistory: defaultSaveToHistory,
 								showThinking: defaultShowThinking,
 								...(background && hidden === true ? { hidden: true } : {}),
+								...(createdName ? { name: createdName } : {}),
 							},
 							...(background ? { background: true } : {}),
 						});
@@ -1354,6 +1391,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							ack({ success: false, error: 'The host did not open a new tab' });
 							return;
 						}
+						if (createdName) renameHostedTab(targetSession, hostTabId, createdName);
 						if (!background) {
 							setActiveSessionId(sessionId);
 							noteDesktopAiTabSelection(sessionId, hostTabId);
@@ -1361,6 +1399,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						const live = selectSessionById(sessionId)(useSessionStore.getState()) ?? targetSession;
 						let refusal: string | undefined;
 						const receipt = await sendHostedTurn(live, hostTabId, prompt, [], {
+							...(consultChain ? { consultChain } : {}),
 							onRefused: (message) => {
 								refusal = message;
 							},
@@ -1370,6 +1409,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								? { success: true, tabId: hostTabId, queued: receipt.status === 'queued' }
 								: { success: false, tabId: hostTabId, error: refusal ?? HOST_DID_NOT_TAKE_IT }
 						);
+						if (receipt) describeDispatchedTab(hostTabId);
 						return;
 					}
 					const commandName = prompt.trim().split(/\s/, 1)[0];
@@ -1447,6 +1487,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								}
 								const result = createTab(s, {
 									...(control ? { id: control.tabId } : {}),
+									name: createdName,
 									saveToHistory: quiet || defaultSaveToHistory,
 									showThinking: defaultShowThinking,
 									// Background dispatch is the default (`--focus` opts into the
@@ -1543,6 +1584,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							return;
 						}
 						ack({ success: true, tabId: createdTabId, queued: true });
+						describeDispatchedTab(createdTabId);
 						return;
 					}
 					// The command handler refuses a managed dispatch while the agent is coming home
@@ -1573,6 +1615,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						})
 					);
 					ack({ success: true, tabId: createdTabId });
+					describeDispatchedTab(createdTabId);
 				} catch (error) {
 					ack({ success: false, error: 'Remote new-tab preparation failed' });
 					void captureException(error, { tags: { operation: 'remote-new-tab' } });
@@ -1955,6 +1998,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				(request) => runRemoteSessionRefresh(request),
 				logRpcFailure('Session refresh failed')
 			),
+			bindRemoteRpc(
+				proc.onRemoteClearAgentErrors,
+				proc.sendRemoteClearAgentErrorsResponse,
+				(request) => runRemoteClearAgentErrors(request),
+				logRpcFailure('Clear-error failed')
+			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),
 			proc.onRemoteTransferContext(forwardTabContextOp(proc.sendRemoteTransferContextResponse)),
@@ -1966,7 +2015,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			bindRemoteRpc(
 				proc.onRemoteDraftCommand,
 				proc.sendRemoteDraftCommandResponse,
-				(request) => runRemoteDraftCommand(request),
+				(request) =>
+					request.action === 'attach'
+						? attachStationFilesToDraft(request.attachment)
+						: runRemoteDraftCommand(request),
 				logRpcFailure('Draft command failed')
 			),
 			// `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. `run`
@@ -2063,17 +2115,21 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				entryId?: string,
 				// The computer the person sent it from: the message and its History entry name it.
 				originHost?: string,
+				// Said only beside `originHost`: a dispatch from another computer.
+				automatedThere?: boolean,
 				// Sent over the client protocol (a Federation conductor): the turn is a hosted
 				// agent's. It always takes the queue path, which carries the mark to the spawn.
 				hostedTurn?: boolean
 			) => {
+				// Only a Federation sender names the person's computer. The rest is `dispatch`.
+				const automated = automatedThere === true || !originHost;
 				const withAgentText = (item: QueuedItem): QueuedItem => ({
 					...item,
 					...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 					...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 					...(entryId ? { entryId } : {}),
-					// Only a Federation sender names the person's computer. The rest is `dispatch`.
-					...(originHost ? { originHost } : { automated: true }),
+					...(originHost ? { originHost } : {}),
+					...(automated ? { automated: true } : {}),
 				});
 				const reply = (result: {
 					success: boolean;
@@ -2147,6 +2203,61 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						return;
 					}
 
+					// A second copy of a message that still waits here (its sender lost the first
+					// receipt): one line, one run. One that ran or runs now is known by its entry
+					// (`desktopTabAnswered()`); one edited while it waited is another message.
+					const queueNow = session.executionQueue ?? [];
+					const waitingAt = entryId
+						? queueNow.findIndex(
+								(queued) =>
+									queued.tabId === resolvedTabId &&
+									queued.entryId === entryId &&
+									queuedItemHostText(queued) === command &&
+									(queued.images?.length ?? 0) === (images?.length ?? 0)
+							)
+						: -1;
+					if (waitingAt !== -1) {
+						reply({
+							success: true,
+							tabId: resolvedTabId,
+							queued: true,
+							queuePosition: waitingAt + 1,
+							queueLength: queueNow.length,
+							itemId: queueNow[waitingAt].id,
+						});
+						return;
+					}
+					// The line drained that copy after the main process read the transcript for it: it
+					// runs now, or ran. Its own images are named, since this tab keeps them as store
+					// refs. A turn that failed or was cut is neither, and runs again.
+					const drained = entryId
+						? targetTab.logs.find((entry) => entry.id === entryId && entry.source === 'user')
+						: undefined;
+					const drainedEntry = drained && {
+						id: drained.id,
+						text: command,
+						images: drained.images,
+					};
+					if (drainedEntry && (drainedEntry.images?.length ?? 0) === (images?.length ?? 0)) {
+						// `answered`: no turn begins, so the sender must not wait for one to end.
+						const answered = userEntryAnswered(targetTab.logs, drainedEntry, 'desktop');
+						if (
+							answered ||
+							tabRunsUserEntry(targetTab.logs, drainedEntry, {
+								busy: targetTab.state === 'busy',
+								startedAt: targetTab.thinkingStartTime,
+							})
+						) {
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: false,
+								...(answered ? { answered: true } : {}),
+							});
+							return;
+						}
+					}
+
 					// A hosted agent's line is its host's queue: the message goes there as typed, with
 					// the sender's chips, and the host runs it now, runs `/history` or `/skills` for the
 					// tab, or queues it (held when held), as this handler does below for a local agent.
@@ -2175,6 +2286,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 										tab: targetTab,
 										text: command,
 										images,
+										consultChain,
 										mentionRouting,
 									}),
 									turnOverrides
@@ -2214,6 +2326,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 							...(originHost ? { originHost } : {}),
+							...(automated ? { automated: true } : {}),
+							...(consultChain ? { consultChain } : {}),
 						});
 						if (!receipt) {
 							reply({
@@ -2263,7 +2377,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// An agent coming home from a host (hosting off) is a line of its own: its
 					// turns wait in the queue until it is home, as the composer's do. Sending now
 					// would only be refused by main, and the prompt lost.
+					// A deferred quit holds every queue, so a queued dispatch waits for the next launch.
 					const lineForTab =
+						isQueueHeldForQuit() ||
 						isAwaitingComeHome(session) ||
 						(session.executionQueue ?? []).some((item) => item.tabId === resolvedTabId);
 					// One of the user's own slash commands (custom AI, speckit, openspec, bmad) is queued
@@ -2288,6 +2404,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 										tab: targetTab,
 										text: command,
 										images,
+										consultChain,
 										mentionRouting,
 										slashCommand: isUserSlashCommand,
 									}),

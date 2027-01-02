@@ -17,13 +17,14 @@ export class ConcurrencyLimiter {
 		await new Promise<void>((resolve) => {
 			this.waiters.push(resolve);
 		});
-		this.inFlight++;
 	}
 
 	release(): void {
-		this.inFlight--;
+		// Hand the slot straight to the next waiter. Freeing it first would let a
+		// caller that arrives before the waiter resumes take it too, one over `max`.
 		const next = this.waiters.shift();
 		if (next) next();
+		else this.inFlight--;
 	}
 
 	/** Run `task` once a slot is free, and free the slot when it settles. */

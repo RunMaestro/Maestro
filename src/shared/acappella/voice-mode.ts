@@ -122,6 +122,16 @@ export function isAgentModeScope(scope: VoiceScope | null | undefined): scope is
 }
 
 /**
+ * Whether a line said in this scope may go to the live model (ADR-003). In
+ * Conductor mode it answers. In Agent mode it only places the request in a tab of
+ * the bound agent, and says nothing. Everywhere else the words go as they were
+ * said: Tab mode, a document, Quick Chat and Group Chat ask no model.
+ */
+export function liveModelReaches(scope: VoiceScope | null | undefined): boolean {
+	return scope?.kind === 'conductor' || isAgentModeScope(scope);
+}
+
+/**
  * How far the Operator (the interface commands: "next tab", "open settings")
  * reaches in a scope.
  *
@@ -232,6 +242,28 @@ export function tabScopeDecision(
 		prompt: utterance.trim(),
 		confidence: 1,
 	};
+}
+
+/**
+ * Whether a session bound to `scope` may send work to this agent and tab. The hard
+ * limit of the three modes, for anything that names a target of its own: a
+ * correction today, and any tool a model is given.
+ *
+ *   - Conductor: any agent, any tab.
+ *   - Agent: any tab of the bound agent, or a new one under it.
+ *   - Tab: that tab only.
+ *   - Document, Quick Chat, Group Chat: nowhere else. Each decides its own delivery.
+ *
+ * @param target No `tabId` means the agent's current tab or a new one, so it is
+ *   never the tab a Tab-mode session is locked to.
+ */
+export function scopeAllowsTarget(
+	scope: VoiceScope,
+	target: { agentSessionId: string; tabId?: string }
+): boolean {
+	if (scope.kind === 'conductor') return true;
+	if (scope.kind !== 'agent' || target.agentSessionId !== scope.sessionId) return false;
+	return !scope.tabId || target.tabId === scope.tabId;
 }
 
 /**

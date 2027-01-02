@@ -62,6 +62,8 @@ export interface TurnRefusal {
 	toolCalls?: RefusedTurnToolCall[];
 	/** Set with `toolCalls`' rule: the tokens the conversation held at the last reply. */
 	contextTokens?: number;
+	/** What to tell the user in the chat. Set only for a refusal that stands. */
+	notice?: string;
 }
 
 /** The refusal on one Claude assistant message, with its raw `stop_details`. */

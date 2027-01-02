@@ -84,13 +84,20 @@ function isLineNumber(value: unknown): value is number {
 
 /**
  * Read the model's arguments. A missing range is lines 1 to 200; a missing
- * `end_line` is 200 lines from `start_line`; a missing `start_line` is 1.
+ * `end_line` is 200 lines from `start_line`; a missing `start_line` is 1. The hash
+ * may also come as `sha256`, its name in the marker: a client can offer the tool
+ * without its schema, and the marker is then all the model has seen.
  */
 export function parseRetrieveToolArgs(args: unknown): ParsedRetrieveArgs {
 	if (typeof args !== 'object' || args === null || Array.isArray(args)) {
 		return { ok: false, error: `${TOKEN_PROXY_RETRIEVE_TOOL_NAME} requires an object with hash.` };
 	}
-	const { hash, start_line: start, end_line: end } = args as Record<string, unknown>;
+	const {
+		sha256,
+		hash = sha256,
+		start_line: start,
+		end_line: end,
+	} = args as Record<string, unknown>;
 	if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) {
 		return {
 			ok: false,

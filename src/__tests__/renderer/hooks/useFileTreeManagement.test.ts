@@ -655,6 +655,36 @@ describe('useFileTreeManagement', () => {
 	});
 
 	describe('refreshFileTree fileTree identity (#1180)', () => {
+		// UI code keeps old tree versions alive, so a refresh must not rebuild the
+		// folders that did not change: each kept version would be a full copy.
+		it('keeps the same objects for unchanged folders when one file is added', async () => {
+			const tree = (): FileNode[] => [
+				{ name: 'src', type: 'folder', children: [{ name: 'index.ts', type: 'file' }] },
+			];
+			const existingTree = tree();
+			const added: FileNode = { name: 'added.txt', type: 'file' };
+
+			vi.mocked(loadFileTree).mockResolvedValue(asResult([...tree(), added]));
+			vi.mocked(compareFileTrees).mockReturnValue({
+				totalChanges: 1,
+				newFiles: 1,
+				newFolders: 0,
+				removedFiles: 0,
+				removedFolders: 0,
+			});
+
+			const session = createMockSession({ fileTree: existingTree });
+			const state = createSessionsState([session]);
+			const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+			await act(async () => {
+				await result.current.refreshFileTree(session.id);
+			});
+
+			const refreshed = state.getSessions()[0].fileTree;
+			expect(refreshed).toEqual([...tree(), added]);
+			expect(refreshed?.[0]).toBe(existingTree[0]);
+		});
+
 		it('preserves the existing fileTree reference when a refresh reports no structural changes', async () => {
 			const existingTree: FileNode[] = [
 				{
@@ -740,7 +770,7 @@ describe('useFileTreeManagement', () => {
 
 			expect(compareFileTrees).toHaveBeenCalledWith(existingTree, reloadedTree);
 			expect(returnedChanges).toEqual(changes);
-			expect(state.getSessions()[0].fileTree).toBe(reloadedTree);
+			expect(state.getSessions()[0].fileTree).toEqual(reloadedTree);
 			expect(state.getSessions()[0].fileTree).not.toBe(existingTree);
 		});
 	});

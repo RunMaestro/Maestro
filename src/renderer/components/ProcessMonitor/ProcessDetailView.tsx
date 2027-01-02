@@ -22,6 +22,8 @@ import { formatRuntime } from './runtime';
 export interface ProcessDetailViewProps {
 	theme: Theme;
 	detail: ProcessDetailData;
+	/** When the processes were read. */
+	sampledAt: number;
 	onBack: () => void;
 	onClose: () => void;
 }
@@ -30,7 +32,13 @@ export interface ProcessDetailViewProps {
 // so Escape (handled by useModalLayer in the shell) routes back to the list view.
 const ENV_VAR_COLLAPSED_LIMIT = 5;
 
-export function ProcessDetailView({ theme, detail, onBack, onClose }: ProcessDetailViewProps) {
+export function ProcessDetailView({
+	theme,
+	detail,
+	sampledAt,
+	onBack,
+	onClose,
+}: ProcessDetailViewProps) {
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [envExpanded, setEnvExpanded] = useState(false);
 
@@ -253,7 +261,7 @@ export function ProcessDetailView({ theme, detail, onBack, onClose }: ProcessDet
 							</span>
 						</div>
 						<span className="text-lg font-mono" style={{ color: theme.colors.textMain }}>
-							{formatRuntime(detail.startTime)}
+							{formatRuntime(detail.startTime, sampledAt)}
 						</span>
 					</div>
 

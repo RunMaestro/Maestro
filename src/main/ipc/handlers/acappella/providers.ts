@@ -80,7 +80,8 @@ import {
 } from '../../../../shared/acappella/provider-catalog';
 import { readVoiceReadiness } from '../acappella-models';
 import type { VoiceSendWait } from '../../../../shared/acappella/listen-mode';
-import { cancelSpokenNotices } from '../../../local-models/spoken-notices';
+import { clampLiveLimitUsd, readLiveModel } from '../../../../shared/acappella/live-mode';
+import { cancelSpokenNotices, speakNotice } from '../../../local-models/spoken-notices';
 import {
 	ACAPPELLA_EVENT_CHANNEL,
 	handlerOpts,
@@ -314,11 +315,15 @@ async function buildService(
 		// The capability gate. The service refuses to start when a required slot is
 		// unsatisfied and names the missing piece; it never asks for, and cannot be
 		// handed, a replacement provider.
-		checkReadiness: () => readVoiceReadiness(deps.settingsStore),
+		checkReadiness: (origin) =>
+			readVoiceReadiness(deps.settingsStore, { remoteMicrophone: origin.kind === 'remote' }),
 		// What is actually running, including any slot that could not be built. The
 		// service cannot derive this: it is handed a trio and never learns what was
 		// requested.
-		getProviderState: () => buildProviderState(resolution),
+		getProviderState: () =>
+			buildProviderState(resolution, {
+				liveMode: readVoiceProviderSettings(deps.settingsStore).liveMode,
+			}),
 		// How long a sentence is held before it counts as a finished thought. Read
 		// through the getter so tuning it lands on the next thought rather than the
 		// next session. `resolveSendWait` is the one place the stored default
@@ -361,6 +366,15 @@ async function buildService(
 		// write of `controls.commandsInEveryMode`) from the next thing said.
 		getCommandsInEveryMode: () =>
 			readVoiceProviderSettings(deps.settingsStore).commandsInEveryMode !== false,
+		// Read at every typed line, so the toggle and the limit apply to the next one.
+		getLiveMode: () => {
+			const settings = readVoiceProviderSettings(deps.settingsStore);
+			if (!settings.liveMode) return null;
+			return {
+				model: readLiveModel(settings.liveModel),
+				limitUsd: clampLiveLimitUsd(settings.liveLimitUsd),
+			};
+		},
 		// Read at every command, so the toggle (or a CLI write of
 		// `controls.commandSounds`) applies to the next one.
 		getCommandSounds: () => readVoiceProviderSettings(deps.settingsStore).commandSounds !== false,
@@ -417,7 +431,10 @@ async function buildService(
 		// the other door: a client button, and the Phase 10 phone.
 		duckPlayback: (gain, ms) => sharedState.audioBridge?.duckPlayback(gain, ms),
 		flushPlayback: () => sharedState.audioBridge?.flushPlayback(),
+		onOwnVoice: () => sharedState.audioBridge?.expectEcho(),
 		isPlaybackActive: () => sharedState.audioBridge?.isPlaybackActive() ?? false,
+		getPlaybackQueuedMs: () => sharedState.audioBridge?.getPlaybackQueuedMs() ?? null,
+		acknowledgesDispatches: true,
 		// Read per call rather than captured, so switching it in Settings takes
 		// effect on the next completion instead of on the next app start. Through
 		// the one settings reader, which already knows where the key lives.
@@ -451,6 +468,15 @@ async function buildService(
 				'A voice session started, so the notice was cut off.'
 			);
 		}
+	});
+	// A failure ends the session, so nothing in the session can say it. The notice
+	// voice is local and needs no session, which is what makes it work when the
+	// failure IS the voice. Deferred a tick for the same reason as the wake word: a
+	// notice is refused while the session still looks live. A paired device shows
+	// the failure itself; these are the speakers of this computer.
+	service.subscribe((event) => {
+		if (event.type !== 'session-error' || service.getSnapshot().origin.kind !== 'local') return;
+		setTimeout(() => void speakNotice(event.message), 0);
 	});
 	callbacks.ensureAudioBridge(service, deps);
 	return service;
@@ -598,6 +624,8 @@ export async function previewVoiceLine(
 
 	const settings = readVoiceProviderSettings(deps.settingsStore);
 	let spoke = false;
+	// A second preview replaces the first: the user moved on to another voice.
+	sharedState.activePipeline.providers.tts.cancel();
 	for await (const chunk of sharedState.activePipeline.providers.tts.speak(text, {
 		utteranceId: `preview-${Date.now()}`,
 		// The caller may name a voice it has NOT selected. That is the point of a

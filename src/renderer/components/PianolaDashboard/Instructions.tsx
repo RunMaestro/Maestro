@@ -17,7 +17,7 @@ import {
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import { useSessionStore } from '../../stores/sessionStore';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
-import { FailureNotice, PnlButton, Section } from './controls';
+import { FailureNotice, PnlButton } from './controls';
 import { describeProtection } from './protection';
 import { pickableAgents } from './watch';
 import type { Session } from '../../types';
@@ -191,20 +191,21 @@ export function PresetChips({
 }) {
 	const current = value.trim();
 	return (
-		<div className="pnl-actions flex-wrap mb-2" role="group" aria-label="Instruction presets">
+		<div className="pnl-presets mb-2" role="group" aria-label="Instruction presets">
 			{PIANOLA_INSTRUCTION_PRESETS.map((preset) => {
 				const active = current === preset.text.trim();
 				return (
-					<PnlButton
+					<button
 						key={preset.id}
-						kind={active ? 'primary' : 'quiet'}
+						type="button"
+						className="pnl-preset"
 						disabled={disabled}
 						title={preset.summary}
 						aria-pressed={active}
 						onClick={() => onSelect(preset.text)}
 					>
 						{preset.label}
-					</PnlButton>
+					</button>
 				);
 			})}
 		</div>
@@ -333,27 +334,39 @@ export function Instructions({
 	const everywhere = saved.everywhere ?? STARTER_INSTRUCTIONS;
 	const drafts = canEdit ? draftLines(decisions, everywhere) : [];
 	return (
-		<>
-			<Section title="How you decide">
-				<p className="pnl-soft mb-3">
-					Pianola answers and continues your agents by these words. {THE_RULE}
-				</p>
+		<div className="pnl-stack">
+			<section className="pnl-card" aria-label="Autopilot policy">
+				<div className="mb-3">
+					<h3>Autopilot policy</h3>
+					<p className="pnl-meta mt-0.5">
+						Plain-English rules Pianola follows when replying to your agents.
+					</p>
+				</div>
 				<SavedField
 					label="Instructions for all of Maestro"
 					saved={everywhere}
-					rows={8}
+					rows={6}
 					placeholder="If you recommend one, take it. Leave texts for customers to me."
 					disabled={!canEdit}
 					showPresets
 					onSave={(text) => save('everything', text)}
 					unsaved={saved.everywhere === null}
 					note={(text) => (
-						<AllowsNote
-							instructions={saved}
-							checking={checking}
-							words={text}
-							saved={saved.everywhere}
-						/>
+						<details className="pnl-more mt-2">
+							<summary>What these words allow & safety guards</summary>
+							<p className="pnl-soft mt-2">{THE_RULE}</p>
+							<AllowsNote
+								instructions={saved}
+								checking={checking}
+								words={text}
+								saved={saved.everywhere}
+							/>
+							{driven.length > 0 && (
+								<p className="pnl-meta mt-2">
+									{describeProtection(driven)} In your own turns nothing is held.
+								</p>
+							)}
+						</details>
 					)}
 				/>
 				{error && (
@@ -362,20 +375,12 @@ export function Instructions({
 					</div>
 				)}
 				{!canEdit && <p className="pnl-meta mt-2">Only the owner can change these.</p>}
-			</Section>
-			{driven.length > 0 && (
-				<details className="pnl-more mb-4">
-					<summary>Safety guard details</summary>
-					<p className="pnl-soft mt-2">
-						With every turn it starts, Pianola tells the agent what your words cover.{' '}
-						{describeProtection(driven)} In your own turns nothing is held.
-					</p>
-				</details>
-			)}
+			</section>
 			{drafts.length > 0 && (
-				<Section title="From your own answers">
-					<p className="pnl-soft mb-2">
-						Pianola already goes by these in the same project. Add one to use it everywhere.
+				<section className="pnl-card" aria-label="From your own answers">
+					<h3 className="mb-1">From your own answers</h3>
+					<p className="pnl-meta mb-2">
+						Learned from your replies. Add any line to apply it everywhere.
 					</p>
 					<ul className="pnl-rows">
 						{drafts.map((line) => (
@@ -390,65 +395,87 @@ export function Instructions({
 							</li>
 						))}
 					</ul>
-				</Section>
+				</section>
 			)}
-			{(own.length > 0 || (canEdit && free.length > 0)) && (
-				<Section title="Where it differs">
-					<div className="pnl-stack">
-						{own.map(({ key, subject, name, text }) => (
-							<div key={key}>
-								<div className="pnl-label">{name}</div>
-								<SavedField
-									label={`Instructions for ${name}`}
-									saved={text}
-									rows={2}
-									disabled={!canEdit}
-									onSave={(next) => save(subject, next)}
-									note={(next) => (
-										<AllowsNote
-											quiet
-											instructions={saved}
-											checking={checking}
-											words={next}
-											saved={text}
-										/>
-									)}
-									onRemove={() => void save(subject, '')}
-								/>
-							</div>
-						))}
-						{added && (
-							<div>
-								<div className="pnl-label">{added.name}</div>
-								<SavedField
-									key={added.key}
-									label={`Instructions for ${added.name}`}
-									saved=""
-									rows={2}
-									placeholder="Added to the ones above. Where they disagree, these win."
-									disabled={false}
-									note={(text) => (
-										<AllowsNote
-											quiet
-											instructions={saved}
-											checking={checking}
-											words={text}
-											saved=""
-										/>
-									)}
-									onSave={async (text) => {
-										const id = added.key.slice(2);
-										const ok = await save(
-											added.key.startsWith('g:') ? { groupId: id } : { agentId: id },
-											text
-										);
-										if (ok) setAdding(null);
-										return ok;
-									}}
-								/>
-							</div>
-						)}
-						{canEdit && free.length > 0 && !added && (
+			{(own.length > 0 || (canEdit && free.length > 0)) &&
+				(own.length > 0 || added ? (
+					<section className="pnl-card" aria-label="Per-agent overrides">
+						<h3 className="mb-2">Per-agent & group overrides</h3>
+						<div className="pnl-stack">
+							{own.map(({ key, subject, name, text }) => (
+								<div key={key}>
+									<div className="pnl-label">{name}</div>
+									<SavedField
+										label={`Instructions for ${name}`}
+										saved={text}
+										rows={2}
+										disabled={!canEdit}
+										onSave={(next) => save(subject, next)}
+										note={(next) => (
+											<AllowsNote
+												quiet
+												instructions={saved}
+												checking={checking}
+												words={next}
+												saved={text}
+											/>
+										)}
+										onRemove={() => void save(subject, '')}
+									/>
+								</div>
+							))}
+							{added && (
+								<div>
+									<div className="pnl-label">{added.name}</div>
+									<SavedField
+										key={added.key}
+										label={`Instructions for ${added.name}`}
+										saved=""
+										rows={2}
+										placeholder="Added to the ones above. Where they disagree, these win."
+										disabled={false}
+										note={(text) => (
+											<AllowsNote
+												quiet
+												instructions={saved}
+												checking={checking}
+												words={text}
+												saved=""
+											/>
+										)}
+										onSave={async (text) => {
+											const id = added.key.slice(2);
+											const ok = await save(
+												added.key.startsWith('g:') ? { groupId: id } : { agentId: id },
+												text
+											);
+											if (ok) setAdding(null);
+											return ok;
+										}}
+									/>
+								</div>
+							)}
+							{canEdit && free.length > 0 && !added && (
+								<select
+									className="pnl-field pnl-pick"
+									value=""
+									aria-label="Add instructions for one agent or group"
+									onChange={(event) => setAdding(event.target.value)}
+								>
+									<option value="">Add for one agent or group</option>
+									{free.map(({ key, name }) => (
+										<option key={key} value={key}>
+											{name}
+										</option>
+									))}
+								</select>
+							)}
+						</div>
+					</section>
+				) : (
+					<details className="pnl-more">
+						<summary>Per-agent & group overrides</summary>
+						<div className="mt-2">
 							<select
 								className="pnl-field pnl-pick"
 								value=""
@@ -462,10 +489,9 @@ export function Instructions({
 									</option>
 								))}
 							</select>
-						)}
-					</div>
-				</Section>
-			)}
-		</>
+						</div>
+					</details>
+				))}
+		</div>
 	);
 }

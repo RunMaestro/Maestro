@@ -17,7 +17,21 @@ export interface DeclinedStepCommandRequest {
 	tabId: string;
 	/** The offer, by id or unique prefix. Absent: the tab's newest open offer. */
 	stepId?: string;
+	/**
+	 * `preview` and `ask`: a line of the caller's own at the end of the message, such as
+	 * where to send the result when the user is not in the app. Secrets are removed from
+	 * it like from the rest.
+	 */
+	note?: string;
+	/**
+	 * `ask`: send only when nothing was sent in the tab after the step was declined. For
+	 * a yes that arrives late: the user may have done the step, and said so, since.
+	 */
+	ifLatest?: boolean;
 }
+
+/** Longest `note`. It says where a result goes; it is not a second prompt. */
+export const DECLINED_STEP_NOTE_MAX_CHARS = 2000;
 
 export type DeclinedStepStatus = 'offered' | 'sent' | 'dismissed';
 
@@ -79,11 +93,31 @@ export function parseDeclinedStepCommandRequest(
 			error: `Unknown action. Use one of: ${DECLINED_STEP_COMMAND_ACTIONS.join(', ')}`,
 		};
 	}
-	const { sessionId, tabId, stepId } = raw;
+	const { sessionId, tabId, stepId, note, ifLatest } = raw;
 	if (typeof sessionId !== 'string' || !sessionId) return { ok: false, error: 'Missing sessionId' };
 	if (typeof tabId !== 'string' || !tabId) return { ok: false, error: 'Missing tabId' };
 	if (stepId !== undefined && (typeof stepId !== 'string' || !stepId)) {
 		return { ok: false, error: 'Invalid stepId' };
 	}
-	return { ok: true, request: { action, sessionId, tabId, ...(stepId ? { stepId } : {}) } };
+	if (note !== undefined && (typeof note !== 'string' || !note.trim())) {
+		return { ok: false, error: 'Invalid note' };
+	}
+	if (note && note.length > DECLINED_STEP_NOTE_MAX_CHARS) {
+		return { ok: false, error: `The note is over ${DECLINED_STEP_NOTE_MAX_CHARS} characters` };
+	}
+	// Dropping a guard the caller asked for would send what it meant to stop.
+	if (ifLatest !== undefined && typeof ifLatest !== 'boolean') {
+		return { ok: false, error: 'Invalid ifLatest' };
+	}
+	return {
+		ok: true,
+		request: {
+			action,
+			sessionId,
+			tabId,
+			...(stepId ? { stepId } : {}),
+			...(note ? { note: note.trim() } : {}),
+			...(ifLatest ? { ifLatest } : {}),
+		},
+	};
 }

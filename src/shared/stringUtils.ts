@@ -42,6 +42,14 @@ export function collapseWhitespace(text: string): string {
 }
 
 /**
+ * A filter box's query as lowercase words, for a filter that needs ALL of them.
+ * Blank gives an empty array, which callers read as "no filter".
+ */
+export function splitFilterTerms(query: string): string[] {
+	return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/**
  * Collapse whitespace to a single line and optionally cap its length with `...`.
  */
 export function oneLine(text: string, maxChars?: number): string {
@@ -312,6 +320,15 @@ export function revealHiddenCharacters(text: string): RevealedText {
 		return LINE_ENDING_HIDDEN_CHARACTERS.has(char) ? `${mark}\n` : mark;
 	});
 	return { text: revealed, hiddenCount };
+}
+
+/**
+ * A Markdown code fence that `body` cannot close early: one backtick longer
+ * than the longest backtick run inside it, and never shorter than three.
+ */
+export function markdownFenceFor(body: string): string {
+	const longestRun = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
+	return '`'.repeat(Math.max(3, longestRun + 1));
 }
 
 const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;

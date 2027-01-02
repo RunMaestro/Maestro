@@ -32,6 +32,12 @@ export interface UnifiedHistoryOptions {
 	 * window. Blank or omitted means no search. `stats` stay unsearched (window totals).
 	 */
 	search?: string;
+	/**
+	 * Only these agents' history (the Left Bar group filter, resolved by
+	 * `agentIdsInGroups`). Unlike `search` this narrows `stats` too. Omitted
+	 * means every agent; an empty array matches nothing.
+	 */
+	agentIds?: string[];
 }
 
 /** A history entry augmented with source session info. */
@@ -81,6 +87,7 @@ export interface UnifiedGraphData {
 	userCount: number;
 	cueCount: number;
 	agentCount: number;
+	relayCount: number;
 	hostCounts?: Record<string, number>;
 	cached: boolean;
 	stats: UnifiedHistoryStats;
@@ -90,6 +97,8 @@ export interface UnifiedGraphData {
 export interface OffsetForTimestampOptions {
 	lookbackDays?: number;
 	filter?: UnifiedHistoryFilter;
+	/** Must match the list's own `agentIds`, or the offset points at another row. */
+	agentIds?: string[];
 }
 
 /** Options for the deterministic Rich Overview stats IPC. */
@@ -177,6 +186,8 @@ export interface SynopsisStats {
 	agentCount: number;
 	/** Total history entries in the lookback window */
 	entryCount: number;
+	/** Computer History digests handed to the synopsis; absent when it read none */
+	digestCount?: number;
 	/** Time taken for AI generation */
 	durationMs: number;
 }

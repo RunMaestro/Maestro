@@ -9,6 +9,7 @@
 import React, { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+import { Spinner } from './ui/Spinner';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
@@ -341,7 +342,7 @@ export function AppShell({
 					}}
 				>
 					{bridgeState === 'reconnecting' ? (
-						<RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+						<Spinner size={14} icon={RefreshCw} decorative />
 					) : (
 						<WifiOff className="w-3.5 h-3.5 shrink-0" />
 					)}

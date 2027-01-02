@@ -624,6 +624,7 @@ describe('send command', () => {
 			{
 				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
+				askDeclinedStep: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
 			}
@@ -678,6 +679,7 @@ describe('send command', () => {
 			{
 				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
+				askDeclinedStep: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
 			}
@@ -751,6 +753,7 @@ describe('send command', () => {
 			{
 				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: undefined,
+				askDeclinedStep: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
 			}
@@ -776,6 +779,7 @@ describe('send command', () => {
 			agent: expect.objectContaining({ id: 'agent-codex-1' }),
 			signal: expect.any(AbortSignal),
 			readOnlyMode: undefined,
+			askDeclinedStep: true,
 			consultChain: TARGET_CHAIN,
 		});
 	});
@@ -800,6 +804,7 @@ describe('send command', () => {
 			{
 				agent: expect.objectContaining({ id: 'agent-abc-123' }),
 				readOnlyMode: true,
+				askDeclinedStep: true,
 				signal: expect.any(AbortSignal),
 				consultChain: TARGET_CHAIN,
 			}

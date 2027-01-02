@@ -36,6 +36,7 @@ vi.mock('../../../main/agents/codex-auth', () => ({ readCodexAuth: async () => (
 /** Loaded fresh for each test: the store keeps its file in memory. */
 type Service = typeof import('../../../main/host-sign-in');
 let checkHostSignIns: Service['checkHostSignIns'];
+let findHostSignIns: Service['findHostSignIns'];
 let getSignInOverview: Service['getSignInOverview'];
 let setSignInTarget: Service['setSignInTarget'];
 
@@ -58,7 +59,7 @@ const target = (remoteId: string, account = '.claude'): SignInTarget => ({
 
 beforeEach(async () => {
 	vi.resetModules();
-	({ checkHostSignIns, getSignInOverview, setSignInTarget } =
+	({ checkHostSignIns, findHostSignIns, getSignInOverview, setSignInTarget } =
 		await import('../../../main/host-sign-in'));
 	vi.clearAllMocks();
 	mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-host-sign-in-'));
@@ -156,6 +157,83 @@ describe('checkHostSignIns', () => {
 			['one', 'unreachable'],
 			['two', 'not-installed'],
 		]);
+	});
+});
+
+describe('findHostSignIns', () => {
+	const answer = (stdout: string) => ({ exitCode: 0, stderr: '', stdout });
+	const scriptOf = (call: unknown[]) => (call[1] as { args: string[] }).args.join(' ');
+
+	it('turns on every account set up on a host, signed in or not', async () => {
+		mocks.exec.mockImplementation(async (host: { id: string }, spawn: { args: string[] }) => {
+			if (host.id === 'two') return { exitCode: 255, stderr: 'Connection refused', stdout: '' };
+			return spawn.args.join(' ').includes('@@maestro-account')
+				? answer('@@maestro-account .claude\n@@maestro-account .claude-work\n@@maestro-account end')
+				: answer(
+						'@@maestro-sign-in 0 ran-0 /c\n{"loggedIn":true}\n@@maestro-sign-in 1 ran-1 /c\n{"loggedIn":false}\n@@maestro-sign-in end'
+					);
+		});
+		const search = await findHostSignIns();
+		expect(search.targets).toEqual([target('one'), target('one', '.claude-work')]);
+		expect(search.statuses.map((status) => status.state)).toEqual(['signed-in', 'signed-out']);
+		expect(search.unanswered).toEqual([
+			{ remoteId: 'two', problem: expect.stringContaining('Connection refused') },
+		]);
+	});
+
+	it('never names an account to a host that does not have it', async () => {
+		mocks.exec.mockResolvedValue(answer('@@maestro-account .claude\n@@maestro-account end'));
+		await findHostSignIns();
+		expect(mocks.exec).toHaveBeenCalledTimes(4);
+		for (const call of mocks.exec.mock.calls) expect(scriptOf(call)).not.toContain('.claude-work');
+	});
+
+	it('asks about a pair that is on even when its folder is gone, and turns nothing off', async () => {
+		await setSignInTarget(target('one', '.claude-work'), true);
+		mocks.exec.mockImplementation(async (_host: unknown, spawn: { args: string[] }) =>
+			spawn.args.join(' ').includes('@@maestro-account')
+				? answer('@@maestro-account end')
+				: answer('@@maestro-sign-in 0 not-set-up /c\n@@maestro-sign-in end')
+		);
+		const search = await findHostSignIns();
+		expect(search.targets).toEqual([target('one', '.claude-work')]);
+		expect(search.statuses.map((status) => status.state)).toEqual(['not-set-up']);
+	});
+
+	/** Every host has `.claude`, signed in. */
+	const signedIn = (args: string[]) =>
+		args.join(' ').includes('@@maestro-account')
+			? answer('@@maestro-account .claude\n@@maestro-account end')
+			: answer('@@maestro-sign-in 0 ran-0 /c\n{"loggedIn":true}\n@@maestro-sign-in end');
+
+	it('leaves a pair the user turned off alone, until it is turned on again', async () => {
+		mocks.exec.mockImplementation(async (_host: unknown, spawn: { args: string[] }) =>
+			signedIn(spawn.args)
+		);
+		await findHostSignIns();
+		await setSignInTarget(target('one'), false);
+		expect((await findHostSignIns()).targets).toEqual([target('two')]);
+		expect((await setSignInTarget(target('one'), true)).targets).toContainEqual(target('one'));
+	});
+
+	it('reports each host as it answers, and dials once for two callers', async () => {
+		let releaseTwo = () => {};
+		const two = new Promise<void>((resolve) => (releaseTwo = resolve));
+		mocks.exec.mockImplementation(async (host: { id: string }, spawn: { args: string[] }) => {
+			if (host.id === 'two') await two;
+			return signedIn(spawn.args);
+		});
+		const first: string[] = [];
+		const second: string[] = [];
+		const search = findHostSignIns((heard) => first.push(heard.remoteId));
+		await vi.waitFor(() => expect(first).toEqual(['one']), { interval: 5 });
+		const joined = findHostSignIns((heard) => second.push(heard.remoteId));
+		expect(second).toEqual(['one']);
+		releaseTwo();
+		await Promise.all([search, joined]);
+		expect(first).toEqual(['one', 'two']);
+		expect(second).toEqual(['one', 'two']);
+		expect(mocks.exec).toHaveBeenCalledTimes(4);
 	});
 });
 

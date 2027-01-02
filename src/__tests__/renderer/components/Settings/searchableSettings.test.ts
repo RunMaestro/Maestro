@@ -12,8 +12,10 @@ import {
 	settingSubTab,
 	ALL_SEARCHABLE_SETTINGS,
 	encoreTileForSetting,
+	extensionKeyForSetting,
 	MIN_SUBSTRING_QUERY_LENGTH,
 } from '../../../../renderer/components/Settings/searchableSettings';
+import { RELAY_PLUGIN_ID } from '../../../../shared/plugins/relay-identity';
 import {
 	modelsSettingsPlaceLabel,
 	parseModelsSettingsSubTab,
@@ -128,6 +130,8 @@ describe('searchableSettings', () => {
 			['instant commands', 'encore-a-cappella-early-commands'],
 			['commands in every mode', 'encore-a-cappella-commands-in-every-mode'],
 			['literally', 'encore-a-cappella-commands-in-every-mode'],
+			['live mode', 'encore-a-cappella-live-mode'],
+			['spending limit', 'encore-a-cappella-live-limit'],
 			['command sounds', 'encore-a-cappella-command-sounds'],
 			['tick', 'encore-a-cappella-command-sounds'],
 			['unfinished sentence', 'encore-a-cappella-adaptive-send-wait'],
@@ -139,6 +143,8 @@ describe('searchableSettings', () => {
 		it('should contain entries from all tabs', () => {
 			const tabs = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.tab));
 			expect(tabs).toContain('general');
+			expect(tabs).toContain('conversations');
+			expect(tabs).toContain('automation');
 			expect(tabs).toContain('display');
 			expect(tabs).toContain('shortcuts');
 			expect(tabs).toContain('theme');
@@ -163,21 +169,25 @@ describe('searchableSettings', () => {
 		});
 	});
 
-	it.each(['drafts', 'unread', 'starred', 'provider context'])(
-		'finds Relay archive for visible %s only while plugins is enabled',
+	it.each(['drafts', 'unread', 'starred', 'provider context', 'finished discord chats'])(
+		'finds the Relay setting for visible %s only while Relay is installed',
 		(query) => {
-			expect(
-				searchSettings(query, [], { plugins: true }).some(
+			const finds = (plugins: boolean, installed: string[]) =>
+				searchSettings(query, [], { plugins }, new Set(installed)).some(
 					(entry) => entry.id === 'general-relay-archive'
-				)
-			).toBe(true);
-			expect(
-				searchSettings(query, [], { plugins: false }).some(
-					(entry) => entry.id === 'general-relay-archive'
-				)
-			).toBe(false);
+				);
+			expect(finds(true, [RELAY_PLUGIN_ID])).toBe(true);
+			expect(finds(true, ['some.other.plugin'])).toBe(false);
+			expect(finds(false, [RELAY_PLUGIN_ID])).toBe(false);
 		}
 	);
+
+	it('jumps to the page of the feature or plugin that holds the setting', () => {
+		expect(extensionKeyForSetting('general-relay-archive')).toBe(`plugin:${RELAY_PLUGIN_ID}`);
+		expect(extensionKeyForSetting('encore-cue')).toBe('builtin:maestroCue');
+		expect(extensionKeyForSetting('general-primary-agent')).toBeUndefined();
+	});
+
 	describe('searchSettings', () => {
 		it('should return empty array for empty query', () => {
 			expect(searchSettings('')).toEqual([]);
@@ -443,7 +453,7 @@ describe('searchableSettings', () => {
 			['Auto Run Inactivity Timeout', 'general-autorun-inactivity-timeout'],
 			['refactor', 'general-autorun-inactivity-timeout'],
 			['Show the programme when an Auto Run finishes', 'general-autorun-programme'],
-			["don't show this again", 'general-autorun-programme'],
+			["don't show these again", 'general-autorun-programme'],
 			['completion', 'general-autorun-programme'],
 			['resume paused', 'general-auto-resume'],
 			['rate limit', 'general-auto-resume'],
@@ -654,7 +664,7 @@ describe('searchableSettings', () => {
 			['tab naming', 'local-models-system-two'],
 			['model map', 'local-models-model-map'],
 			['housekeeping model', 'local-models-model-map'],
-			['refusal model', 'local-models-model-map'],
+			['refusal model', 'local-models-refusal-side-step'],
 			['side-step refusals', 'local-models-refusal-side-step'],
 			['safeguards', 'local-models-refusal-side-step'],
 			['utility agent', 'local-models-model-map'],

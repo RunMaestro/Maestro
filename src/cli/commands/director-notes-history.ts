@@ -1,8 +1,16 @@
 // Director's Notes History command
 // Displays unified history aggregated across all agents
 
-import { readSessions, readHistory, readSettings } from '../services/storage';
+import {
+	readGroups,
+	readSessions,
+	readHistory,
+	readSettings,
+	resolveGroupId,
+} from '../services/storage';
 import { hostCallError, readFromHost, type HostedRead } from '../services/peer-resolver';
+import { agentIdsInGroups } from '../../shared/groupHierarchy';
+import { UNGROUPED_ID, UNGROUPED_NAME } from '../../shared/statsGroupRollup';
 import { isAgentDormant } from '../../shared/agentVisibility';
 import {
 	assertDirectorNotesEnabled,
@@ -27,6 +35,7 @@ interface DirectorNotesHistoryOptions {
 	filter?: string;
 	limit?: string;
 	search?: string;
+	group?: string[];
 	json?: boolean;
 }
 
@@ -110,6 +119,22 @@ function printHistory(options: DirectorNotesHistoryOptions, hosted: HostedAgentR
 			}
 		}
 
+		// Same rule as the group picker beside the Director's Notes search box:
+		// it narrows the stats as well as the list.
+		const groupAgentIds = options.group?.length
+			? new Set(
+					agentIdsInGroups(
+						options.group.map((name) =>
+							name.toLowerCase() === UNGROUPED_NAME.toLowerCase()
+								? UNGROUPED_ID
+								: resolveGroupId(name)
+						),
+						readGroups(),
+						sessions
+					)
+				)
+			: undefined;
+
 		// Aggregate history from all sessions
 		const allEntries: UnifiedHistoryEntry[] = [];
 		const agentsWithEntries = new Set<string>();
@@ -130,7 +155,7 @@ function printHistory(options: DirectorNotesHistoryOptions, hosted: HostedAgentR
 		];
 		// A hosted agent whose host did not answer: only its entries recorded here are listed.
 		const unreadHosts = hosted.flatMap(({ agentId, read }) =>
-			'error' in read
+			'error' in read && (!groupAgentIds || groupAgentIds.has(agentId))
 				? [{ agentId, agentName: sessionNameMap.get(agentId), host: read.peer, error: read.error }]
 				: []
 		);
@@ -143,6 +168,7 @@ function printHistory(options: DirectorNotesHistoryOptions, hosted: HostedAgentR
 		for (const entry of entries) {
 			if (cutoffTime > 0 && entry.timestamp < cutoffTime) continue;
 			if (entry.sessionId && dormantIds.has(entry.sessionId)) continue;
+			if (groupAgentIds && !groupAgentIds.has(entry.sessionId ?? '')) continue;
 
 			// Track stats before type filter
 			if (entry.sessionId) agentsWithEntries.add(entry.sessionId);

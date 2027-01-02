@@ -6,6 +6,7 @@ import { getSessionSshRemoteId } from './sessionHelpers';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { resolvePeerRosterForPrompt } from '../../shared/peerAgents';
 import { groupLedBy } from '../../shared/groupLead';
+import type { LinkedRosterAgent } from '../../shared/agentLinks';
 import type { ConsultBudgetStatus, ConsultChain } from '../../shared/consultBudget';
 import type { SystemOneAgentAccess } from '../../shared/local-models/system-one-agent';
 import {
@@ -86,6 +87,15 @@ async function getConsultBudget(
 	} catch {
 		// Older preload or main not ready: no answer, so the sentence stays out.
 		return undefined;
+	}
+}
+
+/** The agents on linked computers. Main holds the links; none is the answer when it cannot say. */
+async function getLinkedAgents(): Promise<LinkedRosterAgent[]> {
+	try {
+		return (await window.maestro.federation.linkedAgents()) || [];
+	} catch {
+		return [];
 	}
 }
 
@@ -247,7 +257,9 @@ export async function prepareMaestroSystemPrompt(opts: {
 	const peerRoster = resolvePeerRosterForPrompt(
 		opts.session,
 		() => useSessionStore.getState().sessions,
-		readGroups
+		readGroups,
+		// An SSH agent's shell has no CLI that reaches this desktop, which holds the links.
+		isSsh ? [] : await getLinkedAgents()
 	);
 	// Only an agent in a group can lead one, and the block that says so renders
 	// only for an agent with peers, so the groups are read only then.

@@ -25,12 +25,24 @@
  * a login on this computer would replace THIS computer's account, so for such an agent the dialog
  * runs and checks nothing: it names the host and the command to run there.
  *
+ * An agent does not have to wait for the login: Switch account points it at
+ * another signed-in account, and `switchAgentAccount()` takes it off this
+ * outage and resumes it. With several agents blocked, each name opens the
+ * switcher for that agent, since the outage can span accounts.
+ *
  * The PTY itself (spawn, typing the command, the sign-in URL, the exit) is
  * `LoginTerminal`, shared with the GitHub CLI login behind Send Feedback.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, KeyRound, Terminal as TerminalIcon, Users } from 'lucide-react';
+import {
+	ChevronDown,
+	ChevronRight,
+	KeyRound,
+	Terminal as TerminalIcon,
+	UserRoundCog,
+	Users,
+} from 'lucide-react';
 import { Modal } from './ui/Modal';
 import {
 	LoginTerminal,
@@ -45,6 +57,7 @@ import { HostCommand } from './ui/HostCommand';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { useModalStore, type ReauthHost } from '../stores/modalStore';
 import { resolveAuthOutage, type AuthOutage } from '../stores/authOutageStore';
 import {
 	classifyCredentialKind,
@@ -75,7 +88,6 @@ import { usePairedStation } from '../hooks/federation/usePairedStation';
 import { useSshRemoteNames } from '../hooks/stats/useProviderProfiles';
 import { getHomeDir, getHomeDirAsync } from '../utils/homeDir';
 import type { Theme } from '../types';
-import type { ReauthHost } from '../stores/modalStore';
 import { projectTabProvider } from '../utils/providerTabSessions';
 import { isValidAgentId } from '../../shared/agentIds';
 
@@ -145,11 +157,12 @@ export function ReauthModal({
 	// Names of the blocked agents, resolved live: more of them can fail while
 	// this dialog is open, and each one joins the outage rather than raising a
 	// second prompt, so the count here has to keep up.
-	const blockedNames = useMemo(() => {
+	const blockedAgents = useMemo(() => {
 		const byId = new Map(sessions.map((s) => [s.id, s.name]));
-		return outage.blocked
-			.map((b) => b.hostAgent?.name ?? byId.get(b.sessionId))
-			.filter((name): name is string => !!name);
+		return outage.blocked.flatMap(({ sessionId, hostAgent }) => {
+			const name = hostAgent?.name ?? byId.get(sessionId);
+			return name ? [{ sessionId, name }] : [];
+		});
 	}, [sessions, outage.blocked]);
 	const blockedCount = outage.blocked.length;
 	/** Agents with a record here, whose lost turns Resume sends again. A host's own have none. */
@@ -236,6 +249,21 @@ export function ReauthModal({
 					}),
 		[onStation, session.sessionSshRemoteConfig, session.sshRemoteId, session.remoteCwd]
 	);
+
+	/**
+	 * Whether these agents have another account to move to. An SSH agent's
+	 * accounts live on its host, as a paired station's do, and a provider with one
+	 * credential store has no second account. A key or gateway on one agent is the switcher's to refuse.
+	 */
+	const canSwitchAccount =
+		!onHost && !sshConfig?.enabled && !!getProviderProfileConfig(session.toolType);
+	// The switcher moves an agent's own provider. An agent here for a tab that runs on
+	// another one has nothing to switch for this login.
+	const switchesThisLogin = (sessionId: string) =>
+		canSwitchAccount && sessions.find((s) => s.id === sessionId)?.toolType === outage.toolType;
+	const hostIsBlockedAgent = blockedAgents.some((agent) => agent.sessionId === session.id);
+	const openAccountSwitcher = (sessionId: string) =>
+		useModalStore.getState().openModal('accountSwitcher', { sessionId });
 
 	// A remote login cannot use a browser callback on the remote's localhost,
 	// so providers with a device-code flow switch to it over SSH, and on a paired station.
@@ -541,13 +569,36 @@ export function ReauthModal({
 					</p>
 				)}
 
-				{!userInitiated && blockedNames.length > 0 && (
+				{!userInitiated && blockedAgents.length > 0 && (
 					<div
 						className="flex items-start gap-2 text-xs select-text"
 						style={{ color: theme.colors.textDim }}
 					>
 						<Users className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-						<span className="min-w-0">{blockedNames.join(', ')}</span>
+						{/* A lone blocked agent that hosts the login gets the Switch account
+						    button instead; any other lone agent needs its name as the link. */}
+						{canSwitchAccount && (blockedAgents.length > 1 || !hostIsBlockedAgent) ? (
+							<div className="min-w-0 flex flex-wrap gap-x-3 gap-y-1">
+								{blockedAgents.map((agent) =>
+									switchesThisLogin(agent.sessionId) ? (
+										<button
+											key={agent.sessionId}
+											type="button"
+											onClick={() => openAccountSwitcher(agent.sessionId)}
+											className="max-w-full truncate underline decoration-dotted underline-offset-2 hover:opacity-80 transition-opacity"
+											title={`Switch ${agent.name} to another signed-in account`}
+											data-testid={`reauth-switch-${agent.sessionId}`}
+										>
+											{agent.name}
+										</button>
+									) : (
+										<span key={agent.sessionId}>{agent.name}</span>
+									)
+								)}
+							</div>
+						) : (
+							<span className="min-w-0">{blockedAgents.map((a) => a.name).join(', ')}</span>
+						)}
 					</div>
 				)}
 
@@ -574,6 +625,19 @@ export function ReauthModal({
 							>
 								{profileEnvHint}
 							</span>
+						)}
+						{switchesThisLogin(session.id) && hostIsBlockedAgent && !loginBlockedReason && (
+							<button
+								type="button"
+								onClick={() => openAccountSwitcher(session.id)}
+								className="flex items-center gap-1.5 px-2 py-1 rounded text-xs whitespace-nowrap hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.accent }}
+								title={`Run ${session.name} on another signed-in account instead of logging in`}
+								data-testid="reauth-switch-account"
+							>
+								<UserRoundCog className="w-3.5 h-3.5" />
+								Switch account
+							</button>
 						)}
 					</div>
 				)}

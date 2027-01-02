@@ -327,7 +327,7 @@ describe('createHistoryDigestWriter: hasModel', () => {
 	});
 });
 
-describe('createHistoryDigestWriter: a 6-hour roll-up', () => {
+describe('createHistoryDigestWriter: roll-ups and daily digests', () => {
 	it('reads the digest files and asks for a roll-up of them', async () => {
 		const a = path.join(dir, '1200Z.md');
 		const b = path.join(dir, '1215Z.md');
@@ -348,6 +348,25 @@ describe('createHistoryDigestWriter: a 6-hour roll-up', () => {
 			calls[0].prompt.indexOf('- sent the report')
 		);
 		expect(calls[0].prompt).not.toContain(a);
+	});
+
+	it('reads the digests of a day and asks for its daily digest', async () => {
+		const rollup = path.join(dir, '6h-1200Z.md');
+		fs.writeFileSync(rollup, '# 6-hour roll-up\n\n- shipped the report\n');
+		const { write, calls } = writer(() => ok('- report shipped'));
+		const result = await write({
+			kind: 'day',
+			digestPaths: [rollup],
+			dayStartIso: '2026-10-03T05:00:00.000Z',
+			dayEndIso: '2026-10-04T05:00:00.000Z',
+		});
+		expect(result).toMatchObject({ success: true, answer: '- report shipped' });
+		expect(calls).toHaveLength(1);
+		expect(calls[0].prompt).toContain(
+			'Write the daily digest of the local day from 2026-10-03T05:00:00.000Z to 2026-10-04T05:00:00.000Z'
+		);
+		expect(calls[0].prompt).toContain('1 digest(s) of parts of the day, in time order');
+		expect(calls[0].prompt).toContain('- shipped the report');
 	});
 });
 

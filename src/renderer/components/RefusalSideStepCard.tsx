@@ -60,6 +60,7 @@ export function RefusalSideStepCard({
 			<span className="min-w-0 truncate" style={{ color: theme.colors.textDim }}>
 				{detail}
 				{sent}
+				{record.tabStays && ' This tab stays on it.'}
 			</span>
 		</div>
 	);

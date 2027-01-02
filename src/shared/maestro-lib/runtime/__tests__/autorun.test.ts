@@ -42,6 +42,8 @@ import {
 	type RuntimeDeps,
 } from '../index';
 import type { WatchDirectory } from '../settings-watch';
+import type { RuntimeTurnOptions } from '../turns';
+import type { GoalVerifyResult } from '../../../goalDriven/types';
 
 /**
  * Every time the runtime has an agent's chat queue looked at again (`RuntimeTurns.drain()`), with
@@ -957,6 +959,79 @@ describe('runtime Auto Run', () => {
 			expect(sessions[0].params).toContain('Goal: Ship the parser');
 			// Stored as a goal run, not as the spec-driven default an unlabeled row reads as.
 			expect(sessions[0].params.at(-1)).toBe('goal-driven');
+		});
+
+		describe('with a verify command', () => {
+			const DONE = 'Done.\n<!-- maestro:progress 100 -->\n<!-- maestro:goal-complete -->';
+			const input = { goal: 'Ship the parser', maxIterations: 5, verifyCommand: 'npm test' };
+			const check = (passed: boolean): GoalVerifyResult => ({
+				command: 'npm test',
+				status: passed ? 'passed' : 'failed',
+				exitCode: passed ? 0 : 1,
+				durationMs: 10,
+				output: passed ? 'ok' : 'FAIL parser.test',
+				fingerprint: passed ? '' : 'a',
+			});
+			const startWith = (runGoalVerify: RuntimeTurnOptions['runGoalVerify']) =>
+				start(seedAgent({ customEnvVars: { MODE: 'agent' } }), {
+					turns: {
+						bundledPromptsDir: BUNDLED_PROMPTS,
+						loadSqlite: () => FakeDatabase as never,
+						runGoalVerify,
+					},
+				});
+
+			it('goes back to work on a rejected claim, then completes on a verified one', async () => {
+				script = [{ text: DONE }, { text: 'Handoff.' }, { text: DONE }];
+				const runGoalVerify = vi
+					.fn()
+					.mockResolvedValueOnce(check(false))
+					.mockResolvedValueOnce(check(true));
+				const runtime = await startWith(runGoalVerify);
+				const run = watchRun(runtime);
+				value(await runtime.autoRun.launchGoal('a1', input));
+				await run.ended();
+
+				expect(runGoalVerify.mock.calls[0][0]).toMatchObject({
+					command: 'npm test',
+					cwd: work,
+					toolType: 'claude-code',
+					customEnvVars: { MODE: 'agent' },
+				});
+				expect(runLaunches[2].prompt).toContain('FAIL parser.test');
+				expect(run.outcome()).toEqual({ status: 'completed' });
+				expect(auto(runtime).map((row) => row.summary)).toEqual(
+					expect.arrayContaining([
+						'Verify command failed (exit 1): npm test',
+						'Verify command passed (exit 0): npm test',
+					])
+				);
+			});
+
+			it('ends a running check when the run is stopped', async () => {
+				script = [{ text: DONE }];
+				let started: () => void = () => {};
+				const running = new Promise<void>((resolve) => (started = resolve));
+				const runtime = await startWith(
+					(_request, signal) =>
+						new Promise((resolve) => {
+							signal.addEventListener('abort', () => resolve(null));
+							started();
+						})
+				);
+				const run = watchRun(runtime);
+				value(await runtime.autoRun.launchGoal('a1', input));
+				await running;
+				value(await runtime.autoRun.stop('a1'));
+				await run.ended();
+				expect(run.outcome()).toMatchObject({ status: 'stopped' });
+			});
+
+			it('refuses to start on a host that cannot run one', async () => {
+				const runtime = await start();
+				expect(errorOf(await runtime.autoRun.launchGoal('a1', input)).code).toBe('unsupported');
+				expect(runtime.runs.activeRuns()).toEqual([]);
+			});
 		});
 
 		it('refuses an empty goal', async () => {

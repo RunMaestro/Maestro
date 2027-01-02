@@ -53,7 +53,7 @@ When you reach a new rank, the Standing Ovation takes the stage: the new level's
 
 | Setting                                                                  | Default | What it does                                                          |
 | ------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------- |
-| **Settings > General > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
+| **Settings > Display > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
 | **Settings > General > Applause > Applause on level-up**                 | Off     | Plays a short recording of real applause, once, as the ovation opens. |
 
 With **Reduce motion** turned on in your operating system, the roses are not thrown and the house stands still.
@@ -130,17 +130,25 @@ Your leaderboard avatar is sourced from GitHub. Link your GitHub profile in the 
 
 ### If the leaderboard falls behind your local time
 
-Auto Run time is credited on your machine first and sent to the leaderboard as
-it is earned. When a submission cannot go through (you are offline, the server
-is unreachable, or you quit mid-run before the time was sent), Maestro keeps the
-unsent time in a queue and ships it as soon as a later submission goes through,
-or on the next launch, instead of dropping it. Each piece of time keeps the same
-id every time it is sent, so the leaderboard counts it once even when the server
-took it before it reported a failure.
+Auto Run time is credited on your machine as it is earned and sent to the
+leaderboard when the run finishes, so a run that lasts for days leaves the
+leaderboard behind until it ends. To post its time sooner, open the leaderboard
+panel and click **Push Up**. Time you push early is not counted again when the run
+finishes. If you use several machines and the leaderboard is already ahead of this
+one, Push Up has nothing to send, and the run's time is added when it finishes.
+
+When a submission cannot go through (you are offline, the server is unreachable,
+or you quit mid-run before the time was sent), Maestro keeps the unsent time in a
+queue and ships it as soon as a later submission goes through, or at the next launch,
+instead of dropping it. Each piece of time keeps the same id every time it is
+sent, so the leaderboard counts it once even when the server took it before it
+reported a failure. A
+**Push Up** that fails is not queued: click it again, and it works out what is
+missing afresh.
 
 Occasionally time still goes missing - usually from a crash or a machine that
 was offline for a long stretch. The leaderboard adds up the time it receives, so
 it cannot backfill on its own: later runs only ever add their own time. When
-Maestro detects a gap, it warns you and the **Push Difference** button appears
-in the leaderboard panel next to **Pull Down**. Click it to send the missing
-time in one go, then **Pull Down** to confirm the new total.
+Maestro detects a gap, it warns you. **Push Up** sends the missing time in one go
+and tells you how much it sent. **Pull Down** compares the two totals first, and
+offers **Push Difference** when your machine is ahead.

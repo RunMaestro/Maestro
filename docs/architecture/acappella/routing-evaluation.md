@@ -63,6 +63,7 @@ drives the real `createConductorRouter` against a real Brain:
 npm run acappella:eval                          # the Conductor-agent Brain
 npm run acappella:eval -- --brain anthropic     # ANTHROPIC_API_KEY
 npm run acappella:eval -- --brain openai        # OPENAI_API_KEY
+npm run acappella:eval -- --brain openai --model gpt-6-luna   # any other model of that Brain
 npm run acappella:eval -- --brain local --model-path /path/to/model.gguf
 ```
 
@@ -143,6 +144,12 @@ real model would have produced those decisions.
 | 2026-08-15 | `conductor-agent` | 10/14 | 3           | 2              | 77%      | 5854 ms      |
 | 2026-10-12 | Qwen3.5 4B, local | 8/14  | 5           | 1              | 62%      | 1333 ms      |
 | 2026-10-12 | Qwen3 1.7B, local | 0/14  | 14          | 1              | 0%       | 676 ms       |
+| 2026-12-31 | `gpt-4o-mini`     | 8/14  | 5           | 2              | 62%      | 1474 ms      |
+| 2026-12-31 | `gpt-4o-mini`     | 9/14  | 4           | 2              | 69%      | 1260 ms      |
+| 2026-12-31 | `gpt-4o-mini`     | 8/14  | 5           | 1              | 62%      | 1416 ms      |
+| 2026-12-31 | `gpt-6-luna`      | 9/14  | 4           | 1              | 69%      | 922 ms       |
+| 2026-12-31 | `gpt-6-luna`      | 9/14  | 4           | 1              | 69%      | 1048 ms      |
+| 2026-12-31 | `gpt-6-luna`      | 8/14  | 5           | 1              | 62%      | 1031 ms      |
 
 Three runs of the Conductor-agent Brain (Claude Code, `--output-format json`, read-only). "Hits" is
 `dispatched` from the routing log; the script matched 11, 12 and 11 of its fourteen expectations, and
@@ -169,7 +176,7 @@ third run and 0.90 on the other two, so it asked once for an utterance that name
 of magnitude outside the routing budget in [[latency-baseline]], and it is the expected cost of this
 tier: a full agent run is being paid for a classification. The Conductor-agent Brain is for people who
 want routing that reasons about their projects and will accept the wait for it. Voice-paced routing is
-the local and hosted tiers, and their numbers belong in the table above before any claim about
+the local and hosted tiers, and Anthropic's numbers belong in the table above before any claim about
 A Cappella's felt latency is made.
 
 **The local tier, 2026-10-12** (Apple M5 Max, 128 GB, the in-process llama runtime, temperature 0,
@@ -187,16 +194,22 @@ runtime, and `--model-path` at the GGUF:
   `llama-housekeeping-e2e.test.ts` it sends a named agent's request to the Conductor instead. Either
   way no utterance reaches an agent, and it stays unoffered.
 
-**Not yet measured: the hosted tier, and shape parity between the tiers.** A hosted Brain fails
-closed here and says so:
+**The hosted OpenAI tier, 2026-12-31.** OpenAI ends `gpt-4o-mini` on 2027-01-14 and names `gpt-6-luna`
+as its replacement. Three runs of each, and `gpt-6-luna` is the default since:
 
-```
-Routing evaluation failed: Anthropic (hosted) is not usable here:
-  No Anthropic API key is configured.
-```
+- **Accuracy is level.** The script matched 9, 10 and 9 of 14 for `gpt-4o-mini`, and 10, 10 and 9 for
+  `gpt-6-luna`.
+- **`gpt-6-luna` is faster.** A decision takes 1000 ms on average against 1383 ms, and the first word
+  of a spoken reply takes 417 to 434 ms against 457 to 482 ms.
+- **They miss differently.** `gpt-4o-mini` asked a question where it should have acted ("how many
+  agents do I have running", "which one is busy right now", every run). `gpt-6-luna` gets those right,
+  and acts where it should not: "add a rate limiter to the public endpoints" recalls
+  the snoozed `Rate Limit Spike` tab every run, at 0.83 or 0.84, and "do the auth one" picks a tab
+  every run instead of asking (`gpt-4o-mini`: one run in three). Of its 13 misses, 11 were acted on; for `gpt-4o-mini`, 7 of 14. The
+  rate-limiter miss is the one the Conductor-agent Brain has, and it is still a prompt fix.
 
-Filling that row in needs one API key; the harness needs nothing else, and each run is about ninety
-seconds. What to look for when it is run:
+**Not yet measured: Anthropic's hosted Brain, and shape parity between the tiers.** The Anthropic row
+needs an API key. What to look for when it is run:
 
 1. **Shape parity.** The local grammar-constrained Brain and a hosted Brain must produce the same
    decision SHAPE for the same input - the same `target`, `tabAction`, and `tabId` - even where their
@@ -211,6 +224,53 @@ A caveat that belongs on every row: the Conductor-agent Brain is not determinist
 a sample rather than a score. Three runs moved between 77% and 85% on fourteen utterances with no code
 change between them. Read a one-row difference as noise; read a reproducible per-utterance miss, like
 the rate-limiter one above, as a finding.
+
+### Rules in code, 2026-12-31
+
+`gpt-6-luna`, 14 routed lines, three runs each:
+
+| On                                                      | Matched |
+| ------------------------------------------------------- | ------- |
+| `6e9c6e9bfa`, before the rules                          | 32/42   |
+| `3f5228dd74`, own words, old tabs and "the auth one"    | 35/42   |
+| `fe6554ee4e`, "ask" and "tell" are requests, fillers go | 34/42   |
+| `6952e1d541`, only a plain move sends nothing           | 37/42   |
+
+The steps between the last three rows are within the noise of runs this small. Since `6952e1d541` the
+eval also counts a question that sent nothing as a miss.
+
+The misses that repeated are not left to the prompt any more. They are rules in
+`src/main/acappella/router/own-words.ts`, and they read English:
+
+- **The agent gets the user's own words.** The model wrote other sentences. It still picks the target.
+  The request is now a piece of what the user said, with only the address taken off ("tell infra to").
+  Where the address ends is not always clear, and then it stays on. The request of a talked-through
+  discussion, of a document conversation, and a command for Maestro are the model's words, as before.
+- **An old tab comes back only when it is asked for.** Old means snoozed or closed. "Add a rate limiter"
+  shares a word with Rate Limit Spike and gets a new tab. "Pick up that rate limit spike again" gets the
+  old one. An open tab is still picked by its topic alone.
+- **"Do the auth one" asks** when two tabs have that name, however sure the model is. It does not ask when
+  the user goes back to something ("back to the auth thing" means the last of them), names the agent, or
+  answers the tab in front, which just offered "the auth one".
+- **Only a plain move sends nothing.** A model sometimes reads a question as going to a tab ("what did we
+  decide about webhook retries"). The tab opened, the question was lost, and the set counted a match.
+  `onlyGoesThere()` now has to agree: the line says to go, show or open and adds nothing ("back to the
+  auth thing"), or it only names a place ("the gateway one"). Any other line opens the tab and is sent
+  with it. So a wrong guess costs an agent one needless line, and never the user's words.
+- **A line that would be left as a fragment is kept whole.** "Ask the frontend agent about the checkout
+  flow" without its address is "about the checkout flow".
+- **Fillers are dropped at a pause:** "um", "uh", and "you know" between two commas. Inside a sentence, in
+  a quotation, or in doubt they stay. Tab mode still sends the words exactly as they were said.
+
+On `6952e1d541` no question was lost in any run, and every request to an agent was in the user's own
+words.
+
+The rate limiter and "do the auth one" are right every time since. What is left is "make the dark mode
+toggle stick" (the right agent, often in the wrong tab), "the gateway one", which sometimes asks, and the
+checkout flow line, which sometimes gets the current tab.
+
+**No more rules from this set.** With 14 lines, the next rule would fit the test and not the user. Collect
+new lines from real use first.
 
 ## Tuning
 

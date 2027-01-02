@@ -12,7 +12,6 @@ import {
 	Pencil,
 	ImageIcon,
 	Merge,
-	Languages,
 } from 'lucide-react';
 import type { Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 import type {
@@ -32,7 +31,6 @@ import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { formatNumber } from '../../shared/formatters';
-import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
@@ -93,6 +91,8 @@ export type { BusyTabSummary };
 interface QueuedItemsListProps {
 	executionQueue: QueuedItem[];
 	theme: Theme;
+	/** Bound the list so it cannot take over a space-constrained composer. */
+	scrollable?: boolean;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	// Edit a queued message's prompt text and attached images. Only wired for
@@ -135,9 +135,6 @@ interface QueuedItemsListProps {
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
 	waitingNote?: string;
-	// Open the context translation review a held item waits on (`QueuedItem.translationHold`).
-	// The card's button is the toast-free way to it.
-	onReviewTranslation?: (item: QueuedItem) => void;
 }
 
 /**
@@ -154,6 +151,7 @@ export const QueuedItemsList = memo(
 	({
 		executionQueue,
 		theme,
+		scrollable,
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
 		onEditQueuedItem,
@@ -172,7 +170,6 @@ export const QueuedItemsList = memo(
 		shortcutEnabled = true,
 		onOpenLightbox,
 		waitingNote,
-		onReviewTranslation,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -388,7 +385,17 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 phone:mx-3 ${QUEUE_PROSE_SCOPE}`} data-queued-list>
+				<div
+					className={`mx-6 phone:mx-3 ${QUEUE_PROSE_SCOPE}${
+						scrollable
+							? ' max-h-[min(10rem,25dvh)] overflow-y-auto overscroll-y-contain scrollbar-thin'
+							: ''
+					}`}
+					data-queued-list
+					role={scrollable ? 'region' : undefined}
+					aria-label={scrollable ? 'Queued items' : undefined}
+					tabIndex={scrollable ? 0 : undefined}
+				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`
@@ -484,11 +491,6 @@ export const QueuedItemsList = memo(
 									}
 									onMergeUp={canMergeUp ? () => setMergeConfirmId(item.id) : undefined}
 									onRequestRemove={() => setQueueRemoveConfirmId(item.id)}
-									onReviewTranslation={
-										onReviewTranslation && item.translationHold
-											? () => onReviewTranslation(item)
-											: undefined
-									}
 								/>
 							</React.Fragment>
 						);
@@ -670,8 +672,6 @@ interface QueuedItemRowProps {
 	onMergeUp?: () => void;
 	onRequestRemove: () => void;
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
-	/** Open the translation review this item is held on. Absent when it is not held on one. */
-	onReviewTranslation?: () => void;
 }
 
 function QueuedItemRow({
@@ -705,7 +705,6 @@ function QueuedItemRow({
 	onMergeUp,
 	onRequestRemove,
 	onOpenLightbox,
-	onReviewTranslation,
 }: QueuedItemRowProps) {
 	// Whether the inline thumbnail strip for attached images is expanded. Queued
 	// cards are compact, so images stay collapsed behind a click-to-expand toggle.
@@ -732,9 +731,6 @@ function QueuedItemRow({
 	const isAwaitingConsult = !!item.awaitingConsult;
 	const isHeldLocally = useIsHeldRetryItem(item.id);
 	const isHeldForRetry = isHeldLocally || !!item.hostHeldForRetry;
-	const translationHold = item.translationHold;
-	// Bounded here too: a hold stored by an older build, or sent by an older host, can be huge.
-	const holdReason = boundTranslationHoldReason(translationHold?.reason ?? '');
 	// Studio offers the one early send that works now. Into the running turn first, since nothing
 	// is lost; stopping the turn only where the agent cannot take a message mid-turn.
 	const studioSend: StudioQueuedSend | undefined = canSteer
@@ -745,8 +741,6 @@ function QueuedItemRow({
 				  !isPaused &&
 				  !isWaitingForConnection &&
 				  !isAwaitingConsult &&
-				  // The stopped turn would make room for a message that still cannot go.
-				  !translationHold &&
 				  // Stopping gives up the retry, and the message it holds with it.
 				  !isHeldForRetry
 				? {
@@ -778,29 +772,10 @@ function QueuedItemRow({
 	const showMarkdown = !isCommand && renderMarkdown;
 	const accent = isCommand ? theme.colors.success : theme.colors.accent;
 
-	// Review Translation, Force Send and Steer (Studio has its own send): the footer's left group, or a row
+	// Force Send and Steer (Studio has its own send): the footer's left group, or a row
 	// of their own when they do not fit beside the icon cluster (see the footer).
 	const leadingControls = (
 		<>
-			{onReviewTranslation && (
-				<button
-					onClick={onReviewTranslation}
-					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-					style={{
-						backgroundColor: theme.colors.warning + '33',
-						color: theme.colors.warning,
-					}}
-					title={`${holdReason} ${
-						translationHold?.unsupported
-							? 'Opens the choice; your answer sends this message.'
-							: 'Opens the review; accepting it sends this message.'
-					}`.trim()}
-					data-testid="queued-review-translation"
-				>
-					<Languages className="w-3.5 h-3.5" />
-					{translationHold?.unsupported ? 'Choose How to Continue' : 'Review Translation'}
-				</button>
-			)}
 			{!studio && showForceSendButton && (
 				<button
 					onClick={onForceSend}
@@ -842,15 +817,7 @@ function QueuedItemRow({
 	);
 	const footerRef = useRef<HTMLDivElement>(null);
 	const controlsFitOneRow = useOptionalContentFits(footerRef, {
-		contentKey: [
-			onReviewTranslation,
-			studio,
-			showForceSendButton,
-			showSteerButton,
-			onMergeUp,
-			onEdit,
-			onTogglePause,
-		]
+		contentKey: [studio, showForceSendButton, showSteerButton, onMergeUp, onEdit, onTogglePause]
 			.map((shown) => (shown ? 1 : 0))
 			.join(''),
 	});
@@ -882,8 +849,7 @@ function QueuedItemRow({
 					isWaitingForConnection ||
 					isAwaitingConsult ||
 					isHeldForRetry ||
-					item.autoDrive ||
-					translationHold) && (
+					item.autoDrive) && (
 					<div
 						className={`flex flex-wrap items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}
 					>
@@ -899,14 +865,6 @@ function QueuedItemRow({
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && !heldTogether && (
 							<MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />
-						)}
-						{translationHold && (
-							<MiniBadge
-								label="NEEDS TRANSLATION REVIEW"
-								theme={theme}
-								color={theme.colors.warning}
-								title={holdReason}
-							/>
 						)}
 						{isWaitingForConnection && (
 							<MiniBadge
@@ -926,17 +884,6 @@ function QueuedItemRow({
 						)}
 					</div>
 				)}
-				{/* Why it is held, in words: with toasts off, this card is the only place it shows. */}
-				{translationHold && (
-					<div
-						className={`text-xs mb-1.5 select-text whitespace-pre-line break-words line-clamp-3 ${canDrag ? 'pl-4' : ''}`}
-						style={{ color: theme.colors.textDim }}
-						data-testid="queued-translation-hold-reason"
-					>
-						{holdReason}
-					</div>
-				)}
-
 				{/* Item content */}
 				<div
 					data-queued-content
@@ -1056,8 +1003,8 @@ function QueuedItemRow({
 					</div>
 				)}
 
-				{/* Bottom footer: the leading controls (Review Translation, Force Send,
-				    Steer) on the left, the icon cluster on the right, the turn's pills
+				{/* Bottom footer: the leading controls (Force Send, Steer) on the
+				    left, the icon cluster on the right, the turn's pills
 				    centered between them. mt-auto pushes the row to the bottom of the
 				    flex column. The three-column grid is what puts the pills on the
 				    card's true center line the way the finished turn's pills sit on
@@ -1065,8 +1012,8 @@ function QueuedItemRow({
 				    the controls keep their width and the pills give way: off center
 				    first, then dropped (FittingPillRow).
 
-				    When even the controls do not fit one row (Review Translation
-				    beside Force Send or Steer on a narrow card), the leading controls
+				    When even the controls do not fit one row (Force Send
+				    beside Steer on a narrow card), the leading controls
 				    move to a wrapping row of their own above the footer, so the icon
 				    cluster never leaves the card. Measured, not a breakpoint: which
 				    controls show varies per card and the font size is a setting. */}

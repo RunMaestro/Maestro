@@ -15,6 +15,7 @@ import {
 	isScopeRouterId,
 	operatorPlanActs,
 	operatorReach,
+	scopeAllowsTarget,
 	scopeFollowingFocus,
 	scopeForMode,
 	scopeRouterId,
@@ -605,5 +606,31 @@ describe('stripVerbatimEscape', () => {
 		'I literally said next tab',
 	])('leaves "%s" alone: the escape must open the sentence and words must follow', (said) => {
 		expect(stripVerbatimEscape(said)).toBeNull();
+	});
+});
+
+describe('scopeAllowsTarget', () => {
+	const own = { agentSessionId: 'a' };
+	const other = { agentSessionId: 'b', tabId: 't1' };
+
+	it('lets the Conductor reach everything, Agent mode its agent, and Tab mode one tab', () => {
+		expect(scopeAllowsTarget({ kind: 'conductor' }, other)).toBe(true);
+
+		const agent = { kind: 'agent', sessionId: 'a' } as const;
+		expect(scopeAllowsTarget(agent, own)).toBe(true);
+		expect(scopeAllowsTarget(agent, { ...own, tabId: 't9' })).toBe(true);
+		expect(scopeAllowsTarget(agent, other)).toBe(false);
+
+		const tab = { ...agent, tabId: 't1' };
+		expect(scopeAllowsTarget(tab, { ...own, tabId: 't1' })).toBe(true);
+		expect(scopeAllowsTarget(tab, { ...own, tabId: 't2' })).toBe(false);
+		// The current tab, or a new one, is not the tab it is locked to.
+		expect(scopeAllowsTarget(tab, own)).toBe(false);
+		expect(scopeAllowsTarget(tab, other)).toBe(false);
+	});
+
+	it('lets nothing out of a document or Quick Chat conversation', () => {
+		expect(scopeAllowsTarget({ kind: 'document', sessionId: 'a', path: 'x.md' }, own)).toBe(false);
+		expect(scopeAllowsTarget({ kind: 'quick-chat' }, own)).toBe(false);
 	});
 });

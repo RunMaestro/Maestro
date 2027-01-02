@@ -18,7 +18,13 @@ const translation: ContextTranslationRecord = {
 
 describe('ContextTranslationCard', () => {
 	it('uses a native disclosure for keyboard and touch with versions available on hover', () => {
-		render(<ContextTranslationCard translation={translation} theme={mockTheme} />);
+		render(
+			<ContextTranslationCard
+				translation={translation}
+				text="Context translated from Claude Code"
+				theme={mockTheme}
+			/>
+		);
 		const card = screen.getByTestId('context-translation-card');
 		const summary = screen.getByText('Context translated from Claude Code');
 		expect(card.tagName).toBe('DETAILS');
@@ -32,7 +38,7 @@ describe('ContextTranslationCard', () => {
 		expect(card).toHaveAttribute('open');
 		expect(screen.getByText('Plan: reviewed-plan')).toBeVisible();
 		expect(screen.getByText('8 records, 2 resources')).toBeVisible();
-		expect(screen.getByText('Accepted warnings')).toBeVisible();
+		expect(screen.getByText('Warnings')).toBeVisible();
 		expect(screen.getByText('Native resume is unverified.')).toBeVisible();
 		expect(screen.getByText('Tool output is retained as context.')).toBeVisible();
 	});
@@ -46,13 +52,31 @@ describe('ContextTranslationCard', () => {
 					destination: translation.source,
 					limitations: [],
 				}}
+				text="Context translated from Codex"
 				theme={mockTheme}
 			/>
 		);
 		expect(screen.getByText('Context translated from Codex')).toBeInTheDocument();
-		expect(screen.queryByText('Accepted warnings')).not.toBeInTheDocument();
+		expect(screen.queryByText('Warnings')).not.toBeInTheDocument();
 		expect(
 			screen.getByText(/Native translation unverified/, { selector: 'p' })
 		).toBeInTheDocument();
+	});
+
+	it('shows a plain-text carry as its one line, with nothing to open', () => {
+		const text = 'Conversation carried over from Claude Code as plain text';
+		render(
+			<ContextTranslationCard
+				translation={{
+					asText: true,
+					source: { provider: 'claude-code' },
+					destination: { provider: 'codex' },
+				}}
+				text={text}
+				theme={mockTheme}
+			/>
+		);
+		expect(screen.getByTestId('context-carried-as-text')).toHaveTextContent(text);
+		expect(screen.queryByTestId('context-translation-card')).not.toBeInTheDocument();
 	});
 });

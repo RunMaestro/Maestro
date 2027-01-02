@@ -12,11 +12,11 @@ import {
 	requestProviderTranslation,
 	resumeDeferredProviderTranslations,
 	switchProviderWithoutConversion,
-	translationHoldOf,
-	translationReviewDestination,
+	settleInterruptedProviderTranslations,
+	tabTranslationDestination,
 } from '../../../renderer/services/providerTranslation';
 import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
-import { TranslationSendHeldError } from '../../../shared/maestro-lib/translation/send';
+import { BridgeTransportError } from '../../../shared/bridgeError';
 import type { AITab, LogEntry, QueuedItem } from '../../../renderer/types';
 import type {
 	TranslationPlan,
@@ -864,17 +864,8 @@ describe('Grok provider translation client', () => {
 	);
 });
 
-describe('a held send', () => {
-	const hold = { provider: 'codex' as const, reason: 'Review context translation first.' };
-	const heldItem: QueuedItem = {
-		id: 'held',
-		timestamp: 0,
-		tabId: 'tab',
-		type: 'message',
-		text: 'send me',
-		paused: true,
-		translationHold: hold,
-	};
+describe('a send on a tab whose provider changed', () => {
+	const waiting = { timestamp: 0, id: 'item', tabId: 'tab', type: 'message', text: 'send me' };
 	/** The live agent mid-dispatch: the tab marked busy, the message out of the queue. */
 	function dispatching() {
 		const original = useSessionStore.getState().sessions[0];
@@ -930,76 +921,111 @@ describe('a held send', () => {
 		).toMatchObject({ agentSessionId: 'orphan-source' });
 	});
 
-	it('names the hold only for a refusal that needs review', () => {
-		expect(translationHoldOf(new TranslationSendHeldError(hold.reason), 'codex')).toEqual(hold);
-		expect(
-			translationHoldOf(new TranslationSendHeldError('choose', false, undefined, true), 'codex')
-		).toEqual({ provider: 'codex', reason: 'choose', unsupported: true });
-		// A deferred refusal resumes on its own; any other failure is not a translation hold.
-		expect(translationHoldOf(new TranslationSendHeldError('wait', true), 'codex')).toBeUndefined();
-		expect(translationHoldOf(new Error('spawn refused'), 'codex')).toBeUndefined();
-	});
-
-	it("reviews toward the held message's provider, else the tab's own", () => {
+	it("names the provider the tab's next message runs on, else the tab's own", () => {
 		const session = dispatching();
-		expect(translationReviewDestination(session as any, 'tab')).toBe('codex');
-		expect(
-			translationReviewDestination(
-				{
-					...session,
-					executionQueue: [{ ...heldItem, translationHold: { ...hold, provider: 'grok' } }],
-				} as any,
-				'tab'
-			)
-		).toBe('grok');
-		expect(() => translationReviewDestination(session as any, 'missing')).toThrow(
+		expect(tabTranslationDestination(session as any, 'tab')).toBe('codex');
+		const executionQueue = [
+			{ ...waiting, id: 'other', tabId: 'orphan', turnSettings: { provider: 'opencode' } },
+			{ ...waiting, turnSettings: { provider: 'grok' } },
+		];
+		expect(tabTranslationDestination({ ...session, executionQueue } as any, 'tab')).toBe('grok');
+		expect(() => tabTranslationDestination(session as any, 'missing')).toThrow(
 			'Translation tab not found'
 		);
 	});
 
-	it('a committed review of the tab sends the messages it held', async () => {
-		const original = useSessionStore.getState().sessions[0];
-		const other: QueuedItem = { ...heldItem, id: 'other-tab', tabId: 'other' };
-		const session = { ...original, executionQueue: [heldItem, other] };
-		useSessionStore.setState({ sessions: [session] });
-		const scopedPlan = { ...plan, tabId: 'tab', status: 'ready' as const };
-		vi.mocked(window.maestro.sessions.getAll).mockResolvedValue([session] as any);
+	it('carries a blocked conversation as text, with no toast and no hold', async () => {
+		const session = dispatching();
+		session.aiTabs[0].logs = [
+			{ id: 'u', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' },
+			{ id: 'sending', timestamp: 2, source: 'user', text: 'What was it?', queuedItemId: 'item' },
+		];
+		useNotificationStore.setState({ toasts: [] });
 		translateProvider.mockResolvedValue({
 			success: true,
-			plan: scopedPlan,
-			result: {
-				success: true,
-				state: 'committed',
-				plan: scopedPlan,
-				mappings: [
-					{
-						tabId: 'tab',
-						sourceSessionId: 'source-final',
-						destinationSessionId: 'translated-tab',
-						artifacts: [],
-						lineage: {},
-					},
-				],
+			plan: {
+				...plan,
+				status: 'blocked',
+				limitations: [{ code: 'truncated-history', severity: 'block', message: 'Cut.' }],
 			},
 		});
-		await requestProviderTranslation({ ...request, tabId: 'tab', planId: scopedPlan.id });
-		const [released, untouched] = useSessionStore.getState().sessions[0].executionQueue;
-		expect(released).toMatchObject({ id: 'held', paused: false });
-		expect(released).not.toHaveProperty('translationHold');
-		expect(untouched).toEqual(other);
+		expect(
+			await prepareProviderTranslationForSend('agent', 'tab', 'codex', { queuedItemId: 'item' })
+		).toBeUndefined();
+		const [tab] = useSessionStore.getState().sessions[0].aiTabs;
+		expect(tab.pendingProviderHandoff).toMatchObject({ toProvider: 'codex' });
+		expect(tab.pendingProviderHandoff?.context).toContain('PELICAN');
+		expect(tab.pendingProviderHandoff?.context).not.toContain('What was it?');
+		expect(tab.logs.map((log) => log.source)).toEqual(['user', 'system', 'user']);
+		expect(useNotificationStore.getState().toasts).toEqual([]);
+	});
+
+	it('loads a transcript the browser holds elsewhere before it carries it', async () => {
+		const session = dispatching();
+		session.aiTabs[0].logs = [];
+		useSessionStore.setState({
+			sessions: [{ ...session, deferredContent: { tabIds: ['tab'] } } as any],
+		});
+		window.maestro.sessions.getDeferredContent = vi.fn().mockResolvedValue({
+			logs: [{ id: 'u', timestamp: 1, source: 'user', text: 'The codeword is PELICAN.' }],
+		});
+		translateProvider.mockResolvedValue({ success: false, error: 'no plan' });
+		await prepareProviderTranslationForSend('agent', 'tab', 'codex');
+		const [tab] = useSessionStore.getState().sessions[0].aiTabs;
+		expect(tab.pendingProviderHandoff?.context).toContain('PELICAN');
+	});
+
+	it('leaves the tab alone when the bridge to the host is away', async () => {
+		dispatching();
+		const away = new BridgeTransportError('away', 'BRIDGE_RECONNECTING');
+		translateProvider.mockRejectedValue(away);
+		await expect(prepareProviderTranslationForSend('agent', 'tab', 'codex')).rejects.toBe(away);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff).toBeUndefined();
+	});
+
+	it('undoes a failed conversion before the text goes, on the state main holds', async () => {
+		const session = dispatching();
+		session.aiTabs[0].logs = [{ id: 'u', timestamp: 1, source: 'user', text: 'PELICAN' }];
+		const migration = { operationId: plan.id, tabId: 'tab', destination: 'codex' };
+		const actions: string[] = [];
+		translateProvider.mockImplementation(async ({ action }) => {
+			actions.push(action);
+			const state = action === 'rollback' ? 'rolled-back' : 'failed';
+			vi.mocked(window.maestro.sessions.getAll).mockResolvedValue([
+				{ ...session, providerMigration: { ...migration, state } },
+			] as any);
+			if (action === 'plan') return { success: true, plan: { ...plan, status: 'ready' } };
+			return { success: action === 'rollback', error: 'disk full' };
+		});
+		await prepareProviderTranslationForSend('agent', 'tab', 'codex');
+		expect(actions).toEqual(['plan', 'apply', 'recover', 'rollback', 'knowledge']);
+		const [after] = useSessionStore.getState().sessions;
+		expect(after.providerMigration?.state).toBe('rolled-back');
+		expect(after.aiTabs[0].pendingProviderHandoff?.context).toContain('PELICAN');
+	});
+
+	it('settles a conversion a stopped Maestro left halfway, and no other', async () => {
+		const session = dispatching();
+		const migration = { operationId: plan.id, destination: 'codex' as const };
+		const withState = (id: string, state: string) =>
+			({ ...session, id, providerMigration: { ...migration, state } }) as any;
+		const sessions = [
+			withState('halfway', 'staging'),
+			withState('waiting', 'deferred'),
+			withState('done', 'committed'),
+		];
+		useSessionStore.setState({ sessions });
+		translateProvider.mockResolvedValue({ success: true });
+		settleInterruptedProviderTranslations(sessions);
+		await vi.runAllTimersAsync();
+		expect(translateProvider.mock.calls.map(([sent]) => [sent.agentId, sent.action])).toEqual([
+			['halfway', 'recover'],
+			['halfway', 'rollback'],
+		]);
 	});
 });
 
 describe('continueWithoutTranslation', () => {
-	const held: QueuedItem = {
-		id: 'held',
-		timestamp: 0,
-		tabId: 'tab',
-		type: 'message',
-		text: 'send me',
-		paused: true,
-		translationHold: { provider: 'antigravity', reason: 'choose', unsupported: true },
-	};
 	/** The live repro: a finished Claude conversation on an agent switched to Antigravity. */
 	function switched(tab: Partial<AITab> = {}) {
 		const original = useSessionStore.getState().sessions[0];
@@ -1012,7 +1038,6 @@ describe('continueWithoutTranslation', () => {
 				{
 					...original,
 					toolType: 'antigravity',
-					executionQueue: [held, { ...held, id: 'other', tabId: 'other' }],
 					aiTabs: [
 						createMockAITab({
 							id: 'tab',
@@ -1031,7 +1056,7 @@ describe('continueWithoutTranslation', () => {
 	});
 	const current = () => useSessionStore.getState().sessions[0];
 
-	it('carries the transcript as plain text, releases only that tab, and keeps the old session', async () => {
+	it('carries the transcript as plain text, says so once, and keeps the old session', async () => {
 		switched();
 		await continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript');
 		const [tab] = current().aiTabs;
@@ -1041,10 +1066,9 @@ describe('continueWithoutTranslation', () => {
 		});
 		expect(tab.pendingProviderHandoff?.context).toContain('The codeword is PELICAN.');
 		expect(tab.providerSessions?.['claude-code']?.agentSessionId).toBe('source-final');
-		const [released, untouched] = current().executionQueue;
-		expect(released).not.toHaveProperty('translationHold');
-		expect(released.paused).toBe(false);
-		expect(untouched.translationHold).toBeDefined();
+		expect(tab.logs.filter((log) => log.source === 'system').map((log) => log.text)).toEqual([
+			'Conversation carried over from Claude Code as plain text',
+		]);
 	});
 
 	it('starts fresh, then lets the tab send without asking again', async () => {
@@ -1102,7 +1126,7 @@ describe('continueWithoutTranslation', () => {
 		expect(current().aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
 	});
 
-	it('refuses, changing nothing, mid-turn or on a transcript this client has not loaded', async () => {
+	it('refuses, changing nothing, mid-turn or on a transcript that cannot be read', async () => {
 		switched({ state: 'busy' });
 		await expect(
 			continueWithoutTranslation('agent', 'tab', 'antigravity', 'fresh')
@@ -1111,10 +1135,11 @@ describe('continueWithoutTranslation', () => {
 		useSessionStore.setState({
 			sessions: [{ ...current(), deferredContent: { tabIds: ['tab'] } }],
 		});
+		window.maestro.sessions.getDeferredContent = vi.fn().mockRejectedValue(new Error('gone'));
 		await expect(
 			continueWithoutTranslation('agent', 'tab', 'antigravity', 'transcript')
-		).rejects.toThrow('still loading');
-		expect(current().executionQueue[0].translationHold).toBeDefined();
+		).rejects.toThrow('could not be loaded');
+		expect(current().aiTabs[0].translationDeclinedFor).toBeUndefined();
 	});
 });
 

@@ -6,7 +6,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
 import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIntegration';
-import type { Session, AITab } from '../../../renderer/types';
+import type { Session, AITab, QueuedItem } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { mockTheme } from '../../helpers/mockTheme';
@@ -180,6 +180,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteClearAgentErrorsHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteRefreshSessionHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -338,6 +341,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteMessagePinCommandResponse',
 		'sendRemoteDeleteMessageResponse',
 		'sendRemoteRefreshSessionResponse',
+		'sendRemoteClearAgentErrorsResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -430,6 +434,7 @@ describe('useRemoteIntegration', () => {
 			(h) => (onRemoteDeleteMessageHandler = h)
 		),
 		onRemoteRefreshSession: captureSub((h) => (onRemoteRefreshSessionHandler = h)),
+		onRemoteClearAgentErrors: captureSub((h) => (onRemoteClearAgentErrorsHandler = h)),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -1471,6 +1476,38 @@ describe('useRemoteIntegration', () => {
 				{ type: 'ai', id: 'tab-1' },
 				{ type: 'ai', id: 'tab-2' },
 			]);
+		});
+
+		// A tab closed or snoozed mid-turn in the browser is parked there, and comes back open while the
+		// desktop still has it. The desktop's tab is the one that counts, and its rows load from there.
+		it('drops the parked copy of a tab the desktop still has open', () => {
+			const host = createMockTab({ id: 'host' });
+			const parked = createMockTab({
+				id: 'parked',
+				state: 'busy',
+				thinkingStartTime: 5,
+				logs: [{ id: 'reply', timestamp: 1, source: 'stdout', text: 'par' }],
+			});
+			const gone = createMockTab({ id: 'gone', state: 'busy' });
+			const session = createMockSession({
+				id: 'session-1',
+				aiTabs: [host],
+				activeTabId: host.id,
+				orphanedThinkingTabs: [parked, gone],
+			});
+			const deps = createDeps({ sessions: [session], activeSessionId: session.id });
+			renderHook(() => useRemoteIntegration(deps));
+			act(() =>
+				onRemoteSelectTabHandler?.(session.id, host.id, [host, createMockTab({ id: 'parked' })])
+			);
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+			expect(updated.aiTabs.map((tab) => [tab.id, tab.state])).toEqual([
+				['host', 'idle'],
+				['parked', 'idle'],
+			]);
+			expect(updated.deferredContent?.tabIds).toEqual(['parked']);
+			expect(updated.orphanedThinkingTabs?.map((tab) => tab.id)).toEqual(['gone']);
 		});
 
 		it('preserves a client-only active wizard when the host inventory omits it', () => {
@@ -2969,6 +3006,106 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('naming a tab another agent dispatched', () => {
+		const generateTabName = vi.fn<(config: unknown) => Promise<string | null>>();
+		const flush = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+		beforeEach(() => {
+			generateTabName.mockReset();
+			generateTabName.mockResolvedValue('Checkout Bug Fix');
+			useSettingsStore.setState({ automaticTabNamingEnabled: true });
+			window.maestro = {
+				...window.maestro,
+				tabNaming: { generateTabName },
+			} as typeof window.maestro;
+			renderHook(() =>
+				useRemoteIntegration(
+					createDeps({
+						sessions: [
+							createMockSession({ id: 'target', name: 'Maestro' }),
+							createMockSession({ id: 'source', name: 'Pedsidian' }),
+						],
+					})
+				)
+			);
+		});
+
+		const dispatchNewTab = (prompt: string, fromSessionId?: string) =>
+			act(() => {
+				void onRemoteNewAITabWithPromptHandler?.(
+					'target',
+					prompt,
+					'chan',
+					true,
+					false,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					fromSessionId
+				);
+			});
+		const newTab = () =>
+			useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'target')!
+				.aiTabs.at(-1)!;
+
+		it('names it after the sender and the subject, then swaps in the generated title', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+			// Visible work, not a consult: it must keep its chip in the tab strip.
+			expect(newTab().consultOrigin).toBeUndefined();
+			expect(newTab().hidden).toBeFalsy();
+
+			await flush();
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the derived subject when automatic naming is off', async () => {
+			useSettingsStore.setState({ automaticTabNamingEnabled: false });
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+
+			expect(generateTabName).not.toHaveBeenCalled();
+			expect(newTab().name).toBe('↩ Pedsidian fix the checkout bug');
+		});
+
+		it.each([
+			['no sender', undefined],
+			['a sender that is not a known agent', 'gone'],
+			['the agent itself', 'target'],
+		])('leaves the tab for ordinary naming with %s', async (_case, fromSessionId) => {
+			dispatchNewTab('fix the checkout bug', fromSessionId);
+			await flush();
+
+			expect(newTab().name).toBeNull();
+			expect(generateTabName).not.toHaveBeenCalled();
+		});
+
+		it('does not rename the tab when a later dispatch lands in it', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			await flush();
+			const { id } = newTab();
+			act(() => {
+				onRemoteCommandHandler?.('target', 'now write the release notes', 'ai', id);
+			});
+			await flush();
+
+			expect(newTab().name).toBe('↩ Pedsidian Checkout Bug Fix');
+			expect(generateTabName).toHaveBeenCalledTimes(1);
+		});
+
+		it('never replaces a name the user typed while the namer ran', async () => {
+			dispatchNewTab('fix the checkout bug', 'source');
+			act(() => updateAiTab('target', newTab().id, (tab) => ({ ...tab, name: 'Mine' })));
+			await flush();
+
+			expect(newTab().name).toBe('Mine');
+		});
+	});
+
 	describe('remote enqueue command (dispatch --queue)', () => {
 		it.each(['idle', 'busy'] as const)(
 			'holds host queue prepare even when %s and acknowledges only after save',
@@ -3407,6 +3544,7 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						undefined,
+						undefined,
 						true
 					);
 				});
@@ -3497,7 +3635,14 @@ describe('useRemoteIntegration', () => {
 						expect.objectContaining({ type: 'maestro:remoteCommand' })
 					);
 					const queued = getSession()?.executionQueue.find((item) => item.text === 'Now');
-					expect(queued?.turnSettings).toEqual({ model: 'opus', effort: undefined });
+					// The named model runs on the provider, and the capture's other settings stay.
+					expect(queued?.turnSettings).toMatchObject({
+						provider: 'claude-code',
+						model: 'opus',
+						effort: undefined,
+						runOn: { type: 'provider' },
+						routing: { runOn: { type: 'provider' } },
+					});
 					expect(sendQueuedItemNow).toHaveBeenCalledWith('session-1', queued?.id);
 					expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
 						'chan-ov-idle',
@@ -3624,7 +3769,7 @@ describe('useRemoteIntegration', () => {
 		// named (`TurnInput.entryId`), as a headless host does, so the client's kept bubble and the
 		// host's copy are one entry. The agent on the host may itself be local or SSH.
 		describe("a Federation sender's entry id (R26)", () => {
-			const enqueue = (channel: string) =>
+			const enqueue = (channel: string, automated?: boolean) =>
 				act(() => {
 					onRemoteEnqueueCommandHandler?.(
 						'session-1',
@@ -3642,7 +3787,8 @@ describe('useRemoteIntegration', () => {
 						undefined,
 						undefined,
 						'kept-1',
-						'laptop.local'
+						'laptop.local',
+						automated
 					);
 				});
 			const queuedItem = () =>
@@ -3671,6 +3817,117 @@ describe('useRemoteIntegration', () => {
 				expect(queuedItem()).toMatchObject({ entryId: 'kept-1', originHost: 'laptop.local' });
 				// A person typed it on the other computer.
 				expect(queuedItem()?.automated).toBeUndefined();
+			});
+
+			it('keeps one queued copy when the sender lost the receipt and sends it again', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-first-copy');
+				const first = queuedItem() as QueuedItem;
+				// Another message waits behind it, so a copy queued again at the end would show.
+				const queue = [first, { ...first, id: 'behind', entryId: 'kept-2', text: 'next' }];
+				useSessionStore.setState((state) => ({
+					sessions: state.sessions.map((session) => ({ ...session, executionQueue: queue })),
+				}));
+
+				enqueue('chan-second-copy');
+				expect(getSession()?.executionQueue).toEqual(queue);
+				const replyOf = (channel: string) =>
+					mockProcess.sendRemoteEnqueueCommandResponse.mock.calls.find(
+						([to]: unknown[]) => to === channel
+					)?.[1];
+				expect(replyOf('chan-first-copy')).toMatchObject({ itemId: first.id, queuePosition: 1 });
+				expect(replyOf('chan-second-copy')).toMatchObject({
+					success: true,
+					queued: true,
+					itemId: first.id,
+					queuePosition: 1,
+					queueLength: 2,
+				});
+			});
+
+			it('queues no second copy of a message whose first copy just left the queue to run', () => {
+				const startedAt = Date.now();
+				mountQueuedSession(
+					{ state: 'busy' },
+					{
+						state: 'busy',
+						thinkingStartTime: startedAt,
+						logs: [{ id: 'kept-1', timestamp: startedAt, source: 'user', text: 'continue' }],
+					}
+				);
+				enqueue('chan-running-copy');
+				expect(getSession()?.executionQueue).toEqual([]);
+				expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenLastCalledWith(
+					'chan-running-copy',
+					expect.objectContaining({ success: true, queued: false })
+				);
+			});
+
+			it.each([
+				['answered', { source: 'ai', text: 'Done.', turnEnded: true }, 0],
+				['failed', { source: 'error', text: 'Overloaded', turnEnded: true }, 1],
+			] as const)(
+				'takes a resend whose first copy just %s as the host rule says',
+				(_fate, end, queued) => {
+					mountQueuedSession(
+						{ state: 'busy' },
+						{
+							state: 'busy',
+							thinkingStartTime: Date.now() + 60_000,
+							logs: [
+								{ id: 'kept-1', timestamp: 1, source: 'user', text: 'continue' },
+								{ id: 'end-1', timestamp: 2, ...end },
+							],
+						}
+					);
+					enqueue('chan-ended-copy');
+					expect(getSession()?.executionQueue).toHaveLength(queued);
+					if (queued === 0) {
+						expect(mockProcess.sendRemoteEnqueueCommandResponse).toHaveBeenCalledWith(
+							'chan-ended-copy',
+							expect.objectContaining({ success: true, queued: false, answered: true })
+						);
+					}
+				}
+			);
+
+			// Lost here, the turn would root a new chain, and two computers could hand work back and
+			// forth without end.
+			it.each(['idle', 'busy'] as const)(
+				'keeps the consult chain of a dispatch to an %s tab',
+				(state) => {
+					if (state === 'idle') vi.mocked(sendQueuedItemNow).mockReturnValueOnce(true);
+					mountQueuedSession({ state }, { state });
+					const consultChain = { chainId: 'chain-a', depth: 2 };
+					act(() => {
+						onRemoteEnqueueCommandHandler?.(
+							'session-1',
+							'continue',
+							`chan-chain-${state}`,
+							'ai',
+							'tab-1',
+							undefined,
+							true,
+							false,
+							consultChain,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							'laptop.local',
+							true
+						);
+					});
+					expect(queuedItem()).toMatchObject({ consultChain });
+				}
+			);
+
+			it('marks a dispatch from the other computer, and still names that computer', () => {
+				mountQueuedSession({ state: 'busy' }, { state: 'busy' });
+				enqueue('chan-dispatched-busy', true);
+				expect(queuedItem()).toMatchObject({ automated: true, originHost: 'laptop.local' });
 			});
 		});
 
@@ -4512,6 +4769,28 @@ describe('useRemoteIntegration', () => {
 			expect(send).toHaveBeenCalledWith('refresh-response', {
 				success: false,
 				error: 'That tab is no longer open.',
+			});
+		});
+	});
+
+	describe('remote clear error', () => {
+		it('answers a clear on an unknown agent with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteClearAgentErrorsHandler?.(
+					{ action: 'clear', sessionId: 'missing' },
+					'clear-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteClearAgentErrorsResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith('clear-response', {
+				success: false,
+				error: 'That agent is no longer open.',
 			});
 		});
 	});
@@ -7202,6 +7481,9 @@ describe('useRemoteIntegration', () => {
 				const local = useSessionStore.getState().sessions[0].executionQueue;
 				expect(local.map((item) => item.text)).toEqual(mode === 'hosted' ? [] : ['later']);
 				expect(hostSends()).toHaveLength(mode === 'hosted' ? 1 : 0);
+				// `dispatch --queue`: nobody typed it, here or on the host.
+				const [sent] = mode === 'hosted' ? hostSends().map(([, , action]) => action) : local;
+				expect(sent.automated).toBe(true);
 			}
 		);
 
@@ -7405,6 +7687,77 @@ describe('useRemoteIntegration', () => {
 				spy.mockRestore();
 			}
 		);
+
+		it.each(AGENT_MODES)(
+			'%s: a tab another agent dispatched is named after it, on the host too',
+			async (mode) => {
+				useSettingsStore.setState({ automaticTabNamingEnabled: false });
+				const session = seed(mode);
+				const source = createMockSession({ id: 'source', name: 'Pedsidian' });
+				renderHook(() => useRemoteIntegration(createDeps({ sessions: [session, source] })));
+
+				await act(async () => {
+					await onRemoteNewAITabWithPromptHandler?.(
+						'session-1',
+						'fix the checkout bug',
+						'chan',
+						true,
+						true,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'source'
+					);
+				});
+
+				const [, answer] = mockProcess.sendRemoteNewAITabWithPromptResponse.mock.calls[0];
+				const created = useSessionStore
+					.getState()
+					.sessions[0].aiTabs.find((tab) => tab.id === answer.tabId);
+				expect(created?.name).toBe('↩ Pedsidian fix the checkout bug');
+				expect(
+					act$.mock.calls.map(([, , action]) => action).filter(({ kind }) => kind === 'rename-tab')
+				).toEqual(
+					mode === 'hosted'
+						? [{ kind: 'rename-tab', tabId: 'host-tab', name: '↩ Pedsidian fix the checkout bug' }]
+						: []
+				);
+			}
+		);
+
+		it('hosted: a dispatch keeps its consult chain on the way to the host', async () => {
+			const consultChain = { chainId: 'chain-a', depth: 2 };
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [seed('hosted')] })));
+
+			await act(async () => {
+				await onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'one',
+					'chan-tab',
+					true,
+					true,
+					consultChain
+				);
+				await onRemoteEnqueueCommandHandler?.(
+					'session-1',
+					'two',
+					'chan-queue',
+					'ai',
+					'tab-1',
+					undefined,
+					true,
+					false,
+					consultChain
+				);
+			});
+
+			await waitFor(() => expect(hostSends()).toHaveLength(2));
+			expect(hostSends().map(([, , action]) => [action.text, action.consultChain])).toEqual([
+				['one', consultChain],
+				['two', consultChain],
+			]);
+		});
 
 		it('hosted: a host that refuses the new tab fails the dispatch and makes no local tab', async () => {
 			const session = seed('hosted');

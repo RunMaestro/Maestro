@@ -48,6 +48,7 @@ import type {
 } from '../../../shared/crew/types';
 import { tabLastLogAt } from '../../../shared/parkedTranscript';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { reportedInputTokens } from '../../../shared/modelUsage';
 import {
 	formatRelativeTime,
 	formatTokensCompact,
@@ -578,7 +579,7 @@ export function CrewLiveSessionsPanel({
 		const sessionTokens =
 			(session.currentCycleTokens ?? 0) > 0
 				? (session.currentCycleTokens ?? 0)
-				: (session.usageStats?.inputTokens ?? 0) + (session.usageStats?.outputTokens ?? 0);
+				: reportedInputTokens(session.usageStats) + (session.usageStats?.outputTokens ?? 0);
 
 		return (
 			<section
@@ -968,7 +969,7 @@ export function CrewLiveSessionsPanel({
 												)
 											: null;
 										const tabTokens =
-											(tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0);
+											reportedInputTokens(tab.usageStats) + (tab.usageStats?.outputTokens ?? 0);
 
 										return (
 											<div
@@ -1530,6 +1531,16 @@ export function CrewLiveSessionsPanel({
 				</div>
 
 				<div className="flex flex-wrap items-center gap-1.5">
+					{(sessions.length > 3 || searchQuery.length > 0) && (
+						<FilterInput
+							theme={theme}
+							value={searchQuery}
+							onChange={setSearchQuery}
+							placeholder="Filter sessions..."
+							ariaLabel="Filter active sessions"
+							width={180}
+						/>
+					)}
 					<div
 						className="inline-flex items-center rounded border p-0.5"
 						style={{
@@ -1564,17 +1575,6 @@ export function CrewLiveSessionsPanel({
 							Active ({activeSessionCount})
 						</button>
 					</div>
-
-					{(sessions.length > 3 || searchQuery.length > 0) && (
-						<FilterInput
-							theme={theme}
-							value={searchQuery}
-							onChange={setSearchQuery}
-							placeholder="Filter sessions..."
-							ariaLabel="Filter active sessions"
-							width={180}
-						/>
-					)}
 				</div>
 			</div>
 

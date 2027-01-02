@@ -169,11 +169,17 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 
 	protected forwardLine(line: string): void {
 		if (this.isSuperseded()) return;
+		if (this.config.sessionId.startsWith('group-chat-')) {
+			this.ctx.emitter.emit('raw-stdout', this.config.sessionId, line + '\n');
+		}
 		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
 	}
 
 	protected emitJsonLine(parsed: unknown): void {
 		if (this.isSuperseded()) return;
+		if (this.config.sessionId.startsWith('group-chat-')) {
+			this.ctx.emitter.emit('raw-stdout', this.config.sessionId, JSON.stringify(parsed) + '\n');
+		}
 		this.ctx.stdoutHandler.handleParsedJsonEvent(this.config.sessionId, parsed);
 	}
 

@@ -42,7 +42,8 @@ describe('account host commands', () => {
 	it('checks only when asked to', async () => {
 		await accountHosts({ json: true });
 		await accountHosts({ check: true, json: true });
-		expect(sent.map((message) => message.action)).toEqual(['status', 'check']);
+		await accountHosts({ find: true, json: true });
+		expect(sent.map((message) => message.action)).toEqual(['status', 'check', 'find']);
 	});
 
 	it('resolves the host name for both directions', async () => {

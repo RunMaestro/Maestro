@@ -41,7 +41,7 @@ import {
 import { voiceSettingProblem } from '../../shared/acappella/voice-settings-schema';
 import { DEFAULT_TTS_VOLUME, clampTtsVolume } from '../../shared/acappella/voice-controls';
 import { MODEL_SETS, type VoiceModelSetId } from '../../shared/acappella/voice-models';
-import { formatSize } from '../../shared/formatters';
+import { formatCost, formatSize } from '../../shared/formatters';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatSuccess, formatWarning } from '../output/formatter';
 import {
@@ -132,6 +132,13 @@ export function formatVoiceStatus(status: VoiceStatusResult): string {
 	if (isLive(status.session)) {
 		const { stt, brain, tts } = status.session.providerIds;
 		lines.push(`Engines: ${stt} / ${brain} / ${tts}`);
+		const { live, liveMode } = status.session;
+		if (!live && liveMode) lines.push('Live mode: on, nothing said yet');
+		if (live) {
+			lines.push(
+				`Live mode: ${live.model}, ${formatCost(live.spentUsd)} of $${live.limitUsd} this session`
+			);
+		}
 	}
 	const wait = `${formatSendWait(status.sendWait.waitMs)}${status.sendWait.overridden ? ` (default ${formatSendWait(status.sendWait.defaultMs)})` : ''}`;
 	const phrases = status.sendWait.sendPhrases.length
@@ -319,6 +326,30 @@ export async function voiceListenMode(mode: string, options: JsonOption): Promis
 			)
 		);
 	}
+}
+
+/**
+ * `voice force-send <on|off>` - the HUD's Force Send switch for the live session.
+ */
+export async function voiceForceSend(state: string, options: JsonOption): Promise<void> {
+	const word = state.trim().toLowerCase();
+	if (word !== 'on' && word !== 'off') {
+		failCommand(
+			`force-send expects on or off, got "${state}"`,
+			options.json,
+			ExitCode.InvalidUsage
+		);
+	}
+	const enabled = word === 'on';
+	const result = await sendVoiceControl({ action: 'force-send', enabled }, options.json);
+	if (!result.applied) {
+		failCommand(
+			'Force Send did not change: no voice session is live, or forced parallel execution is off in Settings.',
+			options.json
+		);
+	}
+	if (options.json) printJson({ ...result });
+	else console.log(formatSuccess(enabled ? 'Force Send is on.' : 'Force Send is off.'));
 }
 
 /**

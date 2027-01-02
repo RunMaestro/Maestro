@@ -45,10 +45,16 @@ export function isHistoryEntryType(value: unknown): value is HistoryEntryType {
 
 /**
  * The entry types a history view should offer as filters. `CUE` only exists as
- * a concept when the Cue Encore Feature is on, so it's dropped otherwise.
+ * a concept when the Cue Encore Feature is on, and `RELAY` when the Relay plugin
+ * is installed or has left entries behind, so each is dropped otherwise.
  */
-export function visibleHistoryEntryTypes(maestroCueEnabled: boolean): HistoryEntryType[] {
-	return ALL_HISTORY_ENTRY_TYPES.filter((t) => maestroCueEnabled || t !== 'CUE');
+export function visibleHistoryEntryTypes(available: {
+	cue: boolean;
+	relay: boolean;
+}): HistoryEntryType[] {
+	return ALL_HISTORY_ENTRY_TYPES.filter(
+		(t) => (t !== 'CUE' || available.cue) && (t !== 'RELAY' || available.relay)
+	);
 }
 
 /**

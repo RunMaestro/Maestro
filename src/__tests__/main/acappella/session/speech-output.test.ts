@@ -233,7 +233,7 @@ describe('SpeechOutputCoordinator', () => {
 			action: 'recall' as const,
 			promptSent: true,
 		};
-		const output = (kind: 'text' | 'final' | 'waiting', text: string) => ({
+		const output = (kind: 'text' | 'final' | 'waiting' | 'status', text: string) => ({
 			agentSessionId: 'agent-1',
 			tabId: 'tab-1',
 			kind,
@@ -305,6 +305,52 @@ describe('SpeechOutputCoordinator', () => {
 			});
 			expect(h.getState()).toBe('listening');
 			expect(h.unwatch).toHaveBeenCalledTimes(1);
+		});
+
+		it('says who has the request, then goes on waiting, and parks as before', async () => {
+			const markTimer = vi.fn();
+			const h = createHarness({
+				parksReplies: () => true,
+				markTimer,
+			});
+			h.coordinator.beginStreaming(RESULT, 1, 'Agent 1 is on it.');
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(h.events.find((e) => e.type === 'speak-sentence')?.body).toMatchObject({
+				text: 'Agent 1 is on it.',
+			});
+			// Nothing the agent said, so nothing in the transcript says it did.
+			expect(h.events.some((e) => e.type === 'agent-reply')).toBe(false);
+			expect(markTimer).toHaveBeenCalledWith('acknowledged');
+			expect(markTimer).not.toHaveBeenCalledWith('firstSpokenSentence');
+			expect(h.getState()).toBe('dispatching');
+			expect(h.unwatch).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(REPLY_HOLD_MS);
+			expect(h.getState()).toBe('listening');
+			expect(h.closeTurnMetrics).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not acknowledge a dispatch that already carries its answer', async () => {
+			const h = createHarness();
+			h.coordinator.beginStreaming({ ...RESULT, replyText: 'Done.' }, 1, 'Agent 1 is on it.');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(h.events.some((e) => e.type === 'speak-start')).toBe(false);
+		});
+
+		it('reports a parked failure in its own words, never rewritten', async () => {
+			const onParkedReply = vi.fn();
+			const h = createHarness({ parksReplies: () => true, onParkedReply });
+			h.coordinator.beginStreaming(RESULT, 1);
+			await vi.advanceTimersByTimeAsync(REPLY_HOLD_MS);
+
+			h.coordinator.pushAgentOutput(output('status', 'It hit an error: rate limited.'));
+			h.coordinator.pushAgentOutput(output('final', ''));
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(onParkedReply).toHaveBeenCalledWith(
+				expect.objectContaining({ spoken: 'It hit an error: rate limited.', failed: true })
+			);
 		});
 
 		it('forgets a parked answer when the session ends', async () => {

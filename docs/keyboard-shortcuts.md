@@ -81,6 +81,8 @@ Rebind either one in **Settings -> Shortcuts**, or under **Hotkeys** in **Settin
 | System Log Viewer             | `Opt+Cmd+L`             | `Alt+Ctrl+L`              |
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
+| Season in Review (Dec, Jan)   | `Opt+Cmd+Shift+R`       | `Alt+Ctrl+Shift+R`        |
+| Remote Control Web Interface  | `Opt+Cmd+Shift+W`       | `Alt+Ctrl+Shift+W`        |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
 | Review All Draft Messages     | `Opt+Cmd+Shift+D`       | `Alt+Ctrl+Shift+D`        |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
@@ -160,9 +162,8 @@ surfaces:
 | Fuzzy File Search                  | `Cmd+G`               | `Ctrl+G`              |
 
 `Cmd+E` toggles edit and preview on a markdown File Preview, in the Memories
-viewer (`Cmd+Shift+M`), where the pane opens on the rendered document, and on
-the Maestro Prompts tab in Settings, where it opens on the source. Inside the
-Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
+viewer (`Cmd+Shift+M`), and on the Maestro Prompts tab in Settings. The last two
+open on the rendered document. Inside the Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
 filter, in place of their usual meanings.
 
 `Cmd+E` does not touch the chat. To switch the chat between formatted markdown

@@ -189,9 +189,11 @@ import {
 	MOCK_PROVIDER_IDS,
 	buildProviderState,
 	createNoticeTtsProvider,
+	createSpeechProvider,
 	listVoiceProviders,
 	migrateLegacyVoiceProviders,
 	noticeTtsProviderId,
+	oneShotSpeechSettings,
 	pipelineKey,
 	readVoiceProviderSettings,
 	registerVoiceProvider,
@@ -317,6 +319,36 @@ describe('provider registry', () => {
 		await expect(
 			providers.stt.start({ onPartial: () => {}, onFinal: () => {}, onError: () => {} })
 		).rejects.toThrow(/not-a-provider/);
+	});
+
+	it.each([
+		[
+			'a cascade',
+			{ stt: 'test-cloud-stt', tts: 'test-local-tts' },
+			'test-cloud-stt',
+			'test-local-tts',
+		],
+		['realtime', { pipeline: 'realtime', tts: 'test-local-tts' }, 'openai-stt', 'openai-tts'],
+		[
+			'realtime that answers in text',
+			{ pipeline: 'realtime', realtime: 'openai-realtime-text', tts: 'test-local-tts' },
+			'openai-stt',
+			'test-local-tts',
+		],
+		['an unknown realtime', { pipeline: 'realtime', realtime: 'gone' }, 'gone', 'gone'],
+	] as const)('hears and speaks one thing with %s', (_name, settings, stt, tts) => {
+		expect(oneShotSpeechSettings(settings)).toMatchObject({ stt, tts });
+	});
+
+	it('builds a lone speech provider, and refuses an unknown one by name', async () => {
+		expect(createSpeechProvider('tts', { tts: 'test-local-tts' }).tier).toBe('mock');
+		await expect(
+			createSpeechProvider('stt', { pipeline: 'realtime', realtime: 'gone' }).start({
+				onPartial: () => {},
+				onFinal: () => {},
+				onError: () => {},
+			})
+		).rejects.toThrow(/gone/);
 	});
 
 	it('marks a registered but unrunnable provider unavailable, not unknown', () => {
@@ -592,6 +624,16 @@ describe('provider registry', () => {
 		expect(read(undefined)).toBe(true);
 	});
 
+	it('turns live mode on only for a stored true, and repairs a bad model or limit', () => {
+		const read = (controls: unknown) => readVoiceProviderSettings({ get: () => ({ controls }) });
+		expect(read({ liveMode: 'yes' }).liveMode).toBe(false);
+		expect(read({ liveMode: true }).liveMode).toBe(true);
+		expect(read({ liveModel: 'gpt-realtime-2.1-mini' }).liveModel).toBe('gpt-realtime-2.1-mini');
+		expect(read({ liveModel: 'retired-model' }).liveModel).toBe('gpt-realtime-2.1');
+		expect(read({ liveLimitUsd: 100_000 }).liveLimitUsd).toBe(100);
+		expect(read({ liveLimitUsd: 'lots' }).liveLimitUsd).toBe(20);
+	});
+
 	it('reads the command-sounds switch off only when stored as false', () => {
 		const read = (commandSounds: unknown) =>
 			readVoiceProviderSettings({ get: () => ({ controls: { commandSounds } }) }).commandSounds;
@@ -651,6 +693,9 @@ describe('provider registry', () => {
 			// On unless stored as a literal false, like the early look.
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
+			liveMode: false,
+			liveModel: 'gpt-realtime-2.1',
+			liveLimitUsd: 20,
 			commandSounds: true,
 			// On unless stored as a literal false.
 			adaptiveSendWait: true,
@@ -689,6 +734,9 @@ describe('provider registry', () => {
 			// On unless stored as a literal false, like the early look.
 			commandsInEveryMode: true,
 			// On unless stored as a literal false.
+			liveMode: false,
+			liveModel: 'gpt-realtime-2.1',
+			liveLimitUsd: 20,
 			commandSounds: true,
 			// On unless stored as a literal false.
 			adaptiveSendWait: true,
@@ -740,7 +788,7 @@ describe('provider registry', () => {
 		expect(store.read()).toEqual({
 			providers: {},
 			controls: { conversationalMode: true },
-			providersVersion: 5,
+			providersVersion: 6,
 		});
 		const settings = readVoiceProviderSettings(store);
 		expect(resolveVoicePipeline({ settings }).resolvedIds).toEqual(DEFAULT_PROVIDER_IDS);
@@ -752,13 +800,13 @@ describe('provider registry', () => {
 
 		expect(migrateLegacyVoiceProviders(store)).toBe(false);
 		expect(store.read().providers).toEqual({ stt: ECHO_STT_PROVIDER_ID, tts: 'system-tts' });
-		expect(store.read().providersVersion).toBe(5);
+		expect(store.read().providersVersion).toBe(6);
 	});
 
 	it('runs once, so a later deliberate choice of the mock trio stands', () => {
 		const store = blobStore({
 			providers: { stt: 'mock-stt', tts: 'mock-tts', brain: 'mock-brain' },
-			providersVersion: 5,
+			providersVersion: 6,
 		});
 
 		expect(migrateLegacyVoiceProviders(store)).toBe(false);
@@ -777,7 +825,7 @@ describe('provider registry', () => {
 		expect(store.read().controls).toEqual({ wakeWordEnabled: true });
 		// The provider step did not run twice.
 		expect(store.read().providers).toEqual({ stt: 'parakeet-local' });
-		expect(store.read().providersVersion).toBe(5);
+		expect(store.read().providersVersion).toBe(6);
 	});
 
 	it('keeps a wake phrase the user typed themselves', () => {
@@ -801,7 +849,7 @@ describe('provider registry', () => {
 		expect(store.read().controls).toEqual({ holdUntilSend: true });
 		// Absent reads as the defaults, which now lead with the new phrase.
 		expect(readVoiceProviderSettings(store).sendPhrases).toBeUndefined();
-		expect(store.read().providersVersion).toBe(5);
+		expect(store.read().providersVersion).toBe(6);
 	});
 
 	it('keeps send phrases the user edited, and a list they emptied', () => {
@@ -855,7 +903,7 @@ describe('provider registry', () => {
 
 		expect(store.read('acappella')).toEqual({
 			providers: { stt: 'parakeet-local' },
-			providersVersion: 5,
+			providersVersion: 6,
 		});
 		expect(store.read('localModelAssignments')).toEqual({
 			'voice-routing': { type: 'local', modelId: 'qwen3-1.7b-instruct-q4km' },
@@ -876,7 +924,7 @@ describe('provider registry', () => {
 
 		// The assignment is the newer decision; only the dead provider id goes.
 		expect(store.read('localModelAssignments')).toEqual(assigned);
-		expect(store.read('acappella')).toEqual({ providers: {}, providersVersion: 5 });
+		expect(store.read('acappella')).toEqual({ providers: {}, providersVersion: 6 });
 	});
 
 	it('leaves a voice-specific Brain and the assignments alone', () => {
@@ -887,9 +935,70 @@ describe('provider registry', () => {
 		expect(migrateLegacyVoiceProviders(store)).toBe(false);
 		expect(store.read('acappella')).toEqual({
 			providers: { brain: 'openai-brain' },
-			providersVersion: 5,
+			providersVersion: 6,
 		});
 		expect(store.read('localModelAssignments')).toBeUndefined();
+	});
+
+	describe('a copy of saved settings that name the OpenAI models closed in January 2027', () => {
+		/** The shape of a real install: OpenAI ears and Brain, an ElevenLabs voice. */
+		const saved = (model: string, baseUrl: string) =>
+			keyedStore({
+				acappella: {
+					providers: {
+						realtime: 'openai-realtime',
+						stt: 'openai-stt',
+						tts: 'openai-tts',
+						brain: 'anthropic-brain',
+					},
+					pipeline: 'cascade',
+					controls: { conversationalMode: true },
+					providersVersion: 5,
+				},
+				localModelEndpoints: [
+					{ id: 'ep-1', name: 'Mine', kind: 'openai-compatible', baseUrl, enabled: true },
+				],
+				localModelAssignments: {
+					'voice-routing': { type: 'endpoint', endpointId: 'ep-1', model },
+					'tab-cleanup': { type: 'system-one' },
+				},
+			});
+
+		it.each([
+			['gpt-4o-mini', 'https://api.openai.com/v1'],
+			['gpt-4o-mini-2024-07-18', 'https://api.openai.com'],
+		])('moves routing by %s at %s to the OpenAI Brain', (model, baseUrl) => {
+			const store = saved(model, baseUrl);
+
+			expect(migrateLegacyVoiceProviders(store)).toBe(true);
+
+			expect(readVoiceProviderSettings(store)).toMatchObject({
+				stt: 'openai-stt',
+				tts: 'openai-tts',
+				brain: 'openai-brain',
+			});
+			expect(store.read('localModelAssignments')).toEqual({
+				'tab-cleanup': { type: 'system-one' },
+			});
+			expect(
+				JSON.stringify([store.read('acappella'), store.read('localModelAssignments')])
+			).not.toMatch(/gpt-4o-mini/);
+			expect(store.read('acappella')).toMatchObject({
+				pipeline: 'cascade',
+				controls: { conversationalMode: true },
+			});
+			expect(migrateLegacyVoiceProviders(store)).toBe(false);
+		});
+
+		it.each([
+			['gpt-4o-mini', 'http://127.0.0.1:8790'],
+			['gpt-6-luna', 'https://api.openai.com/v1'],
+			['gpt-4o-mini-transcribe', 'https://api.openai.com/v1'],
+		])('leaves %s at %s alone', (model, baseUrl) => {
+			const store = saved(model, baseUrl);
+			expect(migrateLegacyVoiceProviders(store)).toBe(false);
+			expect(store.read('localModelAssignments')).toMatchObject({ 'voice-routing': { model } });
+		});
 	});
 
 	it('does not write acappella settings on a fresh profile where the key is absent', () => {

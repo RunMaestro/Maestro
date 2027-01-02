@@ -16,6 +16,7 @@ import {
 	loadFileTreeRemoteBatched,
 	spliceMaestroIntoTree,
 	compareFileTrees,
+	shareUnchangedNodes,
 	isDepthCappedFolder,
 	unloadedFileTreeState,
 	FileTreeAbortError,
@@ -632,7 +633,7 @@ export function useFileTreeManagement(
 	 * SSH callers may pass `onProgress` and `onPhase` for progressive UI
 	 * updates between the `.maestro` and rest-of-tree phases.
 	 */
-	const loadFullTree = useCallback(
+	const scanFullTree = useCallback(
 		(
 			treeRoot: string,
 			sshContext: SshContext | undefined,
@@ -697,6 +698,45 @@ export function useFileTreeManagement(
 			);
 		},
 		[effectiveMaxDepth, localOptions]
+	);
+
+	// The last tree loaded per folder. Weak, so it never keeps a tree alive itself.
+	const lastTreesRef = useRef<Map<string, WeakRef<FileTreeNode[]>>>(new Map());
+
+	/**
+	 * {@link scanFullTree}, with every node that did not change since the agent's
+	 * current tree (or the last one loaded for the folder) kept as the same object.
+	 * See {@link shareUnchangedNodes} for why.
+	 */
+	const loadFullTree = useCallback(
+		async (
+			session: Session,
+			treeRoot: string,
+			sshContext: SshContext | undefined,
+			maxEntries: number,
+			extras?: Parameters<typeof scanFullTree>[3]
+		) => {
+			const treeKey = `${sshContext?.sshRemoteId ?? ''}:${treeRoot}`;
+			const previous = session.fileTree?.length
+				? session.fileTree
+				: (lastTreesRef.current.get(treeKey)?.deref() ?? []);
+			const onPhase = extras?.onPhase;
+
+			const result = await scanFullTree(treeRoot, sshContext, maxEntries, {
+				...extras,
+				onPhase:
+					onPhase &&
+					((phase, { rest, ...partial }) =>
+						onPhase(
+							phase,
+							rest ? { ...partial, rest: shareUnchangedNodes(previous, rest) } : partial
+						)),
+			});
+			const tree = shareUnchangedNodes(previous, result.tree);
+			lastTreesRef.current.set(treeKey, new WeakRef(tree));
+			return { ...result, tree };
+		},
+		[scanFullTree]
 	);
 
 	/**
@@ -789,7 +829,7 @@ export function useFileTreeManagement(
 						});
 				}
 
-				const loadResult = await loadFullTree(treeRoot, sshContext, maxEntriesForRefresh, {
+				const loadResult = await loadFullTree(session, treeRoot, sshContext, maxEntriesForRefresh, {
 					expandedPaths: session.fileExplorerExpanded,
 					alwaysVisibleMaxEntries: alwaysVisibleMaxEntriesOverride,
 					bypassCache: true,
@@ -979,7 +1019,7 @@ export function useFileTreeManagement(
 
 				// Refresh file tree and git repo status in parallel
 				const [loadResult, isGitRepo] = await Promise.all([
-					loadFullTree(treeRoot, sshContext, maxEntriesForRefresh, {
+					loadFullTree(session, treeRoot, sshContext, maxEntriesForRefresh, {
 						expandedPaths: session.fileExplorerExpanded,
 						bypassCache: true,
 					}),
@@ -1195,7 +1235,7 @@ export function useFileTreeManagement(
 
 			const maxEntriesForLoad = resolveMaxEntries(!!sshContext, effectiveMaxEntries);
 
-			const treePromise = loadFullTree(treeRoot, sshContext, maxEntriesForLoad, {
+			const treePromise = loadFullTree(session, treeRoot, sshContext, maxEntriesForLoad, {
 				expandedPaths: session.fileExplorerExpanded,
 				signal: abortSignal,
 				onProgress,

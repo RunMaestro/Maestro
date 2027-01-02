@@ -28,16 +28,14 @@ import {
 	type HaltMarker,
 } from '../../../../shared/autorunMarkers';
 import { resolveAutoResumePolicy } from '../../../../shared/autorunAutoResume';
+import { decidePassEnd } from '../../../../shared/maestro-lib/autorun/pass-end';
+import { DESKTOP_AUTORUN_POLICY } from '../../../../shared/maestro-lib/autorun/policy';
 import { carriedTaskBaseline } from '../../../../shared/autorunRestartResume';
 import { historySummaryLine } from '../../../../shared/history';
 import { clearAutoResume } from '../../../stores/autoRunResumeStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { createLoopSummaryEntry } from './batchLoopSummary';
-import {
-	aggregateAutoRunHistoryTotals,
-	buildFinalSummary,
-	mergeFinalSummaryTotals,
-} from './batchFinalSummary';
+import { buildFinalSummary, reconcileFinalTotals } from './batchFinalSummary';
 import {
 	MAX_CONSECUTIVE_NO_CHANGES,
 	describeStall,
@@ -67,6 +65,7 @@ import {
 	recordSteeringResponse,
 	takeSteeringNotesForDispatch,
 } from '../../../services/autoRunSteering';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import {
 	awaitDelegationsBeforeTurn,
 	beginAutoRunDelegations,
@@ -79,6 +78,7 @@ import {
 	formatDelegationHistory,
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
+import { reportedInputTokens } from '../../../../shared/modelUsage';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
 import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
@@ -617,6 +617,9 @@ export function useBatchRunner({
 
 			// State machine: INITIALIZING -> RUNNING (initialization complete)
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
+			);
 
 			// Prevent system sleep while Auto Run is active
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -1168,7 +1171,7 @@ export function useBatchRunner({
 								remainingTasks,
 								docContent,
 								{
-									onSpawnAgent,
+									onSpawnAgent: spawnTurn,
 								}
 							);
 
@@ -1201,6 +1204,7 @@ export function useBatchRunner({
 								usageStats,
 								contextUsage,
 								elapsedTimeMs,
+								completedAt,
 								agentSessionId,
 								success,
 								errorKind,
@@ -1305,11 +1309,12 @@ export function useBatchRunner({
 
 							// Track token usage for loop summary and cumulative totals
 							if (usageStats) {
-								loopTotalInputTokens += usageStats.inputTokens || 0;
+								const inputTokens = reportedInputTokens(usageStats);
+								loopTotalInputTokens += inputTokens;
 								loopTotalOutputTokens += usageStats.outputTokens || 0;
 								loopTotalCost += usageStats.totalCostUsd || 0;
 								// Also track cumulative totals for final summary
-								totalInputTokens += usageStats.inputTokens || 0;
+								totalInputTokens += inputTokens;
 								totalOutputTokens += usageStats.outputTokens || 0;
 								totalCost += usageStats.totalCostUsd || 0;
 							}
@@ -1400,7 +1405,7 @@ export function useBatchRunner({
 							try {
 								await onAddHistoryEntry({
 									type: 'AUTO',
-									timestamp: Date.now(),
+									timestamp: completedAt,
 									summary: shortSummary,
 									fullResponse: fullSynopsis,
 									agentSessionId,
@@ -1716,59 +1721,30 @@ export function useBatchRunner({
 				// Individual documents that stall are skipped, and we continue processing other documents.
 				// The stalledDocuments map tracks which documents stalled for the final summary.
 
-				// Check if we should continue looping
-				if (!loopEnabled) {
-					// No loop mode - we're done after one pass
-					// AUTORUN LOG: Exit (non-loop mode)
-					window.maestro.logger.autorun(`Auto Run completed (single pass)`, session.name, {
-						reason: 'Single pass completed',
-						totalTasksCompleted: totalCompletedTasks,
-						loopsCompleted: 1,
-					});
-					break;
-				}
-
-				// Check if we've hit the max loop limit
-				if (maxLoops !== null && maxLoops !== undefined && loopIteration + 1 >= maxLoops) {
-					addFinalLoopSummary(`Reached max loop limit (${maxLoops})`);
-					break;
-				}
-
-				// Check for stop request after full pass
-				if (stopRequestedRefs.current[sessionId]) {
-					addFinalLoopSummary('Stopped by user');
-					break;
-				}
-
-				// Safety check: if we didn't process ANY tasks this iteration, exit to avoid infinite loop
-				if (!anyTasksProcessedThisIteration) {
-					addFinalLoopSummary('No tasks processed this iteration');
-					break;
-				}
-
-				// Loop mode: check if we should continue looping
-				// Check if there are any non-reset documents in the playbook
-				const hasAnyNonResetDocs = documents.some((doc) => !doc.resetOnCompletion);
-
-				if (hasAnyNonResetDocs) {
-					// If we have non-reset docs, only continue if they have remaining tasks
-					let anyNonResetDocsHaveTasks = false;
-					for (const doc of documents) {
-						if (doc.resetOnCompletion) continue;
-
-						const { taskCount } = await readDocAndCountTasks(folderPath, doc.filename, sshRemoteId);
-						if (taskCount > 0) {
-							anyNonResetDocsHaveTasks = true;
-							break;
-						}
+				const passEnd = await decidePassEnd({
+					loopEnabled,
+					maxLoops,
+					passNumber: loopIteration + 1,
+					stopRequested: stopRequestedRefs.current[sessionId] === true,
+					workedOnTasks: anyTasksProcessedThisIteration,
+					documents,
+					resetOnlyLoop: DESKTOP_AUTORUN_POLICY.resetOnlyLoop,
+					countOpenTasks: async (filename) =>
+						(await readDocAndCountTasks(folderPath, filename, sshRemoteId)).taskCount,
+				});
+				if (!passEnd.again) {
+					if (passEnd.cause === 'single-pass') {
+						// AUTORUN LOG: Exit (non-loop mode)
+						window.maestro.logger.autorun(`Auto Run completed (single pass)`, session.name, {
+							reason: 'Single pass completed',
+							totalTasksCompleted: totalCompletedTasks,
+							loopsCompleted: 1,
+						});
+					} else {
+						addFinalLoopSummary(passEnd.reason);
 					}
-
-					if (!anyNonResetDocsHaveTasks) {
-						addFinalLoopSummary('All tasks completed');
-						break;
-					}
+					break;
 				}
-				// If all documents are reset docs, we continue looping (maxLoops check above will stop us)
 
 				// Re-scan all documents to get fresh task counts for next loop (tasks may have been added/removed)
 				let newTotalTasks = 0;
@@ -1922,10 +1898,7 @@ export function useBatchRunner({
 
 			try {
 				const historyEntries = await window.maestro.history.getAll(undefined, sessionId);
-				finalTotals = mergeFinalSummaryTotals(
-					finalTotals,
-					aggregateAutoRunHistoryTotals(historyEntries)
-				);
+				finalTotals = reconcileFinalTotals(finalTotals, historyEntries);
 			} catch (historyError) {
 				logger.warn('[BatchProcessor] Failed to aggregate Auto Run history totals:', undefined, {
 					sessionId,

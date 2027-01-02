@@ -73,20 +73,6 @@ export function dispatchToastClickAction(
 	handlers: ToastClickActionHandlers = {}
 ): boolean {
 	switch (action.kind) {
-		case 'review-translation': {
-			const session = useSessionStore.getState().sessions.find((s) => s.id === action.sessionId);
-			if (!session) {
-				reportMiss('Agent not found', 'The agent this notification points at is gone.');
-				return false;
-			}
-			switchToSession(session.id);
-			// Edit Agent opens as the review alone, with no settings tab, so no tab is asked for.
-			useModalStore.getState().openModal('editAgent', {
-				session,
-				translationReview: { tabId: action.tabId, provider: action.provider },
-			});
-			return true;
-		}
 		case 'jump-session': {
 			if (!handlers.onSessionClick) return false;
 			const jumped = handlers.onSessionClick(action.sessionId, action.tabId);

@@ -937,6 +937,7 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 				const sent = await turns.send(agentId, tabId, {
 					text: verdict.message,
 					byPianola: decisionId,
+					automated: true,
 					expectedLastMessageId: lastEntryId,
 					...(agentNotes ? { agentNotes } : {}),
 					// Stated, not left to the tab: its chip can change before this turn starts.

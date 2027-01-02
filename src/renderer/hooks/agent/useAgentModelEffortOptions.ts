@@ -14,6 +14,8 @@
  * under either `effort` (Claude Code) or `reasoningEffort` (Codex, Copilot-CLI,
  * Factory Droid, Grok), so both keys are probed and whichever the agent defines
  * wins. That keeps this correct as agents are added without touching callers.
+ * OpenCode is the exception: its levels belong to the chosen model, so the list
+ * is read again when the model changes.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,11 +27,15 @@ import {
 	isCodexCyberAccessProgram,
 	type CodexAccountAccess,
 } from '../../../shared/codexCyberAccess';
+import { hasPerModelEffort } from '../../../shared/opencodeModelVariant';
 import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
 import { antigravitySdkSelection } from '../../../shared/antigravityModels';
+
+/** Stable identity, so an empty answer does not re-render its readers. */
+const NO_EFFORTS: string[] = [];
 
 export interface AgentModelEffortOptions {
 	/** Model ids the agent offers. Empty when the agent has no model selection. */
@@ -68,6 +74,72 @@ export interface AgentModelEffortOptions {
 }
 
 /**
+ * Fetch the effort levels an agent offers at a given model.
+ *
+ * Grok is not read here: it never discovers from a provider ID alone, so
+ * `useAgentModelEffortOptions` reads its levels with the selected context.
+ *
+ * @param model - The model override in force; empty means the provider-level
+ *   configured model. Ignored unless the provider's levels differ per model.
+ * @returns `efforts` is empty until the levels of THIS agent and model arrive:
+ *   the previous model's list would offer levels the new one may not have.
+ */
+export function useAgentEffortOptions(
+	agentId: string | undefined,
+	model: string | undefined,
+	options: {
+		/**
+		 * The agent runs on an SSH host. Per-model levels are read on this machine
+		 * and a remote turn is sent without one, so none are offered there.
+		 */
+		remote?: boolean;
+		/**
+		 * Bumped by an explicit Refresh. Each new value re-reads the levels once
+		 * past the main-process cache, so a partial or failed first read can be
+		 * recovered.
+		 */
+		refreshNonce?: number;
+	} = {}
+): { efforts: string[]; loaded: boolean } {
+	const { remote = false, refreshNonce = 0 } = options;
+	const perModel = hasPerModelEffort(agentId);
+	const unavailable = perModel && remote;
+	const effortModel = perModel ? model || '' : '';
+	const key = `${agentId ?? ''}\n${effortModel}`;
+	const [result, setResult] = useState<{ key: string | null; efforts: string[] }>({
+		key: null,
+		efforts: [],
+	});
+
+	const handledNonceRef = useRef(refreshNonce);
+
+	useEffect(() => {
+		if (!agentId || unavailable) return;
+		let stale = false;
+		const forceRefresh = refreshNonce !== handledNonceRef.current;
+		handledNonceRef.current = refreshNonce;
+		const read = (optionKey: string) =>
+			(effortModel
+				? window.maestro.agents.getConfigOptions(agentId, optionKey, forceRefresh, effortModel)
+				: window.maestro.agents.getConfigOptions(agentId, optionKey, forceRefresh)
+			).catch(() => [] as string[]);
+		void Promise.all([read('effort'), read('reasoningEffort')]).then(
+			([effortOpts, reasoningOpts]) => {
+				if (stale) return;
+				setResult({ key, efforts: effortOpts.length > 0 ? effortOpts : reasoningOpts });
+			}
+		);
+		return () => {
+			stale = true;
+		};
+	}, [agentId, effortModel, key, refreshNonce, unavailable]);
+
+	if (unavailable) return { efforts: NO_EFFORTS, loaded: true };
+	const loaded = result.key === key;
+	return { efforts: loaded ? result.efforts : NO_EFFORTS, loaded };
+}
+
+/**
  * Fetch available models, effort levels, and agent-level defaults for an agent.
  *
  * Uses a stale flag so switching agents can't let a slow response (e.g. the
@@ -81,6 +153,10 @@ export interface AgentModelEffortOptions {
  *   agent with a Daybreak program is offered only the models its account's
  *   `models_cache.json` says accept that program: any other model fails every
  *   turn ("Daybreak is unavailable for model ...").
+ * @param inForce - The model and effort this surface edits, already resolved by
+ *   the caller: a tab falls back to its agent, a queued message does not. An
+ *   empty one means the provider-level configured value. Read only for a provider
+ *   whose levels differ per model.
  */
 type DiscoveryContext = AgentDiscoveryRequest['context'];
 
@@ -89,6 +165,12 @@ interface CyberAccessAgentFields {
 	cyberAccessProgram?: string;
 	customEnvVars?: Record<string, string>;
 	sessionSshRemoteConfig?: { enabled?: boolean } | null;
+}
+
+/** The model and effort a surface edits. */
+interface ModelEffortInForce {
+	model?: string;
+	effort?: string;
 }
 
 /** Wrap a legacy string list as a discovery result. */
@@ -102,7 +184,8 @@ export function useAgentModelEffortOptions(
 	agentId?: string,
 	sshRemoteId?: string,
 	context?: DiscoveryContext,
-	agent?: CyberAccessAgentFields | null
+	agent?: CyberAccessAgentFields | null,
+	inForce?: ModelEffortInForce
 ): AgentModelEffortOptions;
 export function useAgentModelEffortOptions(
 	agentId?: string,
@@ -112,7 +195,8 @@ export function useAgentModelEffortOptions(
 	agentId?: string,
 	hostOrContext?: string | DiscoveryContext,
 	contextArg?: DiscoveryContext,
-	agent?: CyberAccessAgentFields | null
+	agent?: CyberAccessAgentFields | null,
+	inForce?: ModelEffortInForce
 ): AgentModelEffortOptions {
 	// The model discovery host, and (Grok only) the selected discovery context.
 	// A Grok context names its own host, so the host argument only steers the
@@ -144,6 +228,16 @@ export function useAgentModelEffortOptions(
 		effortStatus: 'unavailable',
 	});
 	const [refreshingModels, setRefreshingModels] = useState(false);
+	const [effortRefreshNonce, setEffortRefreshNonce] = useState(0);
+	// Grok's levels come with its scoped result above; every other provider's from here.
+	const effortOptions = useAgentEffortOptions(
+		agentId === 'grok' ? undefined : agentId,
+		inForce?.model,
+		{
+			remote: !!sshRemoteId || !!agent?.sessionSshRemoteConfig?.enabled,
+			refreshNonce: effortRefreshNonce,
+		}
+	);
 	// Read after an await: the surface may have moved to another agent, host or
 	// Grok account, and that scope's list must not be overwritten with this one.
 	const scopeRef = useRef({ agentId, sshRemoteId, context: scopedContext });
@@ -158,9 +252,9 @@ export function useAgentModelEffortOptions(
 	useEffect(() => {
 		if (!agentId || (agentId === 'grok' && discoveryContext !== scopedContext)) return;
 		let stale = false;
-		// Only model discovery is host-specific. Config and effort are provider
-		// definitions, and their existing APIs deliberately take no host. A Grok
-		// list belongs to its selected context and is never asked for by ID alone.
+		// Only model discovery is host-specific. Config is a provider definition,
+		// and its API deliberately takes no host. A Grok list belongs to its
+		// selected context and is never asked for by ID alone.
 		const isGrok = agentId === 'grok';
 		const modelsDone: Promise<AgentDiscoveryResult> = (
 			isGrok
@@ -169,16 +263,13 @@ export function useAgentModelEffortOptions(
 					: Promise.resolve(UNAVAILABLE)
 				: window.maestro.agents.getModels(agentId, false, sshRemoteId).then(asDiscoveryResult)
 		).catch(() => UNAVAILABLE);
+		// Every other provider's levels come from `useAgentEffortOptions`.
 		const effortDone = (key: string): Promise<AgentDiscoveryResult> =>
-			(isGrok
-				? discoveryContext
-					? window.maestro.agents.getConfigOptions(
-							{ providerId: agentId, context: discoveryContext },
-							key
-						)
-					: Promise.resolve(UNAVAILABLE)
-				: window.maestro.agents.getConfigOptions(agentId, key).then(asDiscoveryResult)
-			).catch(() => UNAVAILABLE);
+			isGrok && discoveryContext
+				? window.maestro.agents
+						.getConfigOptions({ providerId: agentId, context: discoveryContext }, key)
+						.catch(() => UNAVAILABLE)
+				: Promise.resolve(UNAVAILABLE);
 		Promise.all([
 			modelsDone,
 			effortDone('effort'),
@@ -253,6 +344,9 @@ export function useAgentModelEffortOptions(
 			resultRef.current.agentId === agentId && resultRef.current.sshRemoteId === sshRemoteId
 				? resultRef.current.models
 				: [];
+		// Re-read the effort levels too: a partial first read leaves the effort
+		// control empty, and the model list alone does not bring it back.
+		setEffortRefreshNonce((n) => n + 1);
 		setRefreshingModels(true);
 		try {
 			const next: AgentDiscoveryResult =
@@ -312,6 +406,23 @@ export function useAgentModelEffortOptions(
 		};
 	}, [result.models, codexAccess, program]);
 
+	// An effort left over from another model stays in the list. Turns leave it off
+	// while the model does not list it, but it is still saved, so the user must be
+	// able to see it and clear it.
+	const isGrokAgent = agentId === 'grok';
+	const currentEffort = inForce?.effort;
+	const efforts = useMemo(() => {
+		if (isGrokAgent) return result.efforts;
+		const offered = effortOptions.efforts;
+		if (!hasPerModelEffort(agentId) || !currentEffort || offered.includes(currentEffort)) {
+			return offered;
+		}
+		return [...(offered.length > 0 ? offered : ['']), currentEffort];
+	}, [agentId, isGrokAgent, result.efforts, effortOptions.efforts, currentEffort]);
+	const effortStatus = isGrokAgent
+		? result.effortStatus
+		: asDiscoveryResult(effortOptions.efforts).status;
+
 	// Hide the previous scope synchronously, including the render before the
 	// effect runs. A slow response must never offer another provider's knobs,
 	// or another host's or Grok account's list.
@@ -328,6 +439,9 @@ export function useAgentModelEffortOptions(
 		? {
 				...options,
 				models: offeredModels,
+				efforts,
+				effortStatus,
+				loaded: options.loaded && (isGrokAgent || effortOptions.loaded),
 				hiddenModelsNote,
 				codexAccess,
 				refreshModels,
@@ -337,7 +451,7 @@ export function useAgentModelEffortOptions(
 				models: [],
 				hiddenModelsNote: null,
 				codexAccess,
-				efforts: [],
+				efforts: NO_EFFORTS,
 				defaultModel: '',
 				defaultEffort: '',
 				loaded: false,

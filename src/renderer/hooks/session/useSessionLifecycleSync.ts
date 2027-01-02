@@ -1,5 +1,8 @@
 import { applyRelayConversationRuntime } from '../../services/relayConversations';
-import { resumeDeferredProviderTranslations } from '../../services/providerTranslation';
+import {
+	resumeDeferredProviderTranslations,
+	settleInterruptedProviderTranslations,
+} from '../../services/providerTranslation';
 /**
  * useSessionLifecycleSync.ts
  *
@@ -34,6 +37,7 @@ import {
 } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getValidTabSelection } from '../../utils/tabHelpers';
+import { foldParkedIntoOpenTabs } from '../../../shared/aiTabTurnState';
 import { keepLiveWizardTabs } from '../../utils/wizardMirror';
 import {
 	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
@@ -162,7 +166,9 @@ export function useSessionLifecycleSync(
 			};
 		};
 		void whenSessionsLoaded().then(() => {
-			if (!disposed) resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
+			if (disposed) return;
+			resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
+			settleInterruptedProviderTranslations(useSessionStore.getState().sessions);
 		});
 
 		const applyDelta = async (
@@ -218,6 +224,8 @@ export function useSessionLifecycleSync(
 						),
 						session
 					);
+					// Another client can reopen a tab that was closed mid-turn here.
+					merged = foldParkedIntoOpenTabs(merged);
 					merged = { ...merged, ...getValidTabSelection(merged, session) };
 					if (isWebDesktop()) {
 						const previousIds = new Set(session.aiTabs.map((tab) => tab.id));

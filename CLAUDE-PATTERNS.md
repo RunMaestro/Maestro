@@ -351,6 +351,8 @@ Optional features are gated behind Encore Features and are completely invisible 
 
 ### Gating Checklist
 
+First check that no plugin in `FIRST_PARTY_PLUGIN_DEFINITIONS` already does part of the job, put the feature's logic in `maestro-lib`, and give it a row in [maestro-lib-feature-audit.md](Plans/maestro-lib-feature-audit.md) (see "New Feature Logic Goes in `maestro-lib`" in [[CLAUDE.md]]).
+
 When adding a new Encore Feature, gate **all** access points:
 
 1. **Flag** - Add the key to `ENCORE_FEATURE_DEFAULTS` (`src/shared/encoreFeatureDefaults.ts`), to `EncoreFeatureFlags` in `src/renderer/types/index.ts`, and to the `FirstPartyEncoreFlag` union in `src/shared/plugins/first-party.ts` (`extensionModel.ts` compile-time-asserts the union stays assignable to `keyof EncoreFeatureFlags`). Default it to `false`; the renderer store reads the defaults as `DEFAULT_ENCORE_FEATURES` in `src/renderer/stores/settingsStore.ts`

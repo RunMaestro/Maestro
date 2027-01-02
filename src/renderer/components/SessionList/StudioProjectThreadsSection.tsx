@@ -31,8 +31,8 @@ function focusComposerTextarea() {
 }
 
 /**
- * Studio's threads, by the project folder they work in. A folder's heading is a
- * name; its fold mark and its "+" come forward with the pointer or the keyboard.
+ * Studio's threads, by the project folder they work in. A folder's heading can
+ * fold the project or start a thread there.
  */
 export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSection({
 	theme,

@@ -30,7 +30,8 @@
  * (`src/main/stats/proxy-holdout.ts`).
  */
 
-import { formatCount, formatCountNoun, formatTokensCompact } from '../formatters';
+import { formatCost, formatCount, formatCountNoun } from '../formatters';
+import { calculateWithPricing, resolveModelPricing, TOKENS_PER_MILLION } from '../modelPricing';
 import type { ProxyEffectiveMode } from '../stats-types';
 
 /** The setting that turns the test on (`settings set tokenProxyHoldout true`). */
@@ -46,14 +47,24 @@ export function asProxyHoldoutArm(value: unknown): ProxyHoldoutArm | null {
 		: null;
 }
 
-/** The provider's counts of one conversation, from its first request with something to shorten. */
-export interface ProxyHoldoutConversation {
-	arm: ProxyHoldoutArm;
+/** The provider's counts over the requests of one conversation that one model answered. */
+export interface ProxyHoldoutUsage {
+	/** The model that answered, or null for requests recorded without one. */
+	model: string | null;
 	requests: number;
+	/** Uncached input, for every provider: cached tokens are only in `cacheReadTokens`. */
 	inputTokens: number;
 	cacheReadTokens: number;
 	cacheWriteTokens: number;
+	/** The part of `cacheWriteTokens` with a 1-hour life. */
+	cacheWrite1hTokens: number;
 	outputTokens: number;
+}
+
+/** One conversation, from its first request with something to shorten: one usage per model. */
+export interface ProxyHoldoutConversation {
+	arm: ProxyHoldoutArm;
+	usage: ProxyHoldoutUsage[];
 }
 
 /** One arm, summed. Means are null when the arm has no conversation to compare. */
@@ -63,10 +74,12 @@ export interface ProxyHoldoutArmTotals {
 	/** Of those, the ones compared: something in them was, or would have been, shortened. */
 	conversations: number;
 	requests: number;
-	/** Mean cost of a conversation, in input-token equivalents. The figure the verdict reads. */
-	meanCost: number | null;
-	/** Mean cost of a request. Said beside the verdict; it never decides it. */
-	costPerRequest: number | null;
+	/** Of those, the ones recorded without a model, priced by fixed ratios. */
+	unpricedRequests: number;
+	/** Mean cost of a conversation in USD, at list price. The figure the verdict reads. */
+	meanCostUsd: number | null;
+	/** Mean cost of a request in USD. Said beside the verdict; it never decides it. */
+	costPerRequestUsd: number | null;
 	requestsPerConversation: number | null;
 }
 
@@ -119,25 +132,43 @@ interface CostWeights {
 }
 
 /**
- * List-price ratios, the same for both arms. Anthropic: a cache read is 0.1x and
- * a one-hour cache write, the kind Claude Code makes, 2x. OpenAI does not charge
- * for a cache write. They turn four counts into one figure to compare. They are
- * not a bill: a subscription has none, and models differ a little.
+ * The ratios for a request recorded without a model (before stats migration v30),
+ * the same for both arms. Anthropic: a cache read is 0.1x and a one-hour cache
+ * write, the kind Claude Code makes, 2x. OpenAI does not charge for a cache write.
+ * They are wrong for a model with other ratios (Opus 5.6 reads its cache at 0.05x),
+ * so a request that names its model never uses them, and the report counts the
+ * ones that do.
  */
 const ANTHROPIC_WEIGHTS: CostWeights = { cacheRead: 0.1, cacheWrite: 2, output: 5 };
 const OPENAI_WEIGHTS: CostWeights = { cacheRead: 0.1, cacheWrite: 0, output: 6 };
 
-/** What one conversation cost, in input-token equivalents. */
-export function holdoutConversationCost(
-	route: string,
-	conversation: Omit<ProxyHoldoutConversation, 'arm' | 'requests'>
-): number {
-	const weights = route === 'anthropic' ? ANTHROPIC_WEIGHTS : OPENAI_WEIGHTS;
-	return (
-		conversation.inputTokens +
-		conversation.cacheReadTokens * weights.cacheRead +
-		conversation.cacheWriteTokens * weights.cacheWrite +
-		conversation.outputTokens * weights.output
+/**
+ * What some requests of one model cost in USD, at that model's list price. Without
+ * a model it is the fixed ratios times the input price of an unknown model, so that
+ * it can be added to the rest.
+ */
+export function holdoutUsageCost(route: string, usage: ProxyHoldoutUsage): number {
+	const pricing = resolveModelPricing(usage.model);
+	if (usage.model === null) {
+		const weights = route === 'anthropic' ? ANTHROPIC_WEIGHTS : OPENAI_WEIGHTS;
+		const inputEquivalents =
+			usage.inputTokens +
+			usage.cacheReadTokens * weights.cacheRead +
+			usage.cacheWriteTokens * weights.cacheWrite +
+			usage.outputTokens * weights.output;
+		return (inputEquivalents / TOKENS_PER_MILLION) * pricing.INPUT_PER_MILLION;
+	}
+	return calculateWithPricing(
+		{
+			inputTokens: usage.inputTokens,
+			outputTokens: usage.outputTokens,
+			cacheReadTokens: usage.cacheReadTokens,
+			cacheCreationTokens: usage.cacheWriteTokens,
+			cacheCreation1hTokens: usage.cacheWrite1hTokens,
+		},
+		// The proxy already took OpenAI's cached tokens out of the input. Left on, the
+		// flag would take them out a second time.
+		{ ...pricing, CACHE_READ_SUBSET_OF_INPUT: false }
 	);
 }
 
@@ -149,8 +180,13 @@ interface ArmSample {
 }
 
 function sampleArm(route: string, arm: ProxyHoldoutConversation[], enrolled: number): ArmSample {
-	const costs = arm.map((conversation) => holdoutConversationCost(route, conversation));
-	const requests = arm.reduce((sum, conversation) => sum + conversation.requests, 0);
+	const costs = arm.map(({ usage }) =>
+		usage.reduce((sum, part) => sum + holdoutUsageCost(route, part), 0)
+	);
+	const usages = arm.flatMap(({ usage }) => usage);
+	const countRequests = (parts: ProxyHoldoutUsage[]): number =>
+		parts.reduce((sum, part) => sum + part.requests, 0);
+	const requests = countRequests(usages);
 	const total = costs.reduce((sum, cost) => sum + cost, 0);
 	const count = arm.length;
 	const mean = count > 0 ? total / count : 0;
@@ -161,8 +197,9 @@ function sampleArm(route: string, arm: ProxyHoldoutConversation[], enrolled: num
 			enrolled,
 			conversations: count,
 			requests,
-			meanCost: count > 0 ? mean : null,
-			costPerRequest: requests > 0 ? total / requests : null,
+			unpricedRequests: countRequests(usages.filter(({ model }) => model === null)),
+			meanCostUsd: count > 0 ? mean : null,
+			costPerRequestUsd: requests > 0 ? total / requests : null,
 			requestsPerConversation: count > 0 ? requests / count : null,
 		},
 		mean,
@@ -218,7 +255,7 @@ export const TOKEN_PROXY_HOLDOUT_DESCRIPTION =
 
 /** Said under a result. The rest of the method is in the docs. */
 export const TOKEN_PROXY_HOLDOUT_NOTE =
-	'Compares conversations that had something to shorten, by what the provider counted, weighted by list-price ratios. The range is 99%. It says nothing about the quality of the answers.';
+	'Compares conversations that had something to shorten, by what the provider counted, at the list price of the model that answered. The range is 99%. It says nothing about the quality of the answers.';
 
 /** Said while the test is on and no conversation has joined. */
 export const TOKEN_PROXY_HOLDOUT_WAITING =
@@ -249,22 +286,35 @@ export function describeHoldoutVerdict({ verdict, change, arms }: ProxyHoldoutRe
 export function describeHoldoutArm(totals: ProxyHoldoutArmTotals): string {
 	const head = `${formatCount(totals.conversations)} of ${formatCountNoun(totals.enrolled, 'conversation')} compared`;
 	if (
-		totals.meanCost === null ||
-		totals.costPerRequest === null ||
+		totals.meanCostUsd === null ||
+		totals.costPerRequestUsd === null ||
 		totals.requestsPerConversation === null
 	) {
 		return head;
 	}
-	return `${head}, ${formatTokensCompact(Math.round(totals.meanCost))} input-token equivalents each (${totals.requestsPerConversation.toFixed(1)} requests at ${formatTokensCompact(Math.round(totals.costPerRequest))})`;
+	return `${head}, ${formatCost(totals.meanCostUsd)} each at list price (${totals.requestsPerConversation.toFixed(1)} requests at ${formatCost(totals.costPerRequestUsd)})`;
 }
 
-/** One result as the lines of the token proxy report: the answer, then each arm. */
+/** How many of the compared requests name no model, or null when all of them do. */
+function describeUnpricedRequests({ arms }: ProxyHoldoutResult): string | null {
+	const unpriced = arms.compressed.unpricedRequests + arms['held-out'].unpricedRequests;
+	if (!(unpriced > 0)) return null;
+	const requests = arms.compressed.requests + arms['held-out'].requests;
+	return `${formatCount(unpriced)} of ${formatCountNoun(requests, 'compared request')}, recorded without a model and priced by fixed ratios`;
+}
+
+/**
+ * One result as the lines of the token proxy report: the answer, each arm, and the
+ * requests that no model prices when there are any.
+ */
 export function describeHoldoutResult(
 	result: ProxyHoldoutResult
 ): Array<{ label: string; text: string }> {
+	const unpriced = describeUnpricedRequests(result);
 	return [
 		{ label: 'Result', text: describeHoldoutVerdict(result) },
 		{ label: 'Shortened', text: describeHoldoutArm(result.arms.compressed) },
 		{ label: 'Held out', text: describeHoldoutArm(result.arms['held-out']) },
+		...(unpriced ? [{ label: 'No model', text: unpriced }] : []),
 	];
 }

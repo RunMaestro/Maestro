@@ -110,6 +110,20 @@ const PLEASE_AFTER_LEAD = /(?:^|\s)(?:you|we|i|just|and|then|also|now)\s+please$
 /** A comma or an ellipsis at the end of the raw text: the recogniser heard the voice carry on. */
 const TRAILING_CONTINUATION = /(?:,|\.{2,}|\u2026)["'\u201d\u2019)]*\s*$/;
 
+/** Words of {@link OPEN_ENDING_WORDS} that end a request as often as not: "fix that". */
+const OBJECT_WORDS: ReadonlySet<string> = new Set(['this', 'that']);
+
+/**
+ * Whether the words stop inside a phrase, so what is said next belongs to them:
+ * "explain what the button does for". Stricter than an `open` {@link thoughtEnd},
+ * which only buys time and may be wrong for free.
+ */
+export function endsMidPhrase(text: string): boolean {
+	if (/(?:\.{2,}|\u2026)\s*$/.test(text)) return true;
+	const last = normalizeSpokenPhrase(text).split(' ').at(-1) ?? '';
+	return OPEN_ENDING_WORDS.has(last) && !OBJECT_WORDS.has(last);
+}
+
 /** Read how the words so far end. See {@link ThoughtEnd}. */
 export function thoughtEnd(text: string): ThoughtEnd {
 	const normalized = normalizeSpokenPhrase(text);

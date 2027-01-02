@@ -17,6 +17,8 @@
  * behaviour every other filter in the app already has.
  */
 
+import { splitFilterTerms } from '../../shared/stringUtils';
+
 /** The fields a query is matched against. Both views project onto this shape. */
 export interface GitLogSearchable {
 	hash: string;
@@ -34,7 +36,7 @@ export interface GitLogSearchable {
  * filter" - so an all-whitespace query cannot accidentally hide the whole log.
  */
 export function gitLogSearchTerms(query: string): string[] {
-	return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	return splitFilterTerms(query);
 }
 
 /**

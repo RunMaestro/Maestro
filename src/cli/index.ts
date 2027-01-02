@@ -59,7 +59,7 @@ import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
 import type * as ModelsChunk from './commands/chunks/models';
-import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
+import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 import { applyCommandExamples } from './command-examples';
 import { ExitCode, exitWith } from './exit-status';
 import { formatStdinPipeHint } from './services/stdin';
@@ -157,6 +157,7 @@ const shellRead = lazyFn('extra', 'shellRead');
 const shellStop = lazyFn('extra', 'shellStop');
 const draftsList = lazyFn('extra', 'draftsList');
 const draftsEdit = lazyFn('extra', 'draftsEdit');
+const draftsAttach = lazyFn('extra', 'draftsAttach');
 const draftsSend = lazyFn('extra', 'draftsSend');
 const draftsDelete = lazyFn('extra', 'draftsDelete');
 const listAgents = lazyFn('core', 'listAgents');
@@ -329,6 +330,7 @@ const switchMode = lazyFn('core', 'switchMode');
 const interrupt = lazyFn('peer', 'interrupt');
 const tabCmd = lazyNs('peer', 'tabCmd');
 const setBookmark = lazyFn('extra', 'setBookmark');
+const clearError = lazyFn('extra', 'clearError');
 const setTheme = lazyFn('extra', 'setTheme');
 const gloss = lazyFn('extra', 'gloss');
 const themeCmd = lazyNs('extra', 'themeCmd');
@@ -353,6 +355,7 @@ const runLiteCommand = lazyFn('core', 'runLiteCommand');
 const gitCommand = lazyFn('core', 'gitCommand');
 const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
 const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const goalVerifyLazy = lazyFn('runners', 'goalVerifyLazy');
 const runDocLazy = lazyFn('runners', 'runDocLazy');
 
 // The acappella branch's verbs: Local Models, System One and A Cappella in the
@@ -371,6 +374,10 @@ const modelsConfigSet = lazyFn('models', 'modelsConfigSet');
 const modelsConfigShow = lazyFn('models', 'modelsConfigShow');
 const modelsAssign = lazyFn('models', 'modelsAssign');
 const modelsMap = lazyFn('models', 'modelsMap');
+const modelsRefusalList = lazyFn('models', 'modelsRefusalList');
+const modelsRefusalAdd = lazyFn('models', 'modelsRefusalAdd');
+const modelsRefusalRemove = lazyFn('models', 'modelsRefusalRemove');
+const modelsRefusalMove = lazyFn('models', 'modelsRefusalMove');
 const modelsTasks = lazyFn('models', 'modelsTasks');
 const modelsAddHf = lazyFn('models', 'modelsAddHf');
 const modelsCancel = lazyFn('models', 'modelsCancel');
@@ -432,6 +439,7 @@ const voiceInputSet = lazyFn('models', 'voiceInputSet');
 const voiceLatency = lazyFn('models', 'voiceLatency');
 const voiceListen = lazyFn('models', 'voiceListen');
 const voiceListenMode = lazyFn('models', 'voiceListenMode');
+const voiceForceSend = lazyFn('models', 'voiceForceSend');
 const voiceDictate = lazyFn('models', 'voiceDictate');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
@@ -727,10 +735,13 @@ registerSubcommands(program, {
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
 		{
-			'--exit-criteria <text>': 'What "done" looks like and when to declare a deadlock',
+			'--exit-criteria <text>':
+				'What "done" looks like and when to declare a deadlock (guides the agent; not enforced)',
+			'--verify <command>':
+				'Command Maestro runs when the agent says it is done; only exit code 0 completes the run',
 			'--max-iterations <n>': 'Cap iterations (default: infinite)',
 			'--persist <window>':
-				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap)',
+				'Keep the run going whatever the agent reports: 6h, 12h, 18h, or 1d-7d (no iteration cap). With --verify, each claim is still checked and the last one decides how the run ends',
 			'--no-history': 'Do not write history entries',
 			'--json': JSONL_DESC,
 			'--verbose': 'Show full prompt sent to agent on each iteration',
@@ -743,6 +754,31 @@ registerSubcommands(program, {
 		},
 		(agentId: string, goal: string, options: Record<string, unknown>) =>
 			goalRunLazy(agentId, goal, options),
+		{
+			configure: (cmd) =>
+				cmd.addHelpText(
+					'after',
+					`
+Exit codes:
+  With --verify:     0 only when the run completed and the check passed. 1 for every
+                     other ending: verification failed, deadlock, stalled, iteration
+                     limit, safety limit, or a --persist window that closed without a
+                     passing last check (persisted).
+  Without --verify:  0 however the run ended. Read exitReason in the --json output.
+  With --visible:    0 when the run started in the app. It does not report how the
+                     run ended, with or without --verify. 3 when Maestro is not
+                     running.
+  Any run:           1 when the run could not start or broke off with an error,
+                     130 when stopped with Ctrl+C.`
+				),
+		},
+	],
+	// Try a goal run's --verify command first
+	'goal-verify <agent-id> <command>': [
+		"Test a goal run's --verify command in the agent's directory, on its own host",
+		{ '--json': 'Output as a JSON line (for scripting)' },
+		(agentId: string, command: string, options: Record<string, unknown>) =>
+			goalVerifyLazy(agentId, command, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',
@@ -875,7 +911,11 @@ const queue = registerGroup(
 	{
 		list: [
 			'List queued execution items as JSON (all agents, or one with --agent)',
-			agentOpt('Only list items for this agent (default: every agent with queued items)'),
+			{
+				...agentOpt('Only list items for this agent (default: every agent with queued items)'),
+				'--filter <text>':
+					"Only items that match every word, like the Execution Queue's filter box: fuzzy on agent and tab names, plain text on the message",
+			},
 			queueCmd.queueList,
 		],
 	},
@@ -986,7 +1026,11 @@ registerGroup(
 		],
 		hosts: [
 			'List the provider accounts turned on for each SSH host (Sign in Everywhere)',
-			{ '--check': 'Connect to those hosts and ask whether each account is signed in' },
+			{
+				'--check': 'Connect to those hosts and ask whether each account is signed in',
+				'--find':
+					'Connect to every enabled host, and turn on each account that is set up there, except those turned off',
+			},
 			accountHosts,
 		],
 		'host-add': [
@@ -1456,6 +1500,15 @@ registerGroup(program, 'drafts', 'List, edit, send or delete unsent draft messag
 		{ '-a, --agent <id>': 'Agent that owns the tab', '--json': 'Output the edited draft as JSON' },
 		draftsEdit,
 	],
+	'attach <tab-id> <files...>': [
+		'Upload local files to an SSH-linked station and add the returned paths to an AI draft',
+		{
+			'-a, --agent <id>': 'Local Linked Station agent ID',
+			'--placement <mode>': 'temporary or project (required)',
+			'--json': 'Output paths and any upload errors as JSON',
+		},
+		draftsAttach,
+	],
 	'send [tab-ids...]': [
 		'Send drafts to their own tabs, queued behind any work the agent has',
 		{
@@ -1720,6 +1773,14 @@ registerSubcommands(
 			`Set or read the width a browser tab shows its page at (preset: ${BROWSER_VIEWPORT_PRESETS.join(', ')}; omit to read). tab: id from open-browser, or browser:N`,
 			{ '-a, --agent <id>': 'Agent that owns the tab (defaults to active)' },
 			browserCmd.browserViewport,
+		],
+		'browser-tunnel': [
+			"Show the machine a remote or hosted agent's browser tabs load through, and whether it is reachable. Switch it with update-agent --browser-tunnel",
+			{
+				'-a, --agent <id>': 'Agent to look at (defaults to active)',
+				'--retry': 'Connect again now and wait for the result',
+			},
+			browserCmd.browserTunnel,
 		],
 		'open-terminal': [
 			'Open a new terminal tab in the Maestro desktop app',
@@ -2239,6 +2300,7 @@ registerSubcommands(
 			{
 				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
 				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+				'--sort <order>': ['Order by name, or creation (most recently created first)', 'name'],
 			},
 			cueSuspendCmd.cuePipelines,
 		],
@@ -2828,6 +2890,8 @@ registerSubcommands(
 				'-l, --limit <n>': 'Maximum entries to show (default: 100)',
 				'-s, --search <text>':
 					'Only entries whose summary, response, tab name, agent name, or sender match <text>',
+				'-g, --group <group...>':
+					'Only agents in these Left Bar groups (name or id, or "ungrouped"); includes nested groups',
 			},
 			directorNotesHistory,
 		],
@@ -3093,6 +3157,24 @@ registerSubcommands(
 			'Remove a paired zero-SSH Federation station, unlink it, and forget its saved credential',
 			(stationId: string, options) => fedCmd.federationUnpair(stationId, options),
 		],
+		devices: [
+			'List the computers paired with this one for Federation, and whether their browser tabs may use its network',
+			(options) => fedCmd.federationDevices(options),
+		],
+		'network-access <device-id> <on|off>': [
+			"Let a paired computer's browser tabs open pages through this computer's network, or stop it. On asks the person at this computer first",
+			(deviceId: string, value: string, options) =>
+				fedCmd.federationNetworkAccess(deviceId, value, options),
+		],
+		links: [
+			'List the computers linked with this one, whether agents on both may reach each other, and the agents each shares',
+			(options) => fedCmd.federationLinks(options),
+		],
+		'link-agents <computer-id> <on|off>': [
+			'Let every agent here and every agent on a linked computer consult and delegate to each other, or stop it. Both computers must turn it on. On asks the person at this computer first',
+			(linkId: string, value: string, options) =>
+				fedCmd.federationLinkAgents(linkId, value, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{
@@ -3244,7 +3326,8 @@ registerSubcommands(
 					"Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one",
 				'--no-group-defaults':
 					"Create a bare agent in --group, ignoring the group's defaults (no effect without --group)",
-				'--nudge <message>': 'Nudge message appended to every user message',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation)',
 				'--auto-drive <instructions>':
 					'What a model answers for you when a turn ends; "on" starts from a default',
 				'--auto-drive-model <source>':
@@ -3403,7 +3486,8 @@ registerSubcommands(
 				'--ssh-cwd <path>': 'Working directory override on the SSH remote',
 				'--sync-history-to-remote <bool>':
 					'Sync history entries to .maestro/history/ on the remote host (true/false)',
-				'--nudge <message>': 'Nudge message appended to every message (empty string clears)',
+				'--nudge <message>':
+					'Nudge message appended to every message you type (not to dispatch or automation; empty string clears)',
 				'--auto-drive <instructions>':
 					'What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)',
 				'--auto-drive-model <source>':
@@ -3423,7 +3507,7 @@ registerSubcommands(
 				'--model-source-context <tokens>':
 					"Context size the harness is told the model source has (at least 40960). Alone, it changes the context of the agent's current model source",
 				'--proxy-mode <mode>':
-					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, which is cheaper and means the model works from the shortened output (requires the desktop app)',
+					'Maestro token proxy for this agent: off | passthrough | compress | compress-early. Any mode but off points the gateway at the proxy; off clears it. compress shortens a tool result after the model has read it once; compress-early shortens it before, so the model works from the shortened output (requires the desktop app)',
 				'--proxy-retrieval <on|off>':
 					'Whether the model of this agent may ask the Maestro token proxy for the original lines of a tool result it shortened (the retrieve_compressed_original tool). On by default, and used only while the proxy mode is compress or compress-early: compress-early then cuts long command output to an excerpt. Read it with show agent (requires the desktop app)',
 				'+--tier <tier=target>':
@@ -3459,6 +3543,8 @@ registerSubcommands(
 				'--control-mode <mode>':
 					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
+				'--browser-tunnel <bool>':
+					'Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)',
 				// Agent Resilience and the rest of the Edit Agent dialog.
 				'--retry-on-availability <bool>':
 					'Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)',
@@ -3528,6 +3614,10 @@ registerSubcommands(
 			"Stop an agent's running turn (every busy tab, like the Stop pill), or one tab's with --tab",
 			{ '--tab <tab-id>': 'Stop only this tab (exact id, unique prefix, or "active")' },
 			(agentId, options) => interrupt(agentId, options),
+		],
+		'clear-error <agent-id>': [
+			"Clear an agent's errors on every tab, like Clear Error in the Left Bar right-click menu",
+			(agentId, options) => clearError(agentId, options),
 		],
 	},
 	{ json: true }
@@ -3703,6 +3793,10 @@ registerGroup(
 			'Turn Live mode off and stop Remote Control, as the LIVE pill does (no-op when already off)',
 			{ '--background': 'Accepted for uniformity; Live mode moves no view' },
 			(options) => liveCmd.liveOff(options),
+		],
+		'disconnect-all': [
+			'Cut off everyone who has the web link, as the Remote Control modal\'s "Disconnect Everyone" does: new access token, all browsers and voice devices disconnected, Web Login sessions ended',
+			(options) => liveCmd.liveDisconnectAll(options),
 		],
 		'tunnel <state>': [
 			'Start (on) or stop (off) Remote Control, the Cloudflare tunnel to the web interface. "on" needs Live mode on.',
@@ -3971,10 +4065,20 @@ registerGroup(
 		],
 		'preview [step-id]': [
 			'Show what asking the Refusal model for a step would send, and send nothing (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+			},
 			(stepId, options) => tabCmd.tabRefusalsPreview(stepId, options),
 		],
 		'ask [step-id]': [
 			'Ask the Refusal model for a declined step (default: the newest open step)',
+			{
+				'--note <text>':
+					'End the message with this line, such as where to send the result (up to 2000 characters)',
+				'--if-latest':
+					'Send only when nothing was sent in the tab after the step was declined; else exit 1',
+			},
 			(stepId, options) => tabCmd.tabRefusalsAsk(stepId, options),
 		],
 		'dismiss [step-id]': [
@@ -4012,16 +4116,16 @@ registerSubcommands(
 			(tabId, options) => tabCmd.tabContinuity(tabId, options),
 		],
 		'translate [tab-id]': [
-			"Review a tab's context translation (default: the active tab): why its sends are held, and the plan. --apply commits it and its held messages send, as Review Translation on a held queued card does",
+			"Inspect a tab's context translation, or override what its next send does by itself (default: the active tab): the plan it would convert with. --apply converts it now",
 			{
 				'--apply': 'Commit the translation (default: plan only, nothing changes)',
 				'--accept-translation-limitations':
 					'With --apply: accept the warnings the plan lists (the review checkbox)',
 				'--migration-plan <id>': 'With --apply: the reviewed plan id the plan printed',
 				'--continue <transcript|fresh>':
-					'When nothing converts the conversation: carry its transcript as plain text ahead of the next message, or start fresh. Held messages then send',
+					'Carry the conversation as plain text ahead of the next message instead of converting it, or start fresh, which drops it',
 				'--provider <type>':
-					"Translate to this provider (default: what the held message runs on, else the tab's provider)",
+					"Translate to this provider (default: what the tab's next queued message runs on, else the tab's provider)",
 			},
 			(tabId, options) => tabCmd.tabTranslate(tabId, options),
 		],
@@ -4377,12 +4481,21 @@ registerSubcommands(
 			},
 			(options) => chCmd.computerHistoryApps(options),
 		],
+		overview: [
+			'What you worked on, day by day: time per app, threads of work, open items (untrusted content)',
+			{
+				'--since <time>':
+					'Start, widened to its whole local day: 1d, 1w, ISO-8601, or epoch (default today)',
+				'--until <time>': 'End (default now)',
+			},
+			(options) => chCmd.computerHistoryOverview(options),
+		],
 		digests: [
-			'List 15-minute digests and 6-hour roll-ups (model-written, untrusted content)',
+			'List 15-minute digests, 6-hour roll-ups, and daily digests (model-written, untrusted content)',
 			{
 				'--since <time>': 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default 1d)',
 				'--until <time>': 'End (default now)',
-				'--kind <kind>': '15m | 6h (default both)',
+				'--kind <kind>': '15m | 6h | day (default all)',
 				'--grep <regex>': 'Case-insensitive regex over each digest summary (literal when invalid)',
 			},
 			(options) => chCmd.computerHistoryDigests(options),
@@ -4468,7 +4581,7 @@ registerSubcommands(
 				'--digest-agent <id>':
 					'Agent that writes digests; also sets the source to agent (empty string clears it)',
 				'--digest-rollup <on|off>':
-					'Also write 6-hour roll-ups from the 15-minute digests (default on)',
+					'Also write 6-hour roll-ups and daily digests from the 15-minute digests (default on)',
 			},
 			(options) => chCmd.computerHistoryConfig(options),
 		],
@@ -4576,7 +4689,7 @@ registerSubcommands(
 				'--provider <id>': 'Historical provider for a custom root',
 				'--root <path>': 'Custom account/data root',
 				'--mine': 'Explicitly attribute selected pools to your human-authored history',
-				'--mode <mode>': 'local, cli, hosted, or batch',
+				'--mode <mode>': 'local, cli, or hosted',
 				'--cli-provider <id>': 'Installed Maestro CLI to use for extraction',
 				'--hosted-provider <id>': 'Hosted extraction provider: openai or nan',
 				'--model <model>': 'Extraction model',
@@ -4748,6 +4861,9 @@ registerSubcommands(pianola, {
 			'--tab <id>': undefined,
 			'--severity <level>': undefined,
 			'--requested-action <text>': undefined,
+			'+--option <label:value>':
+				'An answer button on the card (repeatable); choosing it resolves the ask with value (on a high or critical ask it fills the answer, and Decide resolves it)',
+			'--recommended <value>': 'Mark the --option that has this value as recommended',
 			'--distinct': undefined,
 			'--json': undefined,
 		},
@@ -5119,6 +5235,14 @@ voice
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceListenMode);
+
+voice
+	.command('force-send <state>')
+	.description(
+		'Send each spoken request at once (on), or wait until the session is free (off): the HUD Force Send switch. Needs forced parallel execution in Settings'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceForceSend);
 
 voice
 	.command('dictate <state>')
@@ -5653,10 +5777,41 @@ models
 models
 	.command('map [slot] [source]')
 	.description(
-		'Show the Model Map, or set a slot (agent | housekeeping | refusal) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+		'Show the Model Map, or set a slot (agent | housekeeping) to: provider | provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(modelsMap);
+
+const modelsRefusal = models
+	.command('refusal')
+	.description('The Refusal models: what a message a model refused is asked again on, in order');
+
+modelsRefusal
+	.command('list')
+	.description('List the Refusal models in the order they are asked')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalList);
+
+modelsRefusal
+	.command('add <model>')
+	.description(
+		'Add a Refusal model: provider:<agent-id>[:<model>] | local:<model-id> | endpoint:<endpoint>:<model>'
+	)
+	.option('--at <position>', 'Its place in the order, from 1 (default: last)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalAdd);
+
+modelsRefusal
+	.command('remove <model>')
+	.description('Remove a Refusal model, named by its position or its model')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalRemove);
+
+modelsRefusal
+	.command('move <model> <position>')
+	.description('Change when a Refusal model is asked; 1 is first')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(modelsRefusalMove);
 
 models
 	.command('tasks')
@@ -7227,9 +7382,20 @@ withJson(
 	'Output rows as JSON instead of a tab-separated table'
 ).action(statsCmd.statsQuery);
 
+// Offered from December 1 to January 15 only, so the rest of the year no help lists it.
+withJson(
+	encoreCommand(program, 'stats-season', 'usageStats', {
+		...encoreFlags,
+		usageStats: encoreFlags.usageStats && isSeasonReviewOpen(),
+	}).description(
+		"Show the year's stats and cast behind the Season in Review film (December 1 to January 15)"
+	),
+	'Output the stats and the film plan as JSON'
+).action(statsCmd.statsSeason);
+
 const statsCommands: SubcommandMap = {
 	'stats-delegation': [
-		'Show the delegation split (interactive turns vs Auto Run tasks vs Cue runs) for a range and per day',
+		'Show the delegation split (interactive vs Auto Run vs Auto Drive turns vs Cue runs) for a range and per day',
 		rangeOpt(),
 		statsCmd.statsDelegation,
 		{ json: 'Output totals, delegated share, and the per-day split as JSON' },

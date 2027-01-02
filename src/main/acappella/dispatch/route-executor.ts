@@ -30,6 +30,7 @@ import {
 import { voiceScopeAgentId } from '../../../shared/acappella/document-scope';
 import type { RosterAgent, VoiceScope } from '../../../shared/acappella/protocol';
 import { dispatchToGroupChat } from './group-chat-dispatch';
+import { isTabScope } from '../../../shared/acappella/voice-mode';
 import { isQuickChatScope } from '../../../shared/acappella/quick-chat-scope';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import { isClarification, routeTargetSessionId } from '../../../shared/acappella/route-decision';
@@ -498,6 +499,7 @@ export async function executeRouteDecision(
 		sessions,
 		prompt,
 		deps,
+		context.scope,
 		context.force
 	);
 	deps.recentDispatches?.set(key, result);
@@ -578,6 +580,7 @@ async function performDispatch(
 	sessions: StoredSession[],
 	prompt: string,
 	deps: ResolvedExecutorDeps,
+	scope: VoiceScope,
 	force?: boolean
 ): Promise<VoiceDispatchResult> {
 	if (decision.tabAction === 'new') {
@@ -585,7 +588,7 @@ async function performDispatch(
 	}
 
 	if (decision.tabAction === 'recall') {
-		return recallTab(decision, agent, roster, prompt, deps, force);
+		return recallTab(decision, agent, roster, prompt, deps, force, isTabScope(scope));
 	}
 
 	// `activeTabId` is deliberately not on `RosterAgent` - the Brain routes by
@@ -624,6 +627,10 @@ async function performDispatch(
  * states a recalled tab can be in are only distinguishable in the renderer, and
  * announcing a recall the renderer did not perform would tell the user they are
  * somewhere they are not.
+ *
+ * @param stay Tab mode. An open tab gets the prompt with no focus: the session
+ *   follows the tab in front, so this one either is in front or has just been
+ *   left, and bringing it back would take the user off the tab they moved to.
  */
 async function recallTab(
 	decision: RouteDecision,
@@ -631,7 +638,8 @@ async function recallTab(
 	roster: RosterAgent[],
 	prompt: string,
 	deps: ResolvedExecutorDeps,
-	force?: boolean
+	force: boolean | undefined,
+	stay: boolean
 ): Promise<VoiceDispatchResult> {
 	const resolution = resolveRecall(decision, roster, { confirmed: true });
 	if (resolution.kind === 'missing') {
@@ -656,7 +664,11 @@ async function recallTab(
 			deps,
 			force
 		);
-	const focus = await deps.bridge.focusTab(resolution.agentSessionId, resolution.tab.id);
+	const open = (resolution.tab.state ?? 'open') === 'open';
+	const focus: FocusTabResult =
+		stay && prompt && open
+			? { ok: true }
+			: await deps.bridge.focusTab(resolution.agentSessionId, resolution.tab.id);
 	if (!focus.ok) {
 		throw new VoiceDispatchError(
 			`Could not return to that conversation on '${agent.name}' (${focus.reason ?? 'no reason given'})`

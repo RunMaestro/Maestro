@@ -26,6 +26,10 @@ import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/
 import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type { SessionRefreshRequest, SessionRefreshResult } from '../../../shared/sessionRefresh';
 import type {
+	AgentErrorClearRequest,
+	AgentErrorClearResult,
+} from '../../../shared/agentErrorClear';
+import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
 } from '../../../shared/throughputGaugeCommands';
@@ -334,6 +338,21 @@ export function createTabRemoteApi() {
 		sendRemoteRefreshSessionResponse: (
 			responseChannel: string,
 			result: SessionRefreshResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote Clear Error (`maestro-cli clear-error`). A round trip: answered
+		 * with the tabs whose error was cleared.
+		 */
+		onRemoteClearAgentErrors: (
+			callback: (request: AgentErrorClearRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:clearAgentErrors', callback),
+
+		sendRemoteClearAgentErrorsResponse: (
+			responseChannel: string,
+			result: AgentErrorClearResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

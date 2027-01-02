@@ -27,6 +27,7 @@ import {
 	modelsSettingsPlaceLabel,
 	parseModelsSettingsSubTab,
 } from './local-models/settings-location';
+import { SEASON_REVIEW_CLOSED_MESSAGE, isSeasonReviewOpen } from './seasonReview';
 
 /** A deep-linkable tab inside a surface. */
 export interface UiSurfaceTab {
@@ -136,6 +137,13 @@ export interface UiSurface {
 	 * browser client is refused, as it is by the surface's own commands.
 	 */
 	cliOnly?: boolean;
+	/** For a surface that is only offered part of the year: when, and what to say otherwise. */
+	season?: { isOpen: (now?: number) => boolean; closedMessage: string };
+}
+
+/** False for a seasonal surface out of its season: it is listed nowhere. */
+export function isSurfaceInSeason(surface: UiSurface, now?: number): boolean {
+	return !surface.season || surface.season.isOpen(now);
 }
 
 /**
@@ -286,6 +294,8 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Application settings, themes, shortcuts, and Maestro Prompts.',
 		tabs: [
 			{ id: 'general', label: 'General' },
+			{ id: 'conversations', label: 'Conversations' },
+			{ id: 'automation', label: 'Automation' },
 			{ id: 'display', label: 'Display' },
 			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
@@ -595,8 +605,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'switchAccount',
 		commandPalette: 'Switch Provider Account',
 		// No hamburger menu entry on purpose: a per-agent convenience lives on
-		// Command K and the outage card, not in the menu of places to go.
-		click: '"Switch account" on a quota outage card',
+		// Command K, the outage card, and the login prompt, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card or a login prompt',
 	},
 	{
 		id: 'sign-in-everywhere',
@@ -607,8 +617,8 @@ export const UI_SURFACES: UiSurface[] = [
 			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
 		shortcutId: 'signInEverywhere',
 		cliOnly: true,
+		// No hamburger menu entry on purpose: a rare setup task, kept on Command K.
 		commandPalette: 'Sign in Everywhere',
-		click: 'Main menu > Sign in Everywhere',
 	},
 	{
 		id: 'logs',
@@ -673,8 +683,8 @@ export const UI_SURFACES: UiSurface[] = [
 		shortcutId: 'agentSwitcher',
 	},
 	{
-		// Not a modal: Quick Chat is its own floating window, opened through the
-		// main process (see openUiSurface). Its hotkey is system-wide and lives in
+		// Its own floating window on the desktop, a modal in a browser (see
+		// services/openQuickChat). Its hotkey is system-wide and lives in
 		// the Quick Chat settings rather than DEFAULT_SHORTCUTS, so no shortcutId.
 		id: 'quick-chat',
 		label: 'Quick Chat',
@@ -734,9 +744,9 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'agentModals',
 		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
+		// No hamburger menu entry on purpose: the robot icon shows up when one waits.
 		commandPalette: 'Agent Modals',
-		click:
-			'Agent Modals in the Left Bar hamburger menu, or the robot icon at the top of the Left Bar',
+		click: 'the robot icon at the top of the Left Bar, while one waits',
 	},
 	{
 		id: 'auto-run-programme',
@@ -790,6 +800,40 @@ export const UI_SURFACES: UiSurface[] = [
 		description: "Show a reachable Federation host's agents together in the Left Bar.",
 		shortcutId: 'linkFederationStation',
 		commandPalette: 'Link Station...',
+	},
+	{
+		id: 'remote-control',
+		label: 'Remote Control Web Interface',
+		aliases: ['web-interface', 'live'],
+		modal: 'remoteControl',
+		description:
+			'Turn the web interface on or off, scan its QR code, and set its tunnel, address, HTTPS and port.',
+		shortcutId: 'remoteControl',
+		commandPalette: 'Remote Control Web Interface',
+		click: 'the radio icon in the Left Bar, or Remote Control in its hamburger menu',
+	},
+	{
+		id: 'remote-desktop-access',
+		label: 'Remote Desktop Access',
+		aliases: ['remote-access', 'pairing'],
+		modal: 'remoteDesktopAccess',
+		description:
+			'Let another Maestro control this computer, and manage the devices paired with it.',
+		shortcutId: 'remoteDesktopAccess',
+		commandPalette: 'Remote Desktop Access',
+		click: 'the radio icon in the Left Bar → Remote Desktop Access → Pair',
+	},
+	{
+		id: 'season-review',
+		label: 'Season in Review',
+		aliases: ['season-in-review', 'year-in-review'],
+		modal: 'seasonReview',
+		description: 'A short film of your year with your agents, made on this computer.',
+		shortcutId: 'seasonReview',
+		commandPalette: 'Season in Review',
+		click: 'Season in Review in the Left Bar hamburger menu',
+		encore: 'usageStats',
+		season: { isOpen: isSeasonReviewOpen, closedMessage: SEASON_REVIEW_CLOSED_MESSAGE },
 	},
 ];
 
@@ -925,6 +969,7 @@ export function uiSurfaceRefusal(
 	tab: UiSurfaceTab | null | undefined,
 	encoreFeatures: unknown
 ): string | null {
+	if (surface.season && !isSurfaceInSeason(surface)) return surface.season.closedMessage;
 	const flags = resolveEncoreFeatures(encoreFeatures);
 	if (surface.encore && !flags[surface.encore])
 		return `${surface.label} is turned off. Turn it on in Settings → Plugins.`;

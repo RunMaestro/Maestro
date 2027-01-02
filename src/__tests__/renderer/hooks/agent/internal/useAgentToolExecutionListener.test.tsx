@@ -55,6 +55,32 @@ describe('useAgentToolExecutionListener', () => {
 		expect(noteRetryProgress).toHaveBeenCalledWith('sess-1', 'tab-1');
 	});
 
+	it('notes that a re-asked turn ran a tool, also while thinking is hidden', () => {
+		const chain = { turn: { provider: 'claude-code' as const }, asked: [] };
+		const reasked = createMockAITab({
+			id: 'tab-1',
+			showThinking: 'off',
+			turnRefusalChain: chain,
+		});
+		const ordinary = createMockAITab({ id: 'tab-2' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [reasked, ordinary] });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentToolExecutionListener());
+		for (const tabId of ['tab-1', 'tab-2']) {
+			handler!(`sess-1-ai-${tabId}`, {
+				toolName: 'Bash',
+				state: { status: 'completed' },
+				timestamp: 1,
+				toolCallId: tabId,
+			});
+		}
+
+		const [first, second] = useSessionStore.getState().sessions[0].aiTabs;
+		expect(first.turnUsedTools).toBe(true);
+		expect(second.turnUsedTools).toBeUndefined();
+	});
+
 	it('appends a tool log when targetTab has thinking enabled', () => {
 		const tab = createMockAITab({ id: 'tab-1', showThinking: 'on' });
 		const session = createMockSession({ id: 'sess-1', aiTabs: [tab] });

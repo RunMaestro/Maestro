@@ -71,6 +71,45 @@ describe('parseProviderUsage', () => {
 		});
 	});
 
+	it('names the model that answered and the 1-hour cache write, and keeps both past later events', () => {
+		const stream = sse(
+			[
+				'message_start',
+				{
+					type: 'message_start',
+					message: {
+						model: 'claude-opus-5-6',
+						usage: {
+							input_tokens: 12,
+							cache_creation_input_tokens: 1750,
+							cache_read_input_tokens: 0,
+							cache_creation: { ephemeral_5m_input_tokens: 250, ephemeral_1h_input_tokens: 1500 },
+							output_tokens: 1,
+						},
+					},
+				},
+			],
+			['message_delta', { type: 'message_delta', usage: { output_tokens: 214 } }]
+		);
+		expect(parseProviderUsage('anthropic-messages', stream)).toMatchObject({
+			model: 'claude-opus-5-6',
+			cacheWriteTokens: 1750,
+			cacheWrite1hTokens: 1500,
+			outputTokens: 214,
+		});
+
+		const usage = { input_tokens: 9, input_tokens_details: { cached_tokens: 4 }, output_tokens: 2 };
+		const responses = sse(['response.completed', { response: { model: 'gpt-6.2-sol', usage } }]);
+		const read = parseProviderUsage('openai-responses', responses)!;
+		expect(read.model).toBe('gpt-6.2-sol');
+		expect(read).not.toHaveProperty('cacheWrite1hTokens');
+	});
+
+	it('gives no usage for an answer that names a model and no count', () => {
+		const body = JSON.stringify({ model: 'claude-opus-5-6', usage: {} });
+		expect(parseProviderUsage('anthropic-messages', body)).toBeNull();
+	});
+
 	it('reads a whole Anthropic JSON answer, and says it never named a cache write', () => {
 		const body = JSON.stringify({
 			id: 'msg_1',

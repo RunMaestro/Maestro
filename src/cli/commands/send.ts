@@ -670,6 +670,7 @@ export async function send(
 					signal: interrupt.signal,
 					readOnlyMode: options.readOnly,
 					appendSystemPrompt,
+					askDeclinedStep: true,
 					// A send Cue started is still Cue's turn on this agent. Left
 					// unset otherwise, so the turn keeps the default origin.
 					...(origin.kind === 'cue' ? { querySource: 'cue' as const } : {}),
@@ -925,6 +926,7 @@ async function sendToPeer(
 						tabId,
 						text: message,
 						...(overrides ? { overrides } : {}),
+						automated: true,
 					},
 					// The host stamps the turn's History entry with this machine.
 					{ originHost: os.hostname() }

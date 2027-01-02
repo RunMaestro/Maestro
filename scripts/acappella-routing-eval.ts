@@ -25,7 +25,8 @@
  *
  *   npm run acappella:eval                     # the Conductor-agent Brain
  *   npm run acappella:eval -- --brain anthropic
- *   npm run acappella:eval -- --brain openai --agent-type codex
+ *   npm run acappella:eval -- --brain openai --model gpt-6-luna
+ *   npm run acappella:eval -- --agent-type codex
  *   npm run acappella:eval -- --brain local --model-path /path/to/qwen3.gguf
  *
  * Hosted Brains read their key from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` rather
@@ -73,6 +74,7 @@ import type { RosterAgent } from '../src/shared/acappella/protocol';
 import type { BrainProvider } from '../src/shared/acappella/providers';
 import {
 	isClarification,
+	isConductorTarget,
 	routeTargetSessionId,
 	type RouteDecision,
 	type RouteTabAction,
@@ -245,6 +247,11 @@ interface Expectation {
 	tabId?: string;
 	/** True when the correct behaviour is a spoken question rather than a dispatch. */
 	clarify?: boolean;
+	/**
+	 * True when opening the tab and sending nothing is right. Anywhere else it is a
+	 * miss, however good the target: the user's words were lost.
+	 */
+	mayOnlyGo?: boolean;
 }
 
 interface EvalCase {
@@ -300,7 +307,12 @@ const CASES: EvalCase[] = [
 		n: 6,
 		utterance: 'back to the auth thing',
 		tests: 'vague recall',
-		expect: { target: SESSIONS.backend, action: 'recall', tabId: 'tab-auth-refactor' },
+		expect: {
+			target: SESSIONS.backend,
+			action: 'recall',
+			tabId: 'tab-auth-refactor',
+			mayOnlyGo: true,
+		},
 	},
 	{
 		n: 7,
@@ -312,7 +324,7 @@ const CASES: EvalCase[] = [
 		n: 8,
 		utterance: 'the gateway one',
 		tests: 'recall by project path',
-		expect: { target: SESSIONS.api },
+		expect: { target: SESSIONS.api, mayOnlyGo: true },
 	},
 	{
 		n: 9,
@@ -331,6 +343,7 @@ const CASES: EvalCase[] = [
 			action: 'recall',
 			tabId: 'tab-old-auth-spike',
 			clarify: true,
+			mayOnlyGo: true,
 		},
 	},
 	{
@@ -563,6 +576,8 @@ interface CaseResult {
 	tests: string;
 	expected: string;
 	actual: string;
+	/** The request or the question itself. */
+	words?: string;
 	hit: boolean;
 	confidence: number | null;
 	latencyMs: number | null;
@@ -648,6 +663,7 @@ async function run(options: Options): Promise<void> {
 			tests: testCase.tests,
 			expected: describeExpectation(testCase.expect),
 			actual: describeDecision(decision),
+			words: wordsOf(decision),
 			hit,
 			confidence: decision.confidence,
 			latencyMs: entry?.latencyMs ?? Date.now() - startedAt,
@@ -663,7 +679,37 @@ async function run(options: Options): Promise<void> {
 		}
 	}
 
-	report(options, brain, results);
+	report(options, brain, results, await measureFirstWord(brain));
+}
+
+/** What an agent writes, for the Brain to say out loud. */
+const REPLY_TO_SPEAK =
+	'I fixed the token refresh in `src/auth/refresh.ts`. The bug was a stale expiry: the cached ' +
+	'token was read before the lock was taken. All 214 tests pass, and I added two for the race.';
+
+const FIRST_WORD_RUNS = 5;
+
+/**
+ * Median milliseconds until the Brain writes the first word of a spoken reply, or
+ * null when it does not stream. This is silence the user sits through on every
+ * reply, and a good hit rate does not make up for it.
+ */
+async function measureFirstWord(brain: BrainProvider): Promise<number | null> {
+	if (!brain.converseStream) return null;
+	const waits: number[] = [];
+	for (let run = 0; run < FIRST_WORD_RUNS; run++) {
+		const startedAt = Date.now();
+		for await (const piece of brain.converseStream(REPLY_TO_SPEAK, {
+			agentSessionId: ACTIVE_AGENT,
+			tabId: 'tab',
+			maxSentences: 2,
+		})) {
+			if (!piece.trim()) continue;
+			waits.push(Date.now() - startedAt);
+			break;
+		}
+	}
+	return waits.sort((a, b) => a - b)[Math.floor(waits.length / 2)] ?? null;
 }
 
 /**
@@ -718,6 +764,7 @@ async function evaluateAnswer(
 		tests: 'disambiguation answer',
 		expected: answer.target,
 		actual: describeDecision(decision),
+		words: wordsOf(decision),
 		hit,
 		confidence: decision.confidence,
 		latencyMs: Date.now() - startedAt,
@@ -733,7 +780,14 @@ async function evaluateAnswer(
  */
 function evaluateCorrection(testCase: EvalCase, fromAgent: string | null): CaseResult {
 	const recognised = isCorrectionUtterance(testCase.utterance);
-	const plan = recognised ? planCorrection(ROSTER, fromAgent ?? '') : null;
+	const plan = recognised
+		? planCorrection({
+				roster: ROSTER,
+				from: { agentSessionId: fromAgent ?? '', tabId: '' },
+				scope: { kind: 'conductor' },
+				utterance: testCase.utterance,
+			})
+		: null;
 	// Four agents means "the other one" does not name anything, so asking is the
 	// only honest plan. A `move` here would mean the router guessed twice.
 	const hit = recognised && plan?.kind === 'ask';
@@ -752,6 +806,7 @@ function evaluateCorrection(testCase: EvalCase, fromAgent: string | null): CaseR
 }
 
 function matches(decision: RouteDecision, expected: Expectation): boolean {
+	if (decision.intent === 'navigate' && !expected.mayOnlyGo) return false;
 	const target = routeTargetSessionId(decision.target) ?? 'conductor';
 	if (expected.target && target !== expected.target) return false;
 	if (Boolean(expected.clarify) !== isClarification(decision)) return false;
@@ -766,6 +821,20 @@ function describeExpectation(expected: Expectation): string {
 	if (expected.tabId) parts.push(expected.tabId);
 	if (expected.clarify) parts.push('clarify');
 	return parts.join(' / ');
+}
+
+const SENDS = 'sends: ';
+
+/** What the agent would get, or what the user would hear. */
+function wordsOf(decision: RouteDecision): string {
+	if (decision.clarify) return `asks: ${decision.clarify}`;
+	if (decision.reply) return `says: ${decision.reply}`;
+	if (decision.intent === 'navigate') return 'goes there, and sends nothing';
+	// Maestro carries it out, or hands the user's own sentence on: no agent reads this.
+	if (decision.intent === 'operate' || isConductorTarget(decision.target)) {
+		return `for Maestro: ${decision.prompt}`;
+	}
+	return `${SENDS}${decision.prompt}`;
 }
 
 function describeDecision(decision: RouteDecision): string {
@@ -784,11 +853,28 @@ function nameOf(sessionId: string): string {
 // Reporting
 // ---------------------------------------------------------------------------
 
-function report(options: Options, brain: BrainProvider, results: CaseResult[]): void {
+function report(
+	options: Options,
+	brain: BrainProvider,
+	results: CaseResult[],
+	firstWordMs: number | null
+): void {
 	const quality = routingQuality();
 
 	if (options.json) {
-		console.log(JSON.stringify({ brain: brain.id, results, quality }, null, 2));
+		console.log(
+			JSON.stringify(
+				{
+					brain: brain.id,
+					model: options.model,
+					results,
+					quality,
+					firstWordMs,
+				},
+				null,
+				2
+			)
+		);
 		return;
 	}
 
@@ -803,6 +889,24 @@ function report(options: Options, brain: BrainProvider, results: CaseResult[]): 
 				`${result.confidence?.toFixed(2) ?? '-'} | ${result.latencyMs ?? '-'} | ` +
 				`${result.hit ? 'yes' : 'NO'} |`
 		);
+	}
+
+	{
+		// The agent gets these words, and the user hears the questions. A person has
+		// to read them: a right target with a wrong request is not a hit.
+		console.log('');
+		console.log('What each line became:');
+		for (const result of results) {
+			if (result.words) console.log(`  ${result.n}. ${result.utterance}\n     -> ${result.words}`);
+		}
+		const sent = results.filter(
+			// An answer to a question sends the request it was about.
+			(result) => !result.note && result.words?.startsWith(SENDS)
+		);
+		const own = sent.filter((result) =>
+			result.utterance.includes(result.words!.slice(SENDS.length))
+		);
+		console.log(`In the user's own words: ${own.length}/${sent.length} requests sent to an agent.`);
 	}
 
 	const scored = results.filter((result) => !result.note);
@@ -821,6 +925,7 @@ function report(options: Options, brain: BrainProvider, results: CaseResult[]): 
 		`Hit rate: ${quality.hitRate === null ? '-' : `${(quality.hitRate * 100).toFixed(0)}%`}, ` +
 			`mean latency: ${quality.meanLatencyMs ?? '-'} ms.`
 	);
+	console.log(`Spoken reply, first word: ${firstWordMs ?? '-'} ms (median of ${FIRST_WORD_RUNS}).`);
 	console.log('');
 	console.log('Paste the row into docs/architecture/acappella/routing-evaluation.md.');
 }

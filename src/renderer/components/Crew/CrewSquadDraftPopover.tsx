@@ -5,7 +5,16 @@
  * so disabled Crew installations pull zero Crew store/catalog/UI code into composer surfaces.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+	type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
 import {
 	ChevronDown,
 	ChevronRight,
@@ -24,11 +33,13 @@ import {
 import { renderCrewDirectiveLine } from '../../../shared/crew/promptGuardrails';
 import type { CrewSquadDraft, CrewSquadDraftPreset } from '../../../shared/crew/types';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useCrewStore } from '../../stores/crewStore';
+import { crewDraftForScope, useCrewStore } from '../../stores/crewStore';
 import { useModalStore } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
 import { resolveCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewAvatar, getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
@@ -127,14 +138,77 @@ function buildLocalFallbackDraft(
 	};
 }
 
-function CrewDraftPopoverLayer({ priority, onClose }: { priority: number; onClose: () => void }) {
-	useModalLayer(priority, 'Crew Squad Draft Picker', onClose, {
-		focusTrap: 'none',
-		blocksLowerLayers: false,
-		capturesFocus: false,
-		blocksAppShortcuts: false,
+function AnchoredCrewDraft({
+	anchorRef,
+	surface,
+	theme,
+	onClose,
+	children,
+}: {
+	anchorRef: RefObject<HTMLButtonElement>;
+	surface: 'toolbar' | 'prompt-modal';
+	theme: CrewSquadDraftPickerProps['theme'];
+	onClose: () => void;
+	children: ReactNode;
+}) {
+	const toolbar = surface === 'toolbar';
+	const popoverRef = useRef<HTMLDivElement>(null);
+	const [viewportRevision, setViewportRevision] = useState(0);
+	useEventListener('resize', () => setViewportRevision((revision) => revision + 1));
+	const contentKey = useMemo(() => ({ children, viewportRevision }), [children, viewportRevision]);
+	const { left, top, ready } = useAnchoredMenuPosition(popoverRef, anchorRef, {
+		placement: 'above',
+		align: toolbar ? 'start' : 'end',
+		gap: 8,
+		contentKey,
 	});
-	return null;
+
+	useClickOutside<HTMLElement>([anchorRef, popoverRef], onClose);
+	useEffect(() => {
+		if (toolbar) popoverRef.current?.focus({ preventScroll: true });
+	}, [toolbar]);
+
+	const priority = toolbar
+		? MODAL_PRIORITIES.CREW_DRAFT_POPOVER
+		: MODAL_PRIORITIES.CREW_PROMPT_DRAFT_POPOVER;
+	useModalLayer(
+		priority,
+		'Crew Squad Draft Picker',
+		() => {
+			onClose();
+			anchorRef.current?.focus();
+		},
+		{
+			focusTrap: 'none',
+			blocksLowerLayers: false,
+			capturesFocus: false,
+			blocksAppShortcuts: false,
+		}
+	);
+
+	const popover = (
+		<div
+			ref={popoverRef}
+			role="dialog"
+			aria-label="Crew Squad Draft Picker"
+			tabIndex={toolbar ? -1 : undefined}
+			className={`fixed ${toolbar ? 'z-40' : 'z-50'} w-[360px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain whitespace-normal rounded-lg border shadow-xl p-3`}
+			style={{
+				left,
+				top,
+				opacity: ready ? 1 : 0,
+				backgroundColor: theme.colors.bgSidebar,
+				borderColor: theme.colors.border,
+			}}
+			data-testid={`crew-draft-popover-${surface}`}
+		>
+			{children}
+		</div>
+	);
+
+	// The Main Panel's isolated stacking context clips the toolbar popup. The
+	// Prompt Composer already sits above it; keep its popup inside its focus trap.
+	return toolbar ? createPortal(popover, document.body) : popover;
 }
 
 export function CrewSquadDraftPopover({
@@ -160,9 +234,20 @@ export function CrewSquadDraftPopover({
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const crewSettings = useCrewStore((s) => s.settings);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
-	const storeActiveDraft = useCrewStore((s) => s.activeDraft);
-	const storeDraftLoading = useCrewStore((s) => s.draftLoading);
-	const storeDraftError = useCrewStore((s) => s.draftError);
+	const storeActiveDraft = useCrewStore((s) =>
+		workspaceScopeKey === undefined ? s.activeDraft : crewDraftForScope(s, workspaceScopeKey)
+	);
+	const switchComposerDraftScope = useCrewStore((s) => s.switchComposerDraftScope);
+	const storeDraftLoading = useCrewStore(
+		(s) =>
+			(workspaceScopeKey === undefined || workspaceScopeKey === s.activeDraftScopeKey) &&
+			s.draftLoading
+	);
+	const storeDraftError = useCrewStore((s) =>
+		workspaceScopeKey === undefined || workspaceScopeKey === s.activeDraftScopeKey
+			? s.draftError
+			: null
+	);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 	const setStoreActiveDraft = useCrewStore((s) => s.setActiveDraft);
 	const clearStoreActiveDraft = useCrewStore((s) => s.clearActiveDraft);
@@ -202,7 +287,8 @@ export function CrewSquadDraftPopover({
 
 	const [open, setOpen] = useState(false);
 	const [customizeOpen, setCustomizeOpen] = useState(false);
-	const containerRef = useRef<HTMLDivElement | null>(null);
+	const anchorRef = useRef<HTMLButtonElement>(null);
+	const close = useCallback(() => setOpen(false), []);
 	const pickerIntentRef = useRef(0);
 	const onPendingChangeRef = useRef(onPendingChange);
 	onPendingChangeRef.current = onPendingChange;
@@ -229,7 +315,20 @@ export function CrewSquadDraftPopover({
 		};
 	}, []);
 
-	// Invalidate any pending or resolved draft whenever the target workspace/worktree changes.
+	const ownsSharedDraftScope = useCallback(
+		() =>
+			workspaceScopeKey === undefined ||
+			useCrewStore.getState().activeDraftScopeKey === workspaceScopeKey,
+		[workspaceScopeKey]
+	);
+
+	useEffect(() => {
+		if (enabled && !isolated && workspaceScopeKey !== undefined) {
+			switchComposerDraftScope(workspaceScopeKey);
+		}
+	}, [enabled, isolated, switchComposerDraftScope, workspaceScopeKey]);
+
+	// Reset picker-local state when the target workspace or worktree changes.
 	useEffect(() => {
 		if (resolvedScopeKey === null) return;
 		if (prevScopeKeyRef.current === resolvedScopeKey) return;
@@ -245,13 +344,20 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (workspaceScopeKey === undefined) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		}
 		onClearPreamble?.();
-	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange, resolvedScopeKey]);
+	}, [
+		clearStoreActiveDraft,
+		isolated,
+		onClearPreamble,
+		onDraftChange,
+		resolvedScopeKey,
+		workspaceScopeKey,
+	]);
 
 	// Clear any pre-existing draft whose recorded workspaceHash belongs to a different workspace.
 	useEffect(() => {
@@ -267,7 +373,7 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (ownsSharedDraftScope()) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
@@ -281,6 +387,7 @@ export function CrewSquadDraftPopover({
 		isolated,
 		onClearPreamble,
 		onDraftChange,
+		ownsSharedDraftScope,
 	]);
 
 	const resolveTargetWorkspaceHash = useCallback(async (): Promise<string | undefined> => {
@@ -308,12 +415,6 @@ export function CrewSquadDraftPopover({
 			void loadSnapshot();
 		}
 	}, [enabled, open, roster.length, surface, loadSnapshot]);
-
-	useClickOutside(
-		containerRef,
-		() => setOpen(false),
-		open && (surface === 'toolbar' || surface === 'prompt-modal')
-	);
 
 	const targetMode: 'composer' | 'autorun' = surface === 'batch-section' ? 'autorun' : 'composer';
 
@@ -464,7 +565,7 @@ export function CrewSquadDraftPopover({
 			setLastFailedDraftReq(null);
 			const localToken = ++pickerIntentRef.current;
 			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
-			if (pickerIntentRef.current !== localToken) {
+			if (pickerIntentRef.current !== localToken || !ownsSharedDraftScope()) {
 				return;
 			}
 			const hasHostBridge = Boolean(
@@ -479,6 +580,7 @@ export function CrewSquadDraftPopover({
 			const remote = await reqPromise;
 			if (
 				pickerIntentRef.current !== localToken ||
+				!ownsSharedDraftScope() ||
 				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
 			) {
 				return;
@@ -516,6 +618,7 @@ export function CrewSquadDraftPopover({
 			onApplyPreamble,
 			onClearPreamble,
 			onDraftChange,
+			ownsSharedDraftScope,
 			requestDraftSquad,
 			requestIsolatedDraft,
 			resolveTargetWorkspaceHash,
@@ -534,13 +637,13 @@ export function CrewSquadDraftPopover({
 			setLocalDraftError(null);
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
-		} else {
+		} else if (ownsSharedDraftScope()) {
 			clearStoreActiveDraft();
 			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		}
 		onClearPreamble?.();
-	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange]);
+	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange, ownsSharedDraftScope]);
 
 	const requestCustomDraft = useCallback(
 		async (next: string[]) => {
@@ -551,7 +654,7 @@ export function CrewSquadDraftPopover({
 			setLastFailedDraftReq(null);
 			const localToken = ++pickerIntentRef.current;
 			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
-			if (pickerIntentRef.current !== localToken) {
+			if (pickerIntentRef.current !== localToken || !ownsSharedDraftScope()) {
 				return;
 			}
 			const hasHostBridge = Boolean(
@@ -567,6 +670,7 @@ export function CrewSquadDraftPopover({
 			const remote = await reqPromise;
 			if (
 				pickerIntentRef.current !== localToken ||
+				!ownsSharedDraftScope() ||
 				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
 			) {
 				return;
@@ -604,6 +708,7 @@ export function CrewSquadDraftPopover({
 			onApplyPreamble,
 			onClearPreamble,
 			onDraftChange,
+			ownsSharedDraftScope,
 			requestDraftSquad,
 			requestIsolatedDraft,
 			resolveTargetWorkspaceHash,
@@ -944,13 +1049,13 @@ export function CrewSquadDraftPopover({
 
 					{/* Seamless attachment status (+ read-only preview in Power User Mode) */}
 					<div className="space-y-1.5">
-						<div className="flex items-center justify-between gap-2">
+						<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
 							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 								{powerUserMode
 									? 'Attached seamlessly on send (Power User prompt active)'
 									: 'Attached seamlessly on send (skills load lazily)'}
 							</span>
-							<div className="inline-flex items-center gap-2 shrink-0">
+							<div className="inline-flex flex-wrap items-center gap-2">
 								<button
 									type="button"
 									onClick={handleOpenPowerUserSettings}
@@ -1183,19 +1288,10 @@ export function CrewSquadDraftPopover({
 		);
 	}
 
-	// Desktop ToolbarControls or PromptComposerModal compact pill + anchored popover
-	const popoverPriority =
-		surface === 'prompt-modal'
-			? MODAL_PRIORITIES.CREW_PROMPT_DRAFT_POPOVER
-			: MODAL_PRIORITIES.CREW_DRAFT_POPOVER;
-
 	return (
-		<div
-			ref={containerRef}
-			className="relative inline-flex items-center"
-			data-testid={`crew-draft-pill-wrap-${surface}`}
-		>
+		<div className="inline-flex items-center" data-testid={`crew-draft-pill-wrap-${surface}`}>
 			<button
+				ref={anchorRef}
 				type="button"
 				onClick={() => setOpen((prev) => !prev)}
 				aria-expanded={open}
@@ -1228,21 +1324,9 @@ export function CrewSquadDraftPopover({
 			</button>
 
 			{open && (
-				<>
-					<CrewDraftPopoverLayer priority={popoverPriority} onClose={() => setOpen(false)} />
-					<div
-						role="dialog"
-						aria-label="Crew Squad Draft Picker"
-						className="absolute bottom-full right-0 mb-2 w-[360px] max-w-[90vw] rounded-lg border shadow-xl p-3 z-50"
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							borderColor: theme.colors.border,
-						}}
-						data-testid={`crew-draft-popover-${surface}`}
-					>
-						{draftEditorBody}
-					</div>
-				</>
+				<AnchoredCrewDraft anchorRef={anchorRef} theme={theme} surface={surface} onClose={close}>
+					{draftEditorBody}
+				</AnchoredCrewDraft>
 			)}
 		</div>
 	);

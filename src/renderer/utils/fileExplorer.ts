@@ -767,55 +767,28 @@ export function buildTreeFromPaths(directories: string[], files: string[]): File
 		return i >= 0 ? p.slice(0, i) : '';
 	};
 
-	// Sort dirs by depth (path with fewer slashes first) so parents exist before
-	// children try to attach.
-	const sortedDirs = [...directories].sort((a, b) => {
-		const da = a.split('/').length;
-		const db = b.split('/').length;
-		if (da !== db) return da - db;
-		return a.localeCompare(b);
-	});
-
-	for (const dirPath of sortedDirs) {
-		if (!dirPath) continue;
-		if (folderMap.has(dirPath)) continue;
-		const node: FileTreeNode = {
+	// Create every folder before attaching any, so input order does not matter and
+	// no global sort is needed. A depth sort here split both paths on every
+	// comparison and froze the renderer on each refresh of a large SSH tree.
+	for (const dirPath of directories) {
+		if (!dirPath || folderMap.has(dirPath)) continue;
+		folderMap.set(dirPath, {
 			name: basenameOf(dirPath).normalize('NFC'),
 			type: 'folder',
 			children: [],
-		};
-		folderMap.set(dirPath, node);
-
-		const parent = parentOf(dirPath);
-		if (parent === '') {
-			root.push(node);
-		} else {
-			const parentNode = folderMap.get(parent);
-			if (parentNode && parentNode.children) {
-				parentNode.children.push(node);
-			} else {
-				root.push(node);
-			}
-		}
+		});
 	}
+
+	const childrenOf = (path: string): FileTreeNode[] => {
+		const parent = parentOf(path);
+		return (parent === '' ? undefined : folderMap.get(parent)?.children) ?? root;
+	};
+
+	for (const [dirPath, node] of folderMap) childrenOf(dirPath).push(node);
 
 	for (const filePath of files) {
 		if (!filePath) continue;
-		const fileNode: FileTreeNode = {
-			name: basenameOf(filePath).normalize('NFC'),
-			type: 'file',
-		};
-		const parent = parentOf(filePath);
-		if (parent === '') {
-			root.push(fileNode);
-		} else {
-			const parentNode = folderMap.get(parent);
-			if (parentNode && parentNode.children) {
-				parentNode.children.push(fileNode);
-			} else {
-				root.push(fileNode);
-			}
-		}
+		childrenOf(filePath).push({ name: basenameOf(filePath).normalize('NFC'), type: 'file' });
 	}
 
 	const sortNodes = (nodes: FileTreeNode[]): FileTreeNode[] => {
@@ -1219,104 +1192,117 @@ export interface FileTreeChanges {
 	removedFolders: number;
 }
 
-/**
- * Path sets per tree array identity, for the root-level walk only.
- *
- * `compareFileTrees` runs on every auto-refresh tick and walks BOTH trees in
- * full, but the "old" tree on tick N is the "new" tree from tick N-1 - already
- * walked, and identical, because a tree array is never mutated in place. A
- * field trace put the pair of walks at ~280ms of renderer main-thread time in a
- * 58-second window; caching halves that outright. WeakMap, so a superseded
- * tree's path sets are collected with the tree.
- *
- * Only the `currentPath === ''` case is cached: a prefixed walk produces
- * different strings for the same nodes, and no caller passes one today.
- */
-const rootPathSetsCache = new WeakMap<
-	FileTreeNode[],
-	{ files: Set<string>; folders: Set<string> }
->();
-
-/**
- * Helper to collect all paths from a file tree
- * @see {@link walkTreePartitioned} from shared/treeUtils for the underlying implementation
- */
-function collectPaths(
-	nodes: FileTreeNode[],
-	currentPath = ''
-): { files: Set<string>; folders: Set<string> } {
-	if (currentPath !== '') return walkTreePartitioned(nodes, currentPath);
-
-	const cached = rootPathSetsCache.get(nodes);
-	if (cached) return cached;
-
-	const paths = walkTreePartitioned(nodes, currentPath);
-	rootPathSetsCache.set(nodes, paths);
-	return paths;
+/** Nodes of one folder by type and name, or null when two share both. */
+function indexSiblings(nodes: FileTreeNode[]): Map<string, FileTreeNode> | null {
+	const index = new Map<string, FileTreeNode>();
+	for (const node of nodes) index.set(`${node.type}:${node.name}`, node);
+	return index.size === nodes.length ? index : null;
 }
 
-// Matching ordered shapes guarantee equal path sets, even with duplicate names.
-// Any difference falls back to the set comparison, which handles reordering and duplicates.
-function sameTreeStructure(oldNodes: FileTreeNode[], newNodes: FileTreeNode[]): boolean {
-	if (oldNodes === newNodes) return true;
-	if (oldNodes.length !== newNodes.length) return false;
-	for (let i = 0; i < oldNodes.length; i++) {
-		const oldNode = oldNodes[i];
-		const newNode = newNodes[i];
-		if (oldNode.name !== newNode.name || oldNode.type !== newNode.type) return false;
-		if (oldNode.type === 'folder') {
-			const oldChildren = oldNode.children;
-			const newChildren = newNode.children;
-			if (oldChildren && newChildren) {
-				if (!sameTreeStructure(oldChildren, newChildren)) return false;
-			} else if ((oldChildren?.length ?? 0) !== (newChildren?.length ?? 0)) return false;
+/**
+ * Return `next` with every file and folder that did not change replaced by the
+ * node `previous` already holds, and `previous` itself when nothing changed.
+ *
+ * Every scan builds a whole new tree, and old versions stay in memory for a long
+ * time: memoized components and callbacks keep the version they last rendered
+ * with. Without sharing, each of those is a full copy, which reached gigabytes on
+ * an SSH agent with 800,000 entries. With it, an old version costs only the
+ * folders that differ. In a folder where two siblings share a type and name, nodes
+ * match by position only, so shifted ones are copied. Neither input is mutated.
+ */
+export function shareUnchangedNodes(
+	previous: FileTreeNode[],
+	next: FileTreeNode[]
+): FileTreeNode[] {
+	if (previous === next) return previous;
+
+	// Scans list siblings in a stable order, so the index is only needed past the
+	// first added, removed or moved entry.
+	let index: Map<string, FileTreeNode> | null | undefined;
+	let unchanged = previous.length === next.length;
+
+	const shared = next.map((node, i) => {
+		let match: FileTreeNode | undefined = previous[i];
+		if (match?.name !== node.name || match.type !== node.type) {
+			unchanged = false;
+			if (index === undefined) index = indexSiblings(previous);
+			match = index?.get(`${node.type}:${node.name}`);
 		}
-	}
-	return true;
+		if (!match) return node;
+		if (!node.children || !match.children) {
+			if (node.children === match.children) return match;
+			unchanged = false;
+			return node;
+		}
+		const children = shareUnchangedNodes(match.children, node.children);
+		if (children === match.children) return match;
+		unchanged = false;
+		return { ...node, children };
+	});
+
+	return unchanged ? previous : shared;
 }
 
 /**
- * Compare two file trees and count the differences
+ * Compare two file trees and count the differences.
+ *
+ * Folders both trees share by reference ({@link shareUnchangedNodes}) are skipped,
+ * so a refresh pays for what changed and not for the size of the tree.
  */
 export function compareFileTrees(
 	oldTree: FileTreeNode[],
 	newTree: FileTreeNode[]
 ): FileTreeChanges {
-	if (sameTreeStructure(oldTree, newTree)) {
-		const cached = rootPathSetsCache.get(oldTree);
-		if (cached) rootPathSetsCache.set(newTree, cached);
-		return { totalChanges: 0, newFiles: 0, newFolders: 0, removedFiles: 0, removedFolders: 0 };
-	}
-	const oldPaths = collectPaths(oldTree);
-	const newPaths = collectPaths(newTree);
-
-	// Count new items (in new but not in old)
-	let newFiles = 0;
-	let newFolders = 0;
-	for (const file of newPaths.files) {
-		if (!oldPaths.files.has(file)) newFiles++;
-	}
-	for (const folder of newPaths.folders) {
-		if (!oldPaths.folders.has(folder)) newFolders++;
-	}
-
-	// Count removed items (in old but not in new)
-	let removedFiles = 0;
-	let removedFolders = 0;
-	for (const file of oldPaths.files) {
-		if (!newPaths.files.has(file)) removedFiles++;
-	}
-	for (const folder of oldPaths.folders) {
-		if (!newPaths.folders.has(folder)) removedFolders++;
-	}
-
-	return {
-		totalChanges: newFiles + newFolders + removedFiles + removedFolders,
-		newFiles,
-		newFolders,
-		removedFiles,
-		removedFolders,
+	const changes: FileTreeChanges = {
+		totalChanges: 0,
+		newFiles: 0,
+		newFolders: 0,
+		removedFiles: 0,
+		removedFolders: 0,
 	};
+	countChanges(oldTree, newTree, changes);
+	changes.totalChanges =
+		changes.newFiles + changes.newFolders + changes.removedFiles + changes.removedFolders;
+	return changes;
+}
+
+function countChanges(
+	oldNodes: FileTreeNode[],
+	newNodes: FileTreeNode[],
+	changes: FileTreeChanges
+): void {
+	if (oldNodes === newNodes) return;
+	const oldIndex = indexSiblings(oldNodes);
+	const newIndex = indexSiblings(newNodes);
+
+	// Two siblings with one name are one path. Compare this folder by path sets,
+	// which merge them.
+	if (!oldIndex || !newIndex) {
+		const oldPaths = walkTreePartitioned(oldNodes);
+		const newPaths = walkTreePartitioned(newNodes);
+		for (const file of newPaths.files) if (!oldPaths.files.has(file)) changes.newFiles++;
+		for (const folder of newPaths.folders) if (!oldPaths.folders.has(folder)) changes.newFolders++;
+		for (const file of oldPaths.files) if (!newPaths.files.has(file)) changes.removedFiles++;
+		for (const folder of oldPaths.folders)
+			if (!newPaths.folders.has(folder)) changes.removedFolders++;
+		return;
+	}
+
+	for (const [key, node] of newIndex) {
+		const match = oldIndex.get(key);
+		if (match === node) continue;
+		if (!match) {
+			if (node.type === 'folder') changes.newFolders++;
+			else changes.newFiles++;
+		}
+		countChanges(match?.children ?? [], node.children ?? [], changes);
+	}
+	for (const [key, node] of oldIndex) {
+		if (newIndex.has(key)) continue;
+		if (node.type === 'folder') changes.removedFolders++;
+		else changes.removedFiles++;
+		countChanges(node.children ?? [], [], changes);
+	}
 }
 
 /**

@@ -248,7 +248,11 @@ export function settleMirroredAnswer(
 	notifyToast({
 		flashWhenToastsOff: true,
 		color: 'red',
-		title: ACTION_FAILURE_TITLES[action.kind],
+		// Its receipt was lost, not the message: "not sent" would invite a second copy.
+		title:
+			action.kind === 'send' && answer.unknown
+				? 'Message not confirmed'
+				: ACTION_FAILURE_TITLES[action.kind],
 		message: mirroredActionError(answer),
 	});
 	return null;
@@ -311,15 +315,21 @@ export async function sendToMirroredTab(
 	overrides?: TurnOverrides,
 	images?: readonly string[],
 	held?: boolean,
-	agentText: Pick<TurnInput, 'agentContext' | 'agentNotes' | 'entryId' | 'originHost'> = {},
+	agentText: Pick<
+		TurnInput,
+		'agentContext' | 'agentNotes' | 'entryId' | 'originHost' | 'automated' | 'consultChain'
+	> = {},
 	/**
 	 * Takes a refusal that sent nothing because the peer is not connected
 	 * (`isHostUnavailableAnswer()`), instead of the red toast: the caller keeps the message for a
 	 * retry. Answers null, as any refusal does.
 	 */
 	onHostUnavailable?: (message: string) => void,
-	/** Told why, beside the toast, for a caller that answers someone else (`maestro-cli dispatch`). */
-	onRefused?: (message: string) => void
+	/**
+	 * Told why, beside the toast, for a caller that answers someone else (`maestro-cli dispatch`),
+	 * with the answer itself, which says whether the host may have the message anyway.
+	 */
+	onRefused?: (message: string, answer: MirroredActionAnswer | null) => void
 ): Promise<TurnSendReceipt | null> {
 	const clean = normalizeTurnOverrides(overrides);
 	const action: PeerAgentAction = {
@@ -333,13 +343,17 @@ export async function sendToMirroredTab(
 		...(agentText.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
 		...(agentText.originHost ? { originHost: agentText.originHost } : {}),
+		...(agentText.automated ? { automated: true } : {}),
+		...(agentText.consultChain ? { consultChain: agentText.consultChain } : {}),
 	};
 	const answer = await callMirroredAgentAction(peerId, agentId, action);
 	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {
 		onHostUnavailable(answer.error);
 		return null;
 	}
-	if (!answer?.ok) onRefused?.(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON);
+	if (!answer?.ok) {
+		onRefused?.(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON, answer);
+	}
 	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'send' ? result.receipt : null;
 }

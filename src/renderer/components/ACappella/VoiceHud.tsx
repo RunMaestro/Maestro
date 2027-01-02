@@ -32,6 +32,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Minus, MicOff } from 'lucide-react';
+import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -46,6 +47,7 @@ import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import {
 	VOICE_HUD_STATE_DESCRIPTIONS,
 	voiceHudStateLabel,
+	withLiveMark,
 	voiceThinkingLabel,
 } from '../../../shared/acappella/hud-state';
 import {
@@ -92,7 +94,12 @@ import { VoiceHeldNotice } from './VoiceHeldNotice';
 import { VoiceModeSwitch } from './VoiceModeSwitch';
 import { VoiceWaitPicker } from './VoiceWaitPicker';
 import { useVoiceModeSwitch } from './useVoiceModeSwitch';
-import { useVoiceScope, useVoiceWorkingElsewhere } from './useVoiceScope';
+import {
+	useVoicePendingTabs,
+	useVoiceScope,
+	useVoiceSentNotice,
+	useVoiceWorkingElsewhere,
+} from './useVoiceScope';
 import { useVoiceScopeFollow } from './useVoiceScopeFollow';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
 import { isDocumentScope } from '../../../shared/acappella/document-scope';
@@ -161,6 +168,17 @@ function viewport() {
 	return { width: window.innerWidth, height: window.innerHeight };
 }
 
+/** Set Force Send for this session, and say so when the desktop refuses. */
+function setForceSend(enabled: boolean): void {
+	void window.maestro.voice.setForceSend(enabled).catch((error: unknown) =>
+		notifyCenterFlash({
+			message: 'Force Send did not change',
+			detail: error instanceof Error ? error.message : String(error),
+			color: 'yellow',
+		})
+	);
+}
+
 export function VoiceHud({
 	theme,
 	enabled,
@@ -194,6 +212,7 @@ export function VoiceHud({
 	const visualState = useVoiceSessionStore(selectVoiceVisualState);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
+	const liveMode = useVoiceSessionStore((s) => s.liveMode);
 	const surfaced = useVoiceSessionStore((s) => s.surfaced);
 	/**
 	 * The paired device holding the floor, or null for this machine's own
@@ -223,6 +242,8 @@ export function VoiceHud({
 	const [waitPickerOpen, setWaitPickerOpen] = useState(false);
 
 	const scope = useVoiceScope(theme);
+	const sentNotice = useVoiceSentNotice();
+	const pendingTabs = useVoicePendingTabs();
 	const workingElsewhere = useVoiceWorkingElsewhere(theme, scope.agentSessionId);
 	// `HTMLElement`, not `HTMLDivElement`: the collapsed form is a button, and the
 	// clamp measures whichever one is currently mounted.
@@ -674,7 +695,7 @@ export function VoiceHud({
 					void setHoldWhileBusy(command.enabled);
 					break;
 				case 'set-force-send':
-					void window.maestro.voice.setForceSend(command.enabled);
+					setForceSend(command.enabled);
 					break;
 				case 'set-input':
 					void localInputDevices.select(command.deviceId);
@@ -759,7 +780,11 @@ export function VoiceHud({
 		visualState === 'thinking' && workingElsewhere
 			? voiceThinkingLabel(workingElsewhere.label)
 			: voiceHudStateLabel(visualState, { wakeWait, dictating });
-	const stateLabel = remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel;
+	const stateLabel = withLiveMark(
+		remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel,
+		liveMode
+	);
+	const stateLine = sentNotice ? `${stateLabel} · ${sentNotice}` : stateLabel;
 	const placement = position ?? { top: 0, left: 0 };
 
 	/*
@@ -845,7 +870,7 @@ export function VoiceHud({
 								)}
 							</div>
 							<div className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
-								{stateLabel}
+								{stateLine}
 							</div>
 						</div>
 						{visualState === 'speaking' && speech && (
@@ -1048,7 +1073,11 @@ export function VoiceHud({
 							className="px-3 py-2 text-xs border-t select-text"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
-							<div style={{ color: theme.colors.accent }}>Session is busy, send is pending.</div>
+							<div className="truncate" style={{ color: theme.colors.accent }}>
+								{pendingTabs.length
+									? `Waiting for ${pendingTabs.join(', ')} to be free.`
+									: 'Session is busy, send is pending.'}
+							</div>
 							<div style={{ color: theme.colors.textDim }}>Feel free to keep adding to it.</div>
 							<div className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap">
 								{sendState.pending.map((item) => item.text).join('\n\n')}
@@ -1076,8 +1105,7 @@ export function VoiceHud({
 							checked={forceSendAllowed && sendState.forceSend}
 							disabled={!active || !forceSendAllowed}
 							onChange={(value) => {
-								if (!relayCommand({ type: 'set-force-send', enabled: value }))
-									void window.maestro.voice.setForceSend(value);
+								if (!relayCommand({ type: 'set-force-send', enabled: value })) setForceSend(value);
 							}}
 						/>
 					</div>
@@ -1115,7 +1143,7 @@ export function VoiceHud({
 				/>
 			}
 			title={`${scope.label}${scope.tabLabel ? ` / ${scope.tabLabel}` : ''}`}
-			subtitle={stateLabel}
+			subtitle={stateLine}
 			onClose={handleClose}
 			closeLabel="Return to voice dock (Esc)"
 			actions={

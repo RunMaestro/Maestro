@@ -3,15 +3,23 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { getHistoryManager } from '../../history-manager';
 import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { isAgentDormant } from '../../../shared/agentVisibility';
+import type { SynopsisProviderChoice } from '../../../shared/directorNotesProvider';
 
 export function registerDirectorNotesCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'getProcessManager' | 'sessionsStore' | 'settingsStore'>
+	deps: Pick<
+		WebServerFactoryDependencies,
+		'getProcessManager' | 'getAgentDetector' | 'sessionsStore' | 'settingsStore'
+	>
 ): void {
-	const { getProcessManager, sessionsStore, settingsStore } = deps;
+	const { getProcessManager, getAgentDetector, sessionsStore, settingsStore } = deps;
 
 	server.registerCallbacks({
-		generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) => {
+		generateDirectorNotesSynopsis: async (
+			lookbackDays: number,
+			provider: string,
+			remoteCaller: boolean
+		) => {
 			// Same refusal the desktop IPC handler makes: a switched-off feature
 			// spawns no synopsis agent, whoever asks.
 			if (!isEncoreFeatureEnabled(settingsStore, 'directorNotes')) {
@@ -31,10 +39,25 @@ export function registerDirectorNotesCallbacks(
 				};
 			}
 
-			const { AgentDetector } = await import('../../agents');
+			// The app's own detector, not a new one: it carries the custom binary paths
+			// from the agent configs, so the CLI runs the binary the desktop runs.
+			const agentDetector = getAgentDetector();
+			if (!agentDetector) {
+				return {
+					success: false,
+					synopsis: '',
+					error: 'Agent detector not available',
+				};
+			}
+
 			const { getAgentConfigsStore } = await import('../../stores');
-			const { generateDirectorNotesSynopsis, readConfiguredIdealEndState } =
-				await import('../../utils/director-notes-synopsis');
+			const {
+				generateDirectorNotesSynopsis,
+				readConfiguredIdealEndState,
+				readConfiguredSynopsisOverrides,
+				readSynopsisDigests,
+			} = await import('../../utils/director-notes-synopsis');
+			const providerChoice = provider as SynopsisProviderChoice;
 
 			// Build session name map, excluding dormant agents (Pianola with its flag off).
 			const storedSessions = sessionsStore.get('sessions', []) as Array<{
@@ -55,14 +78,20 @@ export function registerDirectorNotesCallbacks(
 
 			return generateDirectorNotesSynopsis({
 				lookbackDays,
-				provider: provider as any,
+				provider: providerChoice,
+				...readConfiguredSynopsisOverrides(settingsStore, providerChoice),
 				processManager,
-				agentDetector: new AgentDetector(),
+				agentDetector,
 				agentConfigsStore: getAgentConfigsStore(),
 				historyManager: getHistoryManager(),
 				sessionNameMap,
 				excludeSessionIds: dormantIds,
 				idealEndState: readConfiguredIdealEndState(settingsStore),
+				computerHistoryDigests: await readSynopsisDigests({
+					settingsStore,
+					lookbackDays,
+					remoteCaller,
+				}),
 				parseNarrative: false,
 				emptyResponseError: 'Agent returned an empty response.',
 				log: false,

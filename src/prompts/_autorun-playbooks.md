@@ -218,13 +218,23 @@ This enables exploration via Maestro's DocGraph viewer and tools like Obsidian.
 
 ### Goal-Driven Auto Run (no checklist)
 
-Everything above describes **Spec-Driven** runs (checklist documents). **Goal-Driven** mode is the alternative: instead of authoring a document, you give the engine a single free-text **goal** and optional **exit criteria**, and it spawns a fresh agent each iteration that makes one increment of real progress, self-reports how far along it is, and exits. The next iteration picks up from there, until the goal is reached, the agent declares a deadlock, an iteration cap is hit, or progress stalls. There are no documents and no `- [ ]` tasks.
+Everything above describes **Spec-Driven** runs (checklist documents). **Goal-Driven** mode is the alternative: instead of authoring a document, you give the engine a single free-text **goal** and optional **exit criteria**, and it spawns a fresh agent each iteration that makes one increment of real progress, self-reports how far along it is, and exits. The next iteration picks up from there, until the goal is reached, the agent declares a deadlock, an iteration cap is hit, progress stalls, or the verify command keeps failing the same way. There are no documents and no `- [ ]` tasks.
 
 Choose Goal-Driven when the user describes an open-ended objective ("keep improving X until Y", "research Z thoroughly", "get test coverage above 90%") rather than a concrete list of steps. There is nothing to author - launch it directly via the CLI:
 
 ```bash
-{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--max-iterations <n> | --persist <window>]
+{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "<the goal in plain language>" [--exit-criteria "<what done looks like; when to declare a deadlock>"] [--verify "<command>"] [--max-iterations <n> | --persist <window>]
 ```
+
+**Exit criteria guide the agent. The verify command is what Maestro enforces.** Without `--verify`, the run ends when the agent says it is done, whatever the exit criteria say. With it, Maestro runs the command in the agent's working directory on each completion claim: exit code 0 ends the run, anything else goes back to the agent as the next iteration's input, and the same failure twice in a row stops the run. **When a command can check "done", pass it as `--verify`, not as prose in `--exit-criteria`.** Chain checks with `&&`, on one line:
+
+```bash
+{{MAESTRO_CLI_PATH}} goal-run {{AGENT_ID}} "Fix the failing auth tests" --verify "npm run lint && npm test"
+```
+
+Try the command first with `{{MAESTRO_CLI_PATH}} goal-verify {{AGENT_ID}} "<command>"`. It should fail now. If it already passes, it proves nothing about the work, so pick a stricter one. With `--verify`, a headless `goal-run` exits 0 only when the run completed and the check passed, 130 when stopped with Ctrl+C, and 1 for every other ending, a `persisted` run included (even though its `goal_complete` event says `success: true`). Without it, the exit code is 0 for every one of those endings, and still 130 for Ctrl+C and 1 for a run that could not start or broke off with an error. With `--visible`, the exit code only says whether the run started (3 when Maestro is not running).
+
+With `--persist`, no check ends the run while the window is open: each result, pass or fail, goes to the next iteration, and the last one decides whether the run ends as `completed` or `persisted` when the window closes.
 
 Omit `--max-iterations` to run until the goal is reached or a deadlock is detected (infinite). Pass `--persist <6h|12h|18h|1d..7d>` only when the user asks the run to keep going for a period of time whatever the agent reports: it ignores completions, deadlocks and stalls until the window closes. Useful flags: `--json` for machine-parseable event output, `--verbose` to echo each iteration's prompt, `--no-history` to skip history entries. As with Spec-Driven runs, always pass the agent id so the run targets you, and **never** pursue the goal yourself in chat - launching via `goal-run` is the only correct path so the engine drives it, the UI shows progress, and each iteration gets fresh-context isolation.
 

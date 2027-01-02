@@ -41,6 +41,7 @@ import { steerMirrorQueuedItem } from './peerMirror';
 import { broadcastUserInput } from './userInputBroadcast';
 import {
 	describeSteerBlocked,
+	findQueueTargetTab,
 	getSteerEligibility,
 	recoverQueuedItem,
 } from '../utils/executionQueue';
@@ -147,7 +148,7 @@ function labelFor(sessionId: string, tabId: string, provider?: Session['toolType
 }
 
 /** Apply `fn` to the logs of the tab `tabId`, live or orphaned (closed mid-turn). */
-function mapTabLogs(
+export function mapTabLogs(
 	session: Session,
 	tabId: string,
 	fn: (logs: LogEntry[]) => LogEntry[]
@@ -199,7 +200,8 @@ function steeredLogEntry(item: QueuedItem): LogEntry {
  */
 function announceSteerBubble(sessionId: string, tabId: string, entryId: string): void {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const entry = session?.aiTabs.find((t) => t.id === tabId)?.logs.find((l) => l.id === entryId);
+	const tab = session && findQueueTargetTab(session, tabId);
+	const entry = tab?.logs.find((l) => l.id === entryId);
 	if (entry?.source !== 'user') return;
 	broadcastUserInput(
 		{ sessionId, tabId, inputMode: 'ai', entry: { ...entry, source: 'user' } },

@@ -45,7 +45,12 @@ export function QuickChatSpeedSettings({
 		provider,
 		agent && getSessionSshRemoteId(agent),
 		undefined,
-		agent
+		agent,
+		{
+			// The model these turns run, so a per-model effort list is that model's.
+			model:
+				(provider && resolveQuickChatTurnSettings(provider, settings).model) || agent?.customModel,
+		}
 	);
 	if (!agent || !provider) return null;
 

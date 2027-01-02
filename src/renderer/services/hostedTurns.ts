@@ -22,6 +22,7 @@ import type { ClosedTabTarget } from '../../shared/closedTabCommands';
  */
 
 import { joinPath } from '../../shared/formatters';
+import { goalVerifyCommandField } from '../../shared/goalDriven/goalVerification';
 import {
 	hostedPointer,
 	peerOfHostedPointer,
@@ -56,7 +57,7 @@ import {
 } from '../stores/sessionStore';
 import type { AITab, LogEntry, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
 import { mirrorTab } from '../utils/peerMirrorView';
-import type { HostTabEdit } from '../utils/hostedSession';
+import { sameImages, type HostTabEdit } from '../utils/hostedSession';
 import { normalizeMessagePins, sameMessagePins, type MessagePin } from '../../shared/messagePins';
 import { appendBlockToDraft } from '../utils/quoteSelection';
 import { closeTab, focusAiTabInSession, insertAiTabAtUnifiedIndex } from '../utils/tabHelpers';
@@ -90,6 +91,7 @@ import {
 	watchHostedHistoryCommand,
 	watchHostedTurnSynopsis,
 } from './historyEntryToast';
+import type { ConsultChain } from '../../shared/consultBudget';
 import { sentFromFields } from './thisComputer';
 
 export interface HostedTarget {
@@ -875,6 +877,68 @@ export async function startHostedConversation(
 	return null;
 }
 
+/** A message whose receipt was lost, so the host may have it (`mayHaveBeenDone()`). */
+interface UnconfirmedSend {
+	entryId: string;
+	text: string;
+	images: readonly string[];
+	at: number;
+}
+/** The unconfirmed messages of each host tab, by `hostTabKey()`. */
+const unconfirmedSends = new Map<string, UnconfirmedSend[]>();
+/** How long the same words sent again are taken as that message, not as a new one. */
+export const UNCONFIRMED_SEND_MS = 10 * 60_000;
+
+/** Forget the unconfirmed messages of a tab that `settled` names. */
+function settleUnconfirmed(key: string, settled: (sent: UnconfirmedSend) => boolean): void {
+	const left = (unconfirmedSends.get(key) ?? []).filter((sent) => !settled(sent));
+	if (left.length > 0) unconfirmedSends.set(key, left);
+	else unconfirmedSends.delete(key);
+}
+
+/**
+ * Remember a message whose receipt was lost. Dropped on its own when it expires, since its tab may
+ * never send again and the record holds the message's images.
+ */
+function rememberUnconfirmed(key: string, sent: UnconfirmedSend): void {
+	const { entryId, at } = sent;
+	settleUnconfirmed(key, (other) => other.entryId === entryId);
+	unconfirmedSends.set(key, [...(unconfirmedSends.get(key) ?? []), sent]);
+	// The id and time only: a message settled before then must not stay in memory for its timer.
+	setTimeout(
+		() => settleUnconfirmed(key, (other) => other.entryId === entryId && other.at === at),
+		UNCONFIRMED_SEND_MS
+	);
+}
+
+/**
+ * The entry id a message must go out under when it is one of the tab's unconfirmed ones sent again:
+ * the host knows the id and never runs that message twice. Undefined for any other message, and
+ * once the tab shows the first copy, since the same words after that are a new message. Read by a
+ * send, and by a message kept while the host is away (`keepTurnForHost()`).
+ */
+export function unconfirmedEntryId(
+	session: Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>,
+	tabId: string,
+	text: string,
+	images: readonly string[]
+): string | undefined {
+	const target = hostedTargetOf(session);
+	if (!target) return undefined;
+	const key = hostTabKey(target, tabId);
+	if (!unconfirmedSends.has(key)) return undefined;
+	const shown = new Set(
+		selectSessionById(session.id)(useSessionStore.getState())
+			?.aiTabs.find((tab) => tab.id === tabId)
+			?.logs.map((entry) => entry.id)
+	);
+	const now = Date.now();
+	settleUnconfirmed(key, (sent) => now - sent.at > UNCONFIRMED_SEND_MS || shown.has(sent.entryId));
+	return unconfirmedSends
+		.get(key)
+		?.find((sent) => sent.text === text && sameImages(sent.images, images))?.entryId;
+}
+
 /**
  * Draw a sent message in its tab at once, as a local send draws it, and return its id. The host
  * writes the message under this id (`TurnInput.entryId`), so its copy takes the bubble's place
@@ -885,10 +949,11 @@ function drawSentBubble(
 	tabId: string,
 	text: string,
 	images: readonly string[],
-	originHost: string | undefined
+	originHost: string | undefined,
+	entryId: string = generateId()
 ): string {
 	const bubble: LogEntry = {
-		id: generateId(),
+		id: entryId,
 		timestamp: Date.now(),
 		source: 'user',
 		text,
@@ -900,12 +965,14 @@ function drawSentBubble(
 	return bubble.id;
 }
 
-/** Take back a bubble `drawSentBubble()` drew, for a message no turn started for. */
+/**
+ * Take back a bubble `drawSentBubble()` drew, for a message no turn started for. Never the host's
+ * own copy of it, which has the same id and may have taken its place already.
+ */
 function eraseSentBubble(sessionId: string, tabId: string, bubbleId: string): void {
+	const drawnHere = (entry: LogEntry) => entry.id === bubbleId && entry.sentToHost === true;
 	updateAiTab(sessionId, tabId, (tab) =>
-		tab.logs.some((entry) => entry.id === bubbleId)
-			? { ...tab, logs: tab.logs.filter((entry) => entry.id !== bubbleId) }
-			: tab
+		tab.logs.some(drawnHere) ? { ...tab, logs: tab.logs.filter((entry) => !drawnHere(entry)) } : tab
 	);
 }
 
@@ -1023,6 +1090,10 @@ export async function sendHostedTurn(
 		entryId?: string;
 		/** The computer that sent it, when this one only passes it on (`QueuedItem.originHost`). */
 		originHost?: string;
+		/** No person typed it (`QueuedItem.automated`): the host leaves the nudge off. */
+		automated?: boolean;
+		/** The consult chain it was dispatched in (`QueuedItem.consultChain`), which the host keeps. */
+		consultChain?: ConsultChain;
 	} = {}
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
@@ -1065,10 +1136,19 @@ export async function sendHostedTurn(
 	// Not a slash command: the host may run or expand it under an entry of its own, and a bubble no
 	// host entry replaces would stay drawn twice.
 	const builtin = parseMaestroBuiltinCommand(text, session.toolType);
+	const sendKey = hostTabKey(target, hostTabId as string);
 	const sentBubbleId =
 		opts.entryId || opts.held || text.trimStart().startsWith('/')
 			? undefined
-			: drawSentBubble(session.id, hostTabId as string, text, images, opts.originHost);
+			: drawSentBubble(
+					session.id,
+					hostTabId as string,
+					text,
+					images,
+					opts.originHost,
+					unconfirmedEntryId(session, hostTabId as string, text, images)
+				);
+	const entryId = opts.entryId ?? sentBubbleId;
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.
@@ -1105,16 +1185,30 @@ export async function sendHostedTurn(
 		{
 			...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
-			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
+			...(entryId ? { entryId } : {}),
 			...(opts.originHost ? { originHost: opts.originHost } : {}),
+			...(opts.automated ? { automated: true } : {}),
+			...(opts.consultChain ? { consultChain: opts.consultChain } : {}),
 		},
 		opts.onHostUnavailable,
-		opts.onRefused
+		(message, answer) => {
+			if (sentBubbleId && mayHaveBeenDone(answer)) {
+				rememberUnconfirmed(sendKey, { entryId: sentBubbleId, text, images, at: Date.now() });
+			}
+			opts.onRefused?.(message);
+		}
 	);
+	if (receipt) {
+		settleUnconfirmed(sendKey, (sent) => sent.entryId === entryId);
+	}
 	// Only a turn that started keeps the bubble: the host writes the message under its id, and that
-	// copy takes its place. Queued, the host's queue card shows it, as a local queued message is a
+	// copy takes its place. A message the host already had (its first receipt was lost) is there too. Queued, the host's queue card shows it, as a local queued message is a
 	// card until it runs. Refused, the caller keeps the draft or a kept bubble of its own.
-	if (sentBubbleId && receipt?.status !== 'started') {
+	const onHostTranscript =
+		receipt?.status === 'started' ||
+		receipt?.status === 'answered' ||
+		receipt?.status === 'retrying';
+	if (sentBubbleId && !onHostTranscript) {
 		eraseSentBubble(session.id, hostTabId as string, sentBubbleId);
 	}
 	// Spent here once the host took the turn, as a local send spends it at spawn. A refused send
@@ -1616,6 +1710,7 @@ export async function startHostedAutoRun(
 			launch: {
 				goal: goal.goal,
 				...(goal.exitCriteria.trim() ? { exitCriteria: goal.exitCriteria } : {}),
+				...goalVerifyCommandField(goal.verifyCommand),
 				maxIterations: goal.maxIterations,
 				...(typeof goal.persistHours === 'number' ? { persistHours: goal.persistHours } : {}),
 				...(config.model ? { model: config.model } : {}),

@@ -55,6 +55,7 @@ describe('parseAutoRunBroadcastState', () => {
 			loopEnabled: true,
 			loopIteration: 1,
 			initialCompletedTasks: 0,
+			currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
 		};
 		expect(parseAutoRunBroadcastState(frame)).toEqual(frame);
 	});
@@ -67,6 +68,7 @@ describe('parseAutoRunBroadcastState', () => {
 				documents: ['a', 3, null],
 				startTime: Number.NaN,
 				errorMessage: '',
+				currentTurn: { model: 7, effort: 'low' },
 				pendingDelegations: [{ callbackId: 'c1' }, 'x'],
 			})
 		).toEqual({
@@ -75,6 +77,7 @@ describe('parseAutoRunBroadcastState', () => {
 			completedTasks: 0,
 			currentTaskIndex: 0,
 			documents: ['a'],
+			currentTurn: { effort: 'low' },
 			pendingDelegations: [],
 		});
 	});

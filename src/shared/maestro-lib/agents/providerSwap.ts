@@ -486,8 +486,15 @@ export function projectTabProvider<
 	);
 	const cleared = Object.fromEntries(PROVIDER_OVERRIDE_KEYS.map((key) => [key, undefined]));
 	const foreign = provider !== resolveTabProvider(undefined, agent);
+	const waiting = (tab as { pendingProviderHandoff?: { toProvider?: string } } | undefined)
+		?.pendingProviderHandoff;
 	const projectedTab = tab
-		? { ...switchTabProvider(tab, resolveTabProvider(tab, agent), provider), tabProvider: provider }
+		? {
+				...switchTabProvider(tab, resolveTabProvider(tab, agent), provider),
+				tabProvider: provider,
+				// Text that waits for this provider goes with its turn; a real switch drops it.
+				...(waiting?.toProvider === provider && { pendingProviderHandoff: waiting }),
+			}
 		: undefined;
 	const tabs = (agent as A & { aiTabs?: Array<ProviderSwitchTab & { id?: string }> }).aiTabs;
 	return {

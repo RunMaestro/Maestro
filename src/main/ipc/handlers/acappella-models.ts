@@ -106,7 +106,8 @@ const requireEnabled = requireACappellaEnabled;
  * stale "not ready" is a disabled button nobody can explain.
  */
 export async function readVoiceReadiness(
-	settingsStore: ACappellaModelsHandlerDependencies['settingsStore']
+	settingsStore: ACappellaModelsHandlerDependencies['settingsStore'],
+	options: { remoteMicrophone?: boolean } = {}
 ): Promise<VoiceReadiness> {
 	const stored = (settingsStore.get('acappella', {}) ?? {}) as { handsFree?: unknown };
 	// No `hasApiKey` override: keys live in the OS keychain, never in settings, so
@@ -114,6 +115,7 @@ export async function readVoiceReadiness(
 	return resolveVoiceReadiness({
 		settings: readVoiceProviderSettings(settingsStore),
 		handsFreeEnabled: stored.handsFree === true,
+		remoteMicrophone: options.remoteMicrophone,
 	});
 }
 

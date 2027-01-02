@@ -6,6 +6,7 @@
  * settingsAnnotatorSlice.ts for that pattern).
  */
 
+import { RELAY_PLUGIN_ID } from '../../../shared/plugins/relay-identity';
 import type { SearchableSetting } from './searchableSettings';
 
 export const ENCORE_SETTINGS: SearchableSetting[] = [
@@ -416,6 +417,17 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-director-notes-computer-history',
+		requiresEncore: 'computerHistory',
+		encoreTile: 'directorNotes',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: "Use Computer History in the AI Overview (Director's Notes)",
+		description:
+			'Let the synopsis provider read your Computer History digests for a more informed AI Overview (off by default)',
+		keywords: ['computer history', 'digests', 'outside maestro', 'director', 'notes', 'privacy'],
+	},
+	{
 		id: 'encore-pianola',
 		tab: 'encore',
 		tabLabel: 'Plugins',
@@ -611,6 +623,51 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'a cappella',
 			'voice',
 			'operator',
+		],
+	},
+	{
+		id: 'encore-a-cappella-live-mode',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode',
+		description:
+			'What you say in Conductor and Agent mode goes to one ongoing OpenAI conversation, which can hand work to your agents',
+		keywords: ['live mode', 'conversation', 'realtime', 'openai', 'talk', 'a cappella', 'voice'],
+	},
+	{
+		id: 'encore-a-cappella-live-model',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode model',
+		description:
+			'The OpenAI Realtime model that answers in live mode. Shown while live mode is on.',
+		keywords: [
+			'live mode model',
+			'gpt-realtime-2.1',
+			'mini',
+			'realtime model',
+			'a cappella',
+			'voice',
+		],
+	},
+	{
+		id: 'encore-a-cappella-live-limit',
+		requiresEncore: 'aCappella',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Live mode limit per session',
+		description:
+			'What live mode may spend in one voice session before it ends itself. Shown while live mode is on.',
+		keywords: [
+			'live mode limit',
+			'spending limit',
+			'cost',
+			'budget',
+			'dollars',
+			'a cappella',
+			'voice',
 		],
 	},
 	{
@@ -1960,6 +2017,36 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 			'install',
 			'uninstall',
 			'alpha',
+		],
+	},
+	{
+		id: 'general-relay-archive',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Hide finished Discord chats',
+		description:
+			'Hours after a Relay task is marked done before its tab is hidden (24 by default, 0 never hides)',
+		requiresEncore: 'plugins',
+		requiresPlugin: RELAY_PLUGIN_ID,
+		keywords: [
+			'relay',
+			'discord',
+			'archive',
+			'conversation',
+			'inactivity',
+			'24 hours',
+			'drafts',
+			'unread',
+			'starred',
+			'selected',
+			'queued',
+			'running',
+			'history',
+			'provider context',
+			'relay conversation archive',
+			'marked done',
+			'hide',
+			'thread',
 		],
 	},
 ];

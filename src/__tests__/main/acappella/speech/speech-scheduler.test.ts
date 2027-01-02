@@ -232,6 +232,45 @@ describe('SpeechScheduler', () => {
 		expect(h.sentences.map((s) => s.text)).toEqual(['One.', 'Two.', 'Three.']);
 	});
 
+	it('opens a long sentence on its first clause, and hands each piece what came before', async () => {
+		const tts = fakeTts();
+		const speak = vi.spyOn(tts, 'speak');
+		const h = harness({ tts, maxSentencesPerTurn: 2 });
+		const rest = 'and every test in the auth folder passes now that the clock drift is gone.';
+		h.scheduler.begin('u1');
+		h.scheduler.push(`I fixed the token check, ${rest} `);
+		h.scheduler.push('Two files changed, both in auth. ');
+		h.scheduler.close();
+		const result = await h.scheduler.drained();
+
+		expect(speak.mock.calls.map(([text, options]) => [text, options.previousText])).toEqual([
+			['I fixed the token check,', undefined],
+			[rest, 'I fixed the token check,'],
+			['Two files changed, both in auth.', `I fixed the token check, ${rest}`],
+		]);
+		// The opening is half a sentence, so it spends none of the cap.
+		expect(result?.capped).toBe(false);
+	});
+
+	it('keeps a short sentence whole, because a cut would only add a seam', async () => {
+		const h = harness();
+		h.scheduler.begin('u1', 'It hit an error: exit code 1.');
+		h.scheduler.close();
+		await h.scheduler.drained();
+		expect(h.tts.requested).toEqual(['It hit an error: exit code 1.']);
+	});
+
+	it('starts rendering a sentence that arrives while another is still rendering', async () => {
+		const tts = fakeTts({ manual: true });
+		const h = harness({ tts });
+		h.scheduler.begin('u1');
+		h.scheduler.pushSentence('One.');
+		await settle();
+		h.scheduler.pushSentence('Two.');
+		expect(h.tts.requested).toEqual(['One.', 'Two.']);
+		h.scheduler.cancel();
+	});
+
 	it('wraps up out loud when the per-turn cap is reached', async () => {
 		const h = harness({ maxSentencesPerTurn: 2 });
 		h.scheduler.begin('u1');

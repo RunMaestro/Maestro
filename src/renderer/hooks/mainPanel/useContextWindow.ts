@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { calculateContextDisplay, resolveGaugeTokenStats } from '../../utils/contextUsage';
 import { resolveConfiguredContextWindow } from '../../utils/contextWindowResolver';
-import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
+import { resolveContextWindow } from '../../../shared/contextWindowPrecedence';
 import { projectTabProvider, resolveTurnProvider } from '../../utils/providerTabSessions';
 import type { Session, AITab } from '../../types';
 
@@ -104,7 +104,7 @@ export function useContextWindow(activeSession: Session | null, activeTab: AITab
 		// Measure the occupancy snapshot when the provider attached one, not the
 		// turn's summed token spend (#1782).
 		const result = calculateContextDisplay(
-			resolveGaugeTokenStats(activeTab.usageStats, provider),
+			resolveGaugeTokenStats(activeTab.usageStats),
 			activeTabContextWindow,
 			provider,
 			fallbackUsage

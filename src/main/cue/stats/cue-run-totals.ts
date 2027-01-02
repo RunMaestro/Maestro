@@ -15,6 +15,7 @@ import type { CueStatsTotals } from '../../../shared/cue-stats-types';
 import type { CueStatsEventRecord } from '../cue-db';
 import type { UsageStats } from '../../../shared/types';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { storedReportedInputTokens } from '../../../shared/modelUsage';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type { CueRunAttribution } from './cue-run-attribution';
 import type { SessionTokenSummary } from './cue-token-accessor';
@@ -158,7 +159,7 @@ export function eventRunTotals(
 		agentRunCount: event.providerSessionId ? 1 : 0,
 		totalDurationMs: durationMs ?? 0,
 		timedRunCount: durationMs == null ? 0 : 1,
-		totalInputTokens: tokens?.inputTokens ?? 0,
+		totalInputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 		totalOutputTokens: tokens?.outputTokens ?? 0,
 		totalCacheReadTokens: tokens?.cacheReadTokens ?? 0,
 		totalCacheCreationTokens: tokens?.cacheCreationTokens ?? 0,
@@ -194,6 +195,7 @@ function streamUsageFallback(
 		usage.outputTokens,
 		usage.cacheReadInputTokens,
 		usage.cacheCreationInputTokens,
+		usage.inputCacheWriteTokens,
 	];
 	if (counts.some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return null;
 	// Legacy Cue conversion used `costUsd || 0` and discarded accounting.
@@ -223,6 +225,7 @@ function streamUsageFallback(
 		outputTokens: usage.outputTokens ?? 0,
 		cacheReadTokens: usage.cacheReadInputTokens ?? 0,
 		cacheCreationTokens: usage.cacheCreationInputTokens ?? 0,
+		inputCacheWriteTokens: usage.inputCacheWriteTokens ?? 0,
 		costUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
 		...(accounting ? { accounting } : {}),
 		windowStartMs: event.createdAt,

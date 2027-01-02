@@ -580,6 +580,18 @@ describe('search utils', () => {
 			expect(bolded).toBe('Swe');
 		});
 
+		it('keeps the highlight aligned after an emoji', () => {
+			const indices = new Set(fuzzyMatchWithIndices('🚧 acappella', 'aca'));
+			const { container } = render(
+				React.createElement('div', null, renderFuzzyHighlight('🚧 acappella', indices))
+			);
+			const bolded = Array.from(container.querySelectorAll('span'))
+				.filter((el) => el.style.fontWeight === '700')
+				.map((el) => el.textContent)
+				.join('');
+			expect(bolded).toBe('aca');
+		});
+
 		it('honors caller-supplied styles', () => {
 			const { container } = render(
 				React.createElement(

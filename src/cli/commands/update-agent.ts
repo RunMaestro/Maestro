@@ -77,7 +77,7 @@ import {
 	type SshFlagOptions,
 } from '../services/agent-setting-flags';
 import { failCommand, failFromError } from '../services/session-command';
-import { resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { parseCliBool, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
@@ -122,6 +122,7 @@ interface UpdateAgentOptions extends PeerFlagOptions, AgentSettingFlagOptions, S
 	migration?: 'plan' | 'apply' | 'status' | 'recover' | 'rollback';
 	migrationPlan?: string;
 	translationResource?: string[];
+	browserTunnel?: string;
 	projectResources?: boolean;
 	json?: boolean;
 }
@@ -156,6 +157,9 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	}
 	if (options.kind !== undefined) {
 		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
+	}
+	if (options.browserTunnel !== undefined) {
+		refused.push('--browser-tunnel (it decides how browser tabs load on this machine)');
 	}
 	if (options.archive || options.unarchive) {
 		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
@@ -193,14 +197,22 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 }
 
 /**
- * The shared setting flags' patch plus the flag only `update-agent` takes:
- * `--control-mode`. Sent as given; the app and a host both store `current` as
+ * The shared setting flags' patch plus the flags only `update-agent` takes.
+ * `--control-mode` is sent as given; the app and a host both store `current` as
  * an unset field, as Edit Agent does.
  */
 function buildUpdateConfigPatch(options: UpdateAgentOptions): Record<string, unknown> | undefined {
-	const patch = buildConfigPatch(options);
-	if (options.controlMode === undefined) return patch;
-	return { ...patch, harnessControlMode: parseControlMode(options.controlMode) };
+	const patch: Record<string, unknown> = { ...buildConfigPatch(options) };
+	if (options.controlMode !== undefined) {
+		patch.harnessControlMode = parseControlMode(options.controlMode);
+	}
+	if (options.browserTunnel !== undefined) {
+		// On is the default and is stored as unset.
+		patch.remoteBrowserTunnel = parseCliBool(options.browserTunnel, '--browser-tunnel')
+			? null
+			: false;
+	}
+	return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
 /** The host's `AgentPatch` field for each key `buildConfigPatch()` writes. */
@@ -284,7 +296,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 
 	if (configPatch === undefined && cwd === undefined && provider === undefined) {
 		failCommand(
-			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --browser-tunnel, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -399,6 +411,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		worktreePeerAccess: 'Worktree family peers',
 		allPeerAccess: 'All agents as peers',
 		customModel: 'Model',
+		remoteBrowserTunnel: 'Browser tunnel',
 		customEffort: 'Effort',
 		cyberAccessProgram: 'Cyber access program',
 		customContextWindow: 'Context window',
@@ -419,8 +432,10 @@ function printConfigLines(config: Record<string, unknown>): void {
 		// `--context-window` and printing it just adds noise (finding AD1).
 		if (key === 'contextWindowSource') continue;
 		const label = labels[key] ?? key;
-		// A cleared transport is not "unset", it is the default transport.
-		if (key === 'codexTransport') {
+		if (key === 'remoteBrowserTunnel') {
+			console.log(`  ${label}: ${value === false ? 'off' : 'on (default)'}`);
+			// A cleared transport is not "unset", it is the default transport.
+		} else if (key === 'codexTransport') {
 			console.log(`  ${label}: ${value ?? 'exec'}`);
 		} else if (key === 'runOn') {
 			// A cleared target is not "unset", it is the provider's own model.
@@ -519,7 +534,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --browser-tunnel, --bookmark, --provider, --env, --env-park, --additional-dir, --retry-on-availability, --gateway-url, --proxy-mode, --proxy-retrieval, --model-source, --tier, --background-requests, --system-one, --peer, --group-peers). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}

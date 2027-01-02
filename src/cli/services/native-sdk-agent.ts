@@ -26,6 +26,7 @@ import { readAgentConfig } from './storage';
 import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/providers/copilot-runtime';
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
+import { splitCopilotInput } from '../../shared/copilotTokenUsage';
 import { acpStdioStream } from '../../main/process-manager/spawners/acp-stdio';
 import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
 import {
@@ -278,6 +279,7 @@ function settleNativeResult(
 		agentSessionId: capture.sessionId,
 		usageStats: capture.usage,
 		servedModel: capture.servedModel,
+		usedTools: capture.usedTools,
 		strictEmptyAnswer: true,
 		answerOutranksBareExit: true,
 	});
@@ -597,13 +599,11 @@ async function spawnCopilotNative(
 					captureEvent(capture, parser, {
 						type: 'acp.usage',
 						usage: {
-							inputTokens: event.data.inputTokens,
+							...splitCopilotInput(event.data),
 							outputTokens: event.data.outputTokens,
-							cacheReadTokens: event.data.cacheReadTokens,
-							cacheCreationTokens: event.data.cacheWriteTokens,
 							reasoningTokens: event.data.reasoningTokens,
 							contextWindow: event.data.maxPromptTokens,
-							costUsd: event.data.cost,
+							// `event.data.cost` is the premium-request multiplier, not dollars.
 						},
 					});
 					break;

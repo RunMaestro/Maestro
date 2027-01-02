@@ -15,13 +15,13 @@ import type { AITab, Session, Theme } from '../../types';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { useModalStore } from '../../stores/modalStore';
 import {
 	externalSyncTabKey,
 	selectOmpRuntimeForTab,
 	selectRunningWorkCount,
 	useOmpWorkbenchStore,
 } from '../../stores/ompWorkbenchStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 
@@ -195,11 +195,7 @@ export const OmpMobileStudioNav = memo(function OmpMobileStudioNav({
 
 					<button
 						type="button"
-						onClick={() =>
-							runTool(() =>
-								useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
-							)
-						}
+						onClick={() => runTool(() => openCommandPalette())}
 						className="w-full min-h-[50px] px-3 py-2 rounded-xl flex items-center gap-3 text-left active:bg-[var(--studio-active,var(--bg-hover-wash))] transition-colors"
 						style={{ color: theme.colors.textMain }}
 					>

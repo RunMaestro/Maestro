@@ -29,6 +29,7 @@ import {
 } from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
 import { startGroupOnboarding } from '../services/groupLifecycle';
+import { refuseAgentOutsideHost } from '../services/attachedHost';
 
 /**
  * TTL for the pre-`git worktree add` dedup mark. Sized to comfortably outlast a
@@ -51,6 +52,7 @@ export async function spawnWorktreeAgentAndDispatch(
 	parentSession: Session,
 	config: BatchRunConfig
 ): Promise<string | null> {
+	if (refuseAgentOutsideHost()) return null;
 	if (isPairedStationSession(parentSession)) {
 		notifyToast({
 			color: 'orange',

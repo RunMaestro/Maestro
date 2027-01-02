@@ -3,7 +3,6 @@ import { collectHiddenGroupIds } from '../../utils/sidebarMembership';
 import { useShallow } from 'zustand/react/shallow';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import type { QuickAction, QuickActionsModalProps } from './types';
-import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import {
@@ -81,10 +80,14 @@ import { SearchPaletteModal } from '../ui/SearchPaletteModal';
 import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
+import { openQuickChat } from '../../services/openQuickChat';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { buildDelegationGraphCommands } from './commands/delegationGraphCommands';
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { buildRemoteAccessCommands } from './commands/remoteAccessCommands';
+import { buildSeasonReviewCommands } from './commands/seasonReviewCommands';
+import { canOpenSeasonReview } from '../../utils/seasonReviewAvailability';
 import { closeCurtains } from '../../services/curtains';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -119,6 +122,7 @@ import {
 import { buildStarredSessionCommands } from './commands/starredSessionCommands';
 import { buildFederationCommands } from './commands/federationCommands';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isAttachedToHost, requestTakeOverFromHost } from '../../services/attachedHost';
 import { useFederationStationStore } from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import {
@@ -406,9 +410,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			});
 	}, []);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
-	// Quick Chat is on by default, and only the Electron app has its window.
-	const quickChatAvailable =
-		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
+	// Quick Chat is on by default.
+	const quickChatAvailable = useSettingsStore((s) => s.encoreFeatures.quickChat !== false);
 	const isLifecycleOwner = useIsLifecycleOwner();
 	const restartMode = useRestartPendingStore((s) => s.mode);
 	const restartCommitted = useRestartPendingStore((s) => s.committed);
@@ -569,7 +572,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	}, [openModal]);
 
 	const inputRef = useRef<HTMLInputElement>(null);
-	const phone = usePhoneLayout();
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
 	const modalRef = useRef<HTMLDivElement>(null);
@@ -635,27 +637,26 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	}, [mode, initialMode, setQuickActionOpen]);
 
-	// Not on a phone. Focusing the field raises the iOS keyboard, which covers
-	// roughly the bottom half of a full-screen palette - so the list the user
-	// opened the palette to browse is buried before they have seen a single row,
-	// and the only way to reach it is to dismiss a keyboard they never asked for.
-	// A phone user taps the field when they want to filter; a desktop user is
-	// already typing, and there the keyboard costs nothing.
+	// On a phone too: the palette opens to be typed into, and the results stay
+	// visible and scrollable because the card shrinks to the room above the
+	// keyboard (`--maestro-viewport-height`). iOS raises the keyboard only for a
+	// focus() inside the tap, and this one runs after it, so every button that
+	// opens the palette goes through `openCommandPalette()`, which has the
+	// keyboard up before this field takes over.
 	// Only re-focus on subsequent mode/rename transitions to avoid duplicating
 	// the initial mount focus already scheduled by useFocusOnMount + Modal.
-	useFocusOnMount(inputRef, 0, !phone && !headless);
+	useFocusOnMount(inputRef, 0, !headless);
 	const didMountFocusRef = useRef(false);
 	useEffect(() => {
 		if (!didMountFocusRef.current) {
 			didMountFocusRef.current = true;
 			return;
 		}
-		if (phone) return;
 		const el = inputRef.current;
 		if (el && document.activeElement !== el) {
 			el.focus({ preventScroll: true });
 		}
-	}, [mode, renamingSession, renamingWindow, phone]);
+	}, [mode, renamingSession, renamingWindow]);
 
 	// Track scroll position to determine which items are visible.
 	// Items have variable height (subtext / runningInfo presence, plus LIVE/IDLE
@@ -817,6 +818,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			linkStationShortcut: shortcuts.linkFederationStation,
 			linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
 			requestUnlinkStation,
+			...(!isWebDesktop() && isLifecycleOwner && isAttachedToHost()
+				? { takeOverFromHost: requestTakeOverFromHost }
+				: {}),
 			setQuickActionOpen,
 		});
 	}, [
@@ -860,8 +864,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildQuickChatCommands({
 				quickChatAvailable,
+				inBrowser: isWebDesktop(),
 				hotkey: quickChatHotkey,
-				openQuickChat: () => void window.maestro.quickChat.window('show'),
+				openQuickChat,
 				setQuickActionOpen,
 			}),
 			...buildDelegationGraphCommands({
@@ -874,6 +879,20 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openAgentModals: () => useModalStore.getState().openModal('agentModals'),
 				setQuickActionOpen,
 				shortcut: shortcuts.agentModals,
+			}),
+			...buildRemoteAccessCommands({
+				available: !isWebDesktop(),
+				openRemoteControl: () => openModal('remoteControl'),
+				openRemoteAccess: () => openModal('remoteDesktopAccess'),
+				setQuickActionOpen,
+				remoteControlShortcut: shortcuts.remoteControl,
+				shortcut: shortcuts.remoteDesktopAccess,
+			}),
+			...buildSeasonReviewCommands({
+				available: canOpenSeasonReview(useSettingsStore.getState().encoreFeatures),
+				openSeasonReview: () => openModal('seasonReview'),
+				setQuickActionOpen,
+				shortcut: shortcuts.seasonReview,
 			}),
 			...buildCurtainsCommands({
 				closeCurtains: () => void closeCurtains(),
@@ -1929,6 +1948,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			minSize={{ width: 420, height: 320 }}
 			cardRef={modalRef}
 			initialFocusRef={inputRef}
+			focusOnPhone
 			customSearchBar={
 				<QuickActionsSearchBar
 					theme={theme}

@@ -79,9 +79,10 @@ import { GatewayUrlField } from '../../../shared/GatewayUrlField';
 import { ThemedSelect } from '../../../shared/ThemedSelect';
 import { TokenProxyModeField, tokenProxyModeBlocker } from '../../../shared/TokenProxyModeField';
 import { EnvVarList } from '../../../ui/EnvVarList';
+import { Disclosure } from '../../../ui/Disclosure';
 import { GhostIconButton } from '../../../ui/GhostIconButton';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
-import { CardDisclosure, CardRowTitle, CardWarning } from './CardParts';
+import { CardRowTitle, CardWarning } from './CardParts';
 import { LocalModelsProxyUsage } from './LocalModelsProxyUsage';
 import { TokenProxyHoldoutSetting } from './TokenProxyHoldoutSetting';
 import { SegmentedControl } from '../../../ui/SegmentedControl';
@@ -193,7 +194,7 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 						traffic through a proxy is your choice for each agent, and you are responsible for your
 						provider's terms.
 					</p>
-					<CardDisclosure theme={theme} title="How gateways work" testId="gateway-explainer">
+					<Disclosure theme={theme} title="How gateways work" testId="gateway-explainer">
 						<p className="opacity-70">
 							A gateway is an HTTP proxy, such as Headroom or LiteLLM, that an agent's requests go
 							through on the way to its provider. Maestro sets it as the provider's base-URL
@@ -208,7 +209,7 @@ export function LocalModelsGatewaySection({ theme }: LocalModelsGatewaySectionPr
 							block it changed. Choosing either one sets the agent's gateway to the proxy; Off
 							clears it.
 						</p>
-					</CardDisclosure>
+					</Disclosure>
 				</div>
 				<div className="space-y-2">
 					<div>

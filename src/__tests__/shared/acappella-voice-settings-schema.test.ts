@@ -138,6 +138,15 @@ describe('voiceSettingProblem', () => {
 		expect(DEFAULT_COMMANDS_IN_EVERY_MODE).toBe(true);
 	});
 
+	it('keeps live mode off, on the full model and at $20 until the user says otherwise', () => {
+		expect(voiceSettingDefault('controls.liveMode')).toBe(false);
+		expect(voiceSettingDefault('controls.liveModel')).toBe('gpt-realtime-2.1');
+		expect(voiceSettingDefault('controls.liveLimitUsd')).toBe(20);
+		expect(voiceSettingProblem('controls.liveModel', 'gpt-realtime-2.1-mini')).toBeNull();
+		expect(voiceSettingProblem('controls.liveModel', 'gpt-6-luna')).not.toBeNull();
+		expect(voiceSettingProblem('controls.liveLimitUsd', 0)).not.toBeNull();
+	});
+
 	it('takes the command-sounds switch as a boolean only, defaulting on', () => {
 		expect(voiceSettingProblem('controls.commandSounds', false)).toBeNull();
 		expect(voiceSettingProblem('controls.commandSounds', true)).toBeNull();

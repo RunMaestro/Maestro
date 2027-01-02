@@ -95,6 +95,23 @@ describe('VoiceProvidersPanel', () => {
 		expect(await screen.findByText('Audio is sent to OpenAI.')).toBeInTheDocument();
 	});
 
+	it('names OpenAI as soon as live mode is switched on, and warns about mini', async () => {
+		vi.mocked(window.maestro.settings.get).mockResolvedValue({
+			...storedBlob({ stt: 'whisper-local', tts: 'system-tts', brain: 'mock-brain' }),
+			controls: { liveModel: 'gpt-realtime-2.1-mini' },
+		});
+
+		render(<VoiceProvidersPanel theme={mockTheme} enabled />);
+
+		expect(await screen.findByText('Audio stays on this machine.')).toBeInTheDocument();
+		expect(screen.queryByText(/does not know what you heard/)).toBeNull();
+		fireEvent.click(screen.getByRole('switch', { name: 'Live mode' }));
+		expect(
+			await screen.findByText('Audio stays on this machine. Text is sent to OpenAI.')
+		).toBeInTheDocument();
+		expect(screen.getByText(/does not know what you heard/)).toBeInTheDocument();
+	});
+
 	it('distinguishes text leaving from audio leaving', async () => {
 		vi.mocked(window.maestro.settings.get).mockResolvedValue(
 			storedBlob({ stt: 'whisper-local', tts: 'elevenlabs-tts', brain: 'anthropic-brain' })

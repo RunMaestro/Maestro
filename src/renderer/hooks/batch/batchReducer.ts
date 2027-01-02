@@ -14,6 +14,7 @@
 import type { BatchRunState, AgentError, PlaybookStatus } from '../../types';
 import type { GoalExitReason, GoalLoopStats } from '../../../shared/goalDriven/types';
 import type { AutoRunPendingDelegation } from '../../../shared/autoRunDelegation';
+import type { AutoRunTurn } from '../../../shared/autoRunTurn';
 import {
 	transition,
 	canTransition,
@@ -221,6 +222,8 @@ export interface UpdateProgressPayload {
 	goalExitReason?: GoalExitReason;
 	// Delegated work the run is waiting on (both modes). `[]` clears it.
 	pendingDelegations?: AutoRunPendingDelegation[];
+	// What the turn being dispatched runs under (both modes).
+	currentTurn?: AutoRunTurn;
 }
 
 /**
@@ -408,6 +411,7 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 					...(payload.pendingDelegations !== undefined && {
 						pendingDelegations: payload.pendingDelegations,
 					}),
+					...(payload.currentTurn !== undefined && { currentTurn: payload.currentTurn }),
 				},
 			};
 		}

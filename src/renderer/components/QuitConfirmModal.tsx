@@ -7,12 +7,15 @@
  */
 
 import { useRef, useState } from 'react';
-import { AlertTriangle, Hourglass, Play } from 'lucide-react';
+import { AlertTriangle, Hourglass, ListEnd, Play } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { useBatchStore } from '../stores/batchStore';
+import { useBatchStore, selectActiveBatchSessionIds } from '../stores/batchStore';
 import { selectResumableAutoRunIds } from '../services/autoRunRestartResume';
+import { useSessionStore, type SessionStore } from '../stores/sessionStore';
+import { isQueuedItemForHost } from '../services/hostedQueuedTurn';
+import { isRunnableQueueItem } from '../utils/executionQueue';
 import { Modal } from './ui/Modal';
 import { Checkbox } from './ui/Checkbox';
 
@@ -25,12 +28,44 @@ export interface QuitConfirmOptions {
 	 * unchecked means the app waits for every run to finish.
 	 */
 	resumeAutoRuns: boolean;
+	/** Set by "Quit after active agents finish": queued messages wait for the next launch. */
+	holdQueue?: boolean;
+}
+
+/** When the quit happens, if not at once: after the running turns, or once the queues are empty too. */
+type DeferredQuit = 'active-agents' | 'idle';
+
+const DEFERRED_QUIT_LABEL: Record<DeferredQuit, string> = {
+	'active-agents': 'Quit After Agents Finish',
+	idle: 'Quit When Idle',
+};
+
+/**
+ * How many queued messages the quit holds, across every agent. A hosted agent's messages go to
+ * its host, which runs them while Maestro is closed here.
+ */
+const selectHeldCount = (state: SessionStore): number =>
+	state.sessions.reduce(
+		(count, s) =>
+			count +
+			(s.executionQueue ?? []).filter(
+				(item) => isRunnableQueueItem(item) && !isQueuedItemForHost(s, item)
+			).length,
+		0
+	);
+
+/** The hint under "Quit after active agents finish". */
+function describeQueueHold(queuedCount: number): string {
+	if (queuedCount === 0) return 'New messages wait in the queue and run on the next launch.';
+	return queuedCount === 1
+		? 'Holds 1 queued message. It runs on the next launch.'
+		: `Holds ${queuedCount} queued messages. They run on the next launch.`;
 }
 
 /** The hint under the "Resume Auto Runs" checkbox, for each combination. */
-function describeResumeChoice(count: number, resume: boolean, quitWhenIdle: boolean): string {
+function describeResumeChoice(count: number, resume: boolean, deferred: boolean): string {
 	const one = count === 1;
-	if (quitWhenIdle) {
+	if (deferred) {
 		return resume
 			? `Quits once the other work finishes, without waiting for ${one ? 'the Auto Run' : 'Auto Runs'}. ${one ? 'It picks' : 'Each picks'} up where it left off.`
 			: `Waits for ${one ? 'the Auto Run' : 'every Auto Run'} to finish before quitting.`;
@@ -78,8 +113,9 @@ export function QuitConfirmModal({
 	onCancel,
 }: QuitConfirmModalProps): JSX.Element {
 	const cancelButtonRef = useRef<HTMLButtonElement>(null);
-	// When checked, the app stays open and quits itself once everything is idle.
-	const [quitWhenIdle, setQuitWhenIdle] = useState(false);
+	// When set, the app stays open and quits itself once the chosen work is done.
+	const [deferredQuit, setDeferredQuit] = useState<DeferredQuit | null>(null);
+	const queuedCount = useSessionStore(selectHeldCount);
 	// Opted in by default. Unchecking it is the emergency stop: quit kills every
 	// Auto Run and none of them comes back on the next launch.
 	const [resumeAutoRuns, setResumeAutoRuns] = useState(true);
@@ -98,9 +134,22 @@ export function QuitConfirmModal({
 
 	// Auto Runs are saved when the quit is confirmed and continue on the next
 	// launch (services/autoRunRestartResume.ts), so they are not lost work.
-	const resumableCount = useBatchStore(
+	const resumableIds = useBatchStore(
 		useShallow((s) => selectResumableAutoRunIds(s.batchRunStates))
-	).length;
+	);
+	const resumableCount = resumableIds.length;
+	// Offered only while a run is working. A run parked on an error is not in the
+	// lists above, so the option would name a run the dialog never mentions; it is
+	// saved all the same, because the choice defaults to on.
+	const activeRunIds = useBatchStore(useShallow(selectActiveBatchSessionIds));
+	const offerResume = resumableIds.some((id) => activeRunIds.includes(id));
+
+	const handleConfirm = () => {
+		const resume = resumableCount > 0 && resumeAutoRuns;
+		if (!deferredQuit || !onQuitWhenIdle) onConfirmQuit({ resumeAutoRuns: resume });
+		else if (deferredQuit === 'idle') onQuitWhenIdle({ resumeAutoRuns: resume });
+		else onQuitWhenIdle({ resumeAutoRuns: resume, holdQueue: true });
+	};
 
 	return (
 		<Modal
@@ -294,17 +343,40 @@ export function QuitConfirmModal({
 				</div>
 			)}
 
-			{/* Quit-when-idle option: only meaningful when real operations are
-					    running. */}
+			{/* Deferred quit: only meaningful when real operations are running. The two
+			    differ in the queue, so choosing one clears the other. */}
 			{hasActiveOperations && (
 				<label
 					className="mt-5 flex items-start gap-2 cursor-pointer select-none"
 					style={{ color: theme.colors.textMain }}
+					data-testid="quit-after-active-option"
 				>
 					<Checkbox
 						theme={theme}
-						checked={quitWhenIdle}
-						onChange={setQuitWhenIdle}
+						checked={deferredQuit === 'active-agents'}
+						onChange={(checked) => setDeferredQuit(checked ? 'active-agents' : null)}
+						className="mt-0.5"
+					/>
+					<span className="text-xs leading-relaxed">
+						<span className="font-medium inline-flex items-center gap-1">
+							<ListEnd className="w-3 h-3" style={{ color: theme.colors.accent }} />
+							Quit after active agents finish
+						</span>
+						<span className="block" style={{ color: theme.colors.textDim }}>
+							{describeQueueHold(queuedCount)}
+						</span>
+					</span>
+				</label>
+			)}
+			{hasActiveOperations && (
+				<label
+					className="mt-3 flex items-start gap-2 cursor-pointer select-none"
+					style={{ color: theme.colors.textMain }}
+				>
+					<Checkbox
+						theme={theme}
+						checked={deferredQuit === 'idle'}
+						onChange={(checked) => setDeferredQuit(checked ? 'idle' : null)}
 						className="mt-0.5"
 					/>
 					<span className="text-xs leading-relaxed">
@@ -313,7 +385,7 @@ export function QuitConfirmModal({
 							Quit when idle
 						</span>
 						<span className="block" style={{ color: theme.colors.textDim }}>
-							Keep running and quit automatically once all operations finish.
+							Quits once everything finishes, queued messages included.
 						</span>
 					</span>
 				</label>
@@ -323,7 +395,7 @@ export function QuitConfirmModal({
 			    decides whether the app waits for the runs: checked saves them
 			    and quits once the other work finishes, unchecked waits for
 			    every run to finish. */}
-			{resumableCount > 0 && (
+			{offerResume && (
 				<label
 					className="mt-3 flex items-start gap-2 cursor-pointer select-none"
 					style={{ color: theme.colors.textMain }}
@@ -342,7 +414,7 @@ export function QuitConfirmModal({
 							launch
 						</span>
 						<span className="block" style={{ color: theme.colors.textDim }}>
-							{describeResumeChoice(resumableCount, resumeAutoRuns, quitWhenIdle)}
+							{describeResumeChoice(resumableCount, resumeAutoRuns, deferredQuit !== null)}
 						</span>
 					</span>
 				</label>
@@ -351,18 +423,14 @@ export function QuitConfirmModal({
 			{/* Actions */}
 			<div className="mt-5 flex items-center justify-center gap-2 flex-nowrap">
 				<button
-					onClick={
-						quitWhenIdle && onQuitWhenIdle
-							? () => onQuitWhenIdle({ resumeAutoRuns: resumableCount > 0 && resumeAutoRuns })
-							: () => onConfirmQuit({ resumeAutoRuns: resumableCount > 0 && resumeAutoRuns })
-					}
+					onClick={handleConfirm}
 					className="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors hover:opacity-90 whitespace-nowrap"
 					style={{
-						backgroundColor: quitWhenIdle ? theme.colors.accent : theme.colors.error,
-						color: quitWhenIdle ? theme.colors.accentForeground : '#ffffff',
+						backgroundColor: deferredQuit ? theme.colors.accent : theme.colors.error,
+						color: deferredQuit ? theme.colors.accentForeground : '#ffffff',
 					}}
 				>
-					{quitWhenIdle ? 'Quit When Idle' : 'Quit Anyway'}
+					{deferredQuit ? DEFERRED_QUIT_LABEL[deferredQuit] : 'Quit Anyway'}
 				</button>
 				<button
 					ref={cancelButtonRef}

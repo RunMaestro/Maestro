@@ -9,7 +9,9 @@ import { describe, it, expect } from 'vitest';
 import {
 	MAX_SPOKEN_SENTENCE_LENGTH,
 	countSpokenSentences,
+	endsAtPause,
 	splitCompleteSentences,
+	splitOpening,
 	splitIntoSpokenSentences,
 } from '../../shared/acappella/sentences';
 
@@ -125,5 +127,31 @@ describe('splitCompleteSentences', () => {
 
 	it('has nothing to say about an empty buffer', () => {
 		expect(splitCompleteSentences('')).toEqual({ sentences: [], rest: '' });
+	});
+});
+
+describe('splitOpening', () => {
+	it('cuts at the first pause with three words before it', () => {
+		expect(splitOpening('I fixed the token check, and the tests')).toEqual({
+			opening: 'I fixed the token check,',
+			rest: 'and the tests',
+		});
+		// "Done," alone is a pause, not a start.
+		expect(splitOpening('Done, it was stale. Two files')).toEqual({
+			opening: 'Done, it was stale.',
+			rest: 'Two files',
+		});
+	});
+
+	it('waits while there is no pause it can be sure of', () => {
+		expect(splitOpening('I fixed the token check')).toBeNull();
+		// The next delta may prove this is `99.5` or `index.ts`.
+		expect(splitOpening('The coverage is now 99.')).toBeNull();
+		expect(splitOpening('I also changed it for Mr. Smith')).toBeNull();
+	});
+
+	it('tells an opening from a whole sentence, which is what the caps count', () => {
+		expect(endsAtPause('I fixed the token check,')).toBe(true);
+		expect(endsAtPause('I fixed it.')).toBe(false);
 	});
 });

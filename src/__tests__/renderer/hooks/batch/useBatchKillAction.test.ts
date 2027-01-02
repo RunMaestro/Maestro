@@ -282,7 +282,7 @@ describe('useBatchKillAction', () => {
 		);
 	});
 
-	it('uses persisted session history when it exceeds the in-memory kill snapshot', async () => {
+	it('fills in its counters from session history, but keeps the time of its own clock', async () => {
 		getHistory.mockResolvedValue([
 			{
 				type: 'AUTO',
@@ -328,10 +328,10 @@ describe('useBatchKillAction', () => {
 		});
 
 		expect(getHistory).toHaveBeenCalledWith(undefined, 'sess');
-		expect(endAutoRun).toHaveBeenCalledWith('stats-1', 50_000, 2);
+		expect(endAutoRun).toHaveBeenCalledWith('stats-1', 12_345, 2);
 		const entry = onAddHistoryEntry.mock.calls[0][0];
 		expect(entry.summary).toContain('Auto Run killed: 2 tasks in');
-		expect(entry.elapsedTimeMs).toBe(50_000);
+		expect(entry.elapsedTimeMs).toBe(12_345);
 		expect(entry.usageStats).toMatchObject({
 			inputTokens: 1200,
 			outputTokens: 600,
@@ -341,7 +341,7 @@ describe('useBatchKillAction', () => {
 			expect.objectContaining({
 				completedTasks: 2,
 				totalTasks: 2,
-				elapsedTimeMs: 50_000,
+				elapsedTimeMs: 12_345,
 				inputTokens: 1200,
 				outputTokens: 600,
 				totalCostUsd: 3.75,

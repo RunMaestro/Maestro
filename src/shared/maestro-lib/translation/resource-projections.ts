@@ -306,7 +306,9 @@ export async function planResourceProjections(
 			});
 			continue;
 		}
-		if (existing && !checkpoint?.ownedResources?.[file]) {
+		// A file an earlier switch installed is Maestro's only while it holds the installed bytes.
+		// An edit since makes it the user's, like the later edits a deletion refuses to remove.
+		if (existing && checkpoint?.ownedResources?.[file]?.sha256 !== translationHash(existing)) {
 			// Preserve equivalent user-native definitions without rewriting their formatting.
 			const candidate = translationArtifact(artifact.kind, file, paths.basename(file), existing);
 			const candidateDefinition = projectResourceDefinition(candidate, destination.provider);

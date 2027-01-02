@@ -17,6 +17,7 @@
  * <Spinner size={16} />
  * <Spinner size={24} color={theme.colors.accent} />
  * <Spinner className="text-blue-500" size={12} />
+ * <Spinner icon={RefreshCw} spinning={isRefreshing} decorative />
  * ```
  */
 
@@ -40,6 +41,11 @@ export interface SpinnerProps {
 	icon?: LucideIcon;
 	/** Hide from assistive tech (no status role) when nearby text already says it */
 	decorative?: boolean;
+	/**
+	 * False keeps a still icon in the same box, for a button that spins only while
+	 * it works. A still icon is never announced. Defaults to true.
+	 */
+	spinning?: boolean;
 }
 
 export function Spinner({
@@ -51,14 +57,18 @@ export function Spinner({
 	testId,
 	icon: Icon = Loader2,
 	decorative = false,
+	spinning = true,
 }: SpinnerProps) {
+	const silent = decorative || !spinning;
 	return (
 		<span
-			className={`block shrink-0 animate-spin ${className}`.trim()}
+			className={['block shrink-0', spinning && 'animate-spin', className]
+				.filter(Boolean)
+				.join(' ')}
 			style={{ width: size, height: size, color, ...style }}
-			aria-label={decorative ? undefined : ariaLabel}
-			aria-hidden={decorative || undefined}
-			role={decorative ? undefined : 'status'}
+			aria-label={silent ? undefined : ariaLabel}
+			aria-hidden={silent || undefined}
+			role={silent ? undefined : 'status'}
 			data-testid={testId}
 		>
 			<Icon size={size} className="block w-full h-full" aria-hidden="true" />

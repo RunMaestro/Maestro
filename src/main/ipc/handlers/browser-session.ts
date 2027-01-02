@@ -6,12 +6,22 @@
  *
  * Usage:
  * - window.maestro.browserSession.clearSessionData(partition)
+ * - window.maestro.browserSession.tunnelPrepare(partition), tunnelRetry, tunnelIcon: loading a
+ *   remote agent's tab through its machine (src/main/browser-tunnel/)
  */
 
 import { ipcMain, session } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { logger } from '../../utils/logger';
 import { isAllowedBrowserTabPartition } from '../../../shared/browserTabPartition';
+import type { BrowserTunnelStatus } from '../../../shared/browserTunnel';
+import {
+	configureBrowserTunnels,
+	fetchBrowserPartitionIcon,
+	prepareBrowserPartition,
+	retryBrowserTunnel,
+} from '../../browser-tunnel';
+import type { SafeSendFn } from '../../utils/safe-send';
 
 const LOG_CONTEXT = '[BrowserSession]';
 
@@ -27,8 +37,42 @@ const LOG_CONTEXT = '[BrowserSession]';
  *
  * Handlers:
  * - browser:clearSessionData - Clear all storage data and cache for a browser tab partition
+ * - browser:tunnelPrepare - Put a tab's route in place before its page mounts
+ * - browser:tunnelRetry - Dial the machine behind a tab again now
+ * - browser:tunnelIcon - A tab's icon, fetched the way its page was
+ *
+ * `browser:tunnelStatus` goes out whenever the status of a tab's tunnel changes.
  */
-export function registerBrowserSessionHandlers(): void {
+export function registerBrowserSessionHandlers(deps: { safeSend: SafeSendFn }): void {
+	configureBrowserTunnels((event) => deps.safeSend('browser:tunnelStatus', event));
+
+	// The app window, or a web client over the bridge (its event has no sender): never a page.
+	const tunnelPartition = (event: IpcMainInvokeEvent, partition: unknown): string => {
+		const overBridge = (event as { type?: string }).type === 'bridge';
+		if (!overBridge && event.sender.getType() !== 'window') {
+			throw new Error('Not allowed from this context');
+		}
+		if (typeof partition !== 'string' || !isAllowedBrowserTabPartition(partition)) {
+			throw new Error('Invalid browser tab partition');
+		}
+		return partition;
+	};
+	ipcMain.handle(
+		'browser:tunnelPrepare',
+		(event, partition: unknown): Promise<BrowserTunnelStatus> =>
+			prepareBrowserPartition(tunnelPartition(event, partition))
+	);
+	ipcMain.handle(
+		'browser:tunnelRetry',
+		(event, partition: unknown): Promise<BrowserTunnelStatus> =>
+			retryBrowserTunnel(tunnelPartition(event, partition))
+	);
+	ipcMain.handle(
+		'browser:tunnelIcon',
+		(event, partition: unknown, url: unknown): Promise<string | null> =>
+			fetchBrowserPartitionIcon(tunnelPartition(event, partition), String(url))
+	);
+
 	// Clear storage data (cookies, localStorage, IndexedDB, ...) and HTTP cache
 	// for a single browser tab partition. Destructive, so the handler validates
 	// the SENDER too: only a top-level window webContents (the trusted app

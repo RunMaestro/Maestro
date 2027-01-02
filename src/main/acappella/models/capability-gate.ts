@@ -187,6 +187,12 @@ export interface ResolveVoiceReadinessOptions {
 	 */
 	readMicPermission?: () => MicPermission;
 	/**
+	 * The talker is on a paired device or in the web interface, so the audio comes
+	 * from ITS microphone. This computer's permission then blocks nothing: a Mac
+	 * that was never allowed one can still serve a phone.
+	 */
+	remoteMicrophone?: boolean;
+	/**
 	 * Why a native runtime will not load, or null when it will. Defaults to the
 	 * loader's answer: a remembered failure if there is one, otherwise whether a
 	 * downloaded copy is on disk, otherwise the facts knowable from the registry
@@ -282,6 +288,8 @@ function resolveMicrophone(options: ResolveVoiceReadinessOptions): VoiceSlotRead
 		providerId: MICROPHONE_PROVIDER_ID,
 		micPermission: permission,
 	};
+
+	if (options.remoteMicrophone) return { ...base, satisfied: true };
 
 	if (permission === 'denied') {
 		return {

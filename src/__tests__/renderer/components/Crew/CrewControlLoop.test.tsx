@@ -183,6 +183,8 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		);
 		useCrewStore.setState({
 			activeDraft: null,
+			activeDraftScopeKey: null,
+			inactiveComposerDrafts: new Map(),
 			draftLoading: false,
 			draftError: null,
 			pushbacks: [],
@@ -793,6 +795,48 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		retryView.unmount();
 	});
 
+	it('restores each agent and workspace selection when returning to its composer', async () => {
+		useSettingsStore.setState({ encoreFeatures: { ...origEncore, crew: true } });
+		const draftSquad = vi.mocked(window.maestro.crew.draftSquad);
+		draftSquad
+			.mockResolvedValueOnce(
+				makeDraftReply('shared', { presetId: 'auto', personas: [], targetMode: 'composer' })
+			)
+			.mockResolvedValueOnce(
+				makeDraftReply('shared', { presetId: 'founding-5', targetMode: 'composer' })
+			);
+		const picker = (workspaceScopeKey: string, workspaceHash = 'shared') => (
+			<CrewSquadDraftPicker
+				theme={mockTheme}
+				surface="toolbar"
+				workspaceScopeKey={workspaceScopeKey}
+				workspaceHash={workspaceHash}
+			/>
+		);
+		const { rerender } = renderWithLayerStack(picker('agent-a::/shared'));
+		const pill = await screen.findByTestId('crew-draft-pill-toolbar');
+
+		fireEvent.click(pill);
+		fireEvent.click(screen.getByTestId('crew-draft-preset-auto'));
+		await screen.findByText(/Crew: Auto/);
+
+		rerender(picker('agent-b::/shared'));
+		expect(pill).toHaveTextContent('Crew: Off');
+		fireEvent.click(screen.getByTestId('crew-draft-preset-founding-5'));
+		await screen.findByText(/founding-5 \(/);
+
+		rerender(picker('agent-a::/another', 'another'));
+		expect(pill).toHaveTextContent('Crew: Off');
+		rerender(picker('agent-a::/shared'));
+		expect(pill).toHaveTextContent('Crew: Auto');
+		fireEvent.click(screen.getByTestId('crew-draft-preset-off'));
+
+		rerender(picker('agent-b::/shared'));
+		expect(pill).toHaveTextContent('founding-5');
+		rerender(picker('agent-a::/shared'));
+		expect(pill).toHaveTextContent('Crew: Off');
+	});
+
 	it('PromptComposerModal waits for pending canonical workspace hash before sending and clears mismatched drafts', async () => {
 		act(() => {
 			useSettingsStore.setState({ encoreFeatures: { ...origEncore, crew: true } });
@@ -810,6 +854,7 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		// 1. Matching canonical hash preserves draft for send
 		const canonicalHash = 'a1b2c3d4e5f60718';
 		useCrewStore.setState({
+			activeDraftScopeKey: 'sess-symlink-modal::/tmp/symlink-modal-repo',
 			activeDraft: makeDraftReply(canonicalHash, {
 				presetId: 'core-build',
 				targetMode: 'composer',
@@ -858,6 +903,7 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		// 2. Mismatched canonical hash clears stale draft before send
 		clearCrewWorkspaceHashCache();
 		useCrewStore.setState({
+			activeDraftScopeKey: 'sess-mismatch-modal::/tmp/workspace-b-modal',
 			activeDraft: makeDraftReply('1111222233334444', {
 				presetId: 'core-build',
 				targetMode: 'composer',
@@ -932,5 +978,78 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 		fireEvent.click(screen.getByTestId('crew-pushback-override-toggle'));
 		swipeHorizontally(strip, 'left');
 		expect(screen.getByText('3 of 3')).toBeTruthy();
+	});
+
+	it('clamps compact posture popover horizontally inside an overflow-hidden card when wrapped to the left edge', () => {
+		const posture: CrewPostureConfig = {
+			workspaceId: 'ws-clamp',
+			rigor: 'full',
+			autonomy: 'strategic',
+			personaRigorOverrides: {},
+			persistenceTarget: 'maestro-cache',
+			source: 'default',
+			updatedAtMs: null,
+			updatedBy: null,
+		};
+		act(() => {
+			useCrewStore.setState({ workspaceHash: 'ws-clamp', postureLoading: false });
+		});
+
+		const { container, rerender } = render(
+			<div style={{ overflow: 'hidden' }} data-testid="mock-card">
+				<CrewPostureControls
+					theme={mockTheme}
+					colorBlindMode={false}
+					posture={posture}
+					variant="compact"
+					onUpdatePosture={vi.fn(async () => posture)}
+				/>
+			</div>
+		);
+
+		const card = container.querySelector('[data-testid="mock-card"]') as HTMLElement;
+		const compact = container.querySelector('[data-testid="crew-posture-compact"]') as HTMLElement;
+		const makeRect = (left: number, width: number): DOMRect =>
+			({
+				x: left,
+				y: 0,
+				left,
+				top: 0,
+				right: left + width,
+				bottom: 40,
+				width,
+				height: 40,
+				toJSON: () => ({}),
+			}) as DOMRect;
+
+		// Simulate wrapped desktop toolbar: card spans [100, 900], trigger sits at the left edge [116, 256].
+		vi.spyOn(card, 'getBoundingClientRect').mockReturnValue(makeRect(100, 800));
+		const compactRectSpy = vi
+			.spyOn(compact, 'getBoundingClientRect')
+			.mockReturnValue(makeRect(116, 140));
+
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		const popover = screen.getByTestId('crew-posture-compact-popover');
+		// Right-aligning 340px to x=256 would land at x=-84 (outside card.left=100); clamped left stays at card.left+16=116 -> offset 0px.
+		expect(popover.style.left).toBe('0px');
+		expect(popover.style.maxWidth).toBe('768px');
+
+		// Close and move trigger near the right edge [744, 884]; right-aligning keeps the 340px menu inside the card at x=544 -> offset -200px.
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		compactRectSpy.mockReturnValue(makeRect(744, 140));
+		rerender(
+			<div style={{ overflow: 'hidden' }} data-testid="mock-card">
+				<CrewPostureControls
+					theme={mockTheme}
+					colorBlindMode={false}
+					posture={posture}
+					variant="compact"
+					onUpdatePosture={vi.fn(async () => posture)}
+				/>
+			</div>
+		);
+		fireEvent.click(screen.getByTestId('crew-posture-compact-trigger'));
+		const reopened = screen.getByTestId('crew-posture-compact-popover');
+		expect(reopened.style.left).toBe('-200px');
 	});
 });

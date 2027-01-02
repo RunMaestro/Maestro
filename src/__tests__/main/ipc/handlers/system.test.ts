@@ -1163,7 +1163,7 @@ describe('system IPC handlers', () => {
 		});
 	});
 
-	// The tunnel channels are the LIVE panel's Remote Control row. They route to
+	// The tunnel channels are the Remote Control modal's Remote Control row. They route to
 	// the Live mode controller, the object `maestro-cli live tunnel` reaches too;
 	// the controller's own behavior is covered in live-mode.test.ts.
 	describe('tunnel:start', () => {

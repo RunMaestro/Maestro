@@ -40,6 +40,11 @@ export interface PairedStationsStore {
 	upsert(station: PairedStationConfig): Promise<PairedStationConfig>;
 	remove(stationId: string): Promise<boolean>;
 	setEnabled(stationId: string, enabled: boolean): Promise<PairedStationConfig | undefined>;
+	/**
+	 * Turn this computer's side of the agent link on or off. Off counts at once, before the write.
+	 * Undefined when there is no such station.
+	 */
+	setAgentLink(stationId: string, allowed: boolean): Promise<PairedStationConfig | undefined>;
 	watch(listener: () => void): () => void;
 }
 
@@ -76,6 +81,7 @@ function cloneStation(station: PairedStationConfig): PairedStationConfig {
 		},
 		enabled: station.enabled,
 		createdAt: station.createdAt,
+		...(station.agentLink ? { agentLink: true } : {}),
 	};
 }
 
@@ -113,6 +119,7 @@ function parseStation(raw: unknown): PairedStationConfig | undefined {
 		},
 		enabled: obj.enabled,
 		createdAt: obj.createdAt,
+		...(obj.agentLink === true ? { agentLink: true } : {}),
 	};
 }
 
@@ -167,6 +174,45 @@ export function createPairedStationsStore(
 				});
 			}
 		}
+	};
+
+	const patchStation = async (
+		stationId: string,
+		patch: Partial<Pick<PairedStationConfig, 'enabled' | 'agentLink'>>
+	): Promise<PairedStationConfig | undefined> => {
+		const { updated, stations, changed } = await store.update<{
+			updated: PairedStationConfig | undefined;
+			stations: PairedStationConfig[];
+			changed: boolean;
+		}>((current) => {
+			const index = current.stations.findIndex((item) => item.stationId === stationId);
+			if (index < 0) {
+				return {
+					store: null,
+					result: { updated: undefined, stations: current.stations, changed: false },
+				};
+			}
+			const existing = current.stations[index];
+			const nextRecord = cloneStation({ ...existing, ...patch });
+			if (JSON.stringify(nextRecord) === JSON.stringify(cloneStation(existing))) {
+				return {
+					store: null,
+					result: { updated: existing, stations: current.stations, changed: false },
+				};
+			}
+			const nextStations = [
+				...current.stations.slice(0, index),
+				nextRecord,
+				...current.stations.slice(index + 1),
+			];
+			return {
+				store: { version: 1, stations: nextStations },
+				result: { updated: nextRecord, stations: nextStations, changed: true },
+			};
+		});
+		cache = stations;
+		if (changed) notify();
+		return updated ? cloneStation(updated) : undefined;
 	};
 
 	return {
@@ -232,43 +278,17 @@ export function createPairedStationsStore(
 			return removed;
 		},
 
-		async setEnabled(
-			stationId: string,
-			enabled: boolean
-		): Promise<PairedStationConfig | undefined> {
-			const { updated, stations, changed } = await store.update<{
-				updated: PairedStationConfig | undefined;
-				stations: PairedStationConfig[];
-				changed: boolean;
-			}>((current) => {
-				const index = current.stations.findIndex((item) => item.stationId === stationId);
-				if (index < 0) {
-					return {
-						store: null,
-						result: { updated: undefined, stations: current.stations, changed: false },
-					};
-				}
-				const existing = current.stations[index];
-				if (existing.enabled === enabled) {
-					return {
-						store: null,
-						result: { updated: existing, stations: current.stations, changed: false },
-					};
-				}
-				const nextRecord: PairedStationConfig = { ...existing, enabled };
-				const nextStations = [
-					...current.stations.slice(0, index),
-					nextRecord,
-					...current.stations.slice(index + 1),
-				];
-				return {
-					store: { version: 1, stations: nextStations },
-					result: { updated: nextRecord, stations: nextStations, changed: true },
-				};
-			});
-			cache = stations;
-			if (changed) notify();
-			return updated ? cloneStation(updated) : undefined;
+		setEnabled(stationId, enabled) {
+			return patchStation(stationId, { enabled });
+		},
+
+		setAgentLink(stationId, allowed) {
+			if (!allowed) {
+				cache = ensureLoadedSync().map((station) =>
+					station.stationId === stationId ? { ...station, agentLink: false } : station
+				);
+			}
+			return patchStation(stationId, { agentLink: allowed });
 		},
 
 		watch(listener: () => void): () => void {

@@ -99,11 +99,13 @@ import {
 	describeProviderUsageNote,
 	describeProxyEffectiveness,
 	describeProxyMode,
+	describeProxyNetSavings,
 	describeProxyOpportunities,
 	describeProxyRecovery,
 	describeProxyRoute,
 	describeProxyTrend,
 	TOKEN_PROXY_RECOVERY_HEADING,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
 	type ProxyReportLine,
@@ -696,6 +698,14 @@ export function formatRunEvent(event: RunEvent, options?: { debug?: boolean }): 
 			return `${timeStr}    ${c('green', '✓')} Iteration ${iteration} ${bold(`${progress}%`)} ${dim(summary)}`;
 		}
 
+		case 'goal_verify_start':
+			return `${timeStr}    ${c('yellow', '⏳')} Verifying: ${truncate((event.command as string) || '', 70)}`;
+
+		case 'goal_verify_complete': {
+			const icon = event.passed ? c('green', '✓') : c('red', '✗');
+			return `${timeStr}    ${icon} ${truncate((event.summary as string) || '', 90)}`;
+		}
+
 		case 'goal_complete': {
 			const success = event.success as boolean;
 			const finalProgress = event.finalProgress as number;
@@ -770,6 +780,8 @@ export interface AgentDetailDisplay {
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Only for an agent on another machine. */
+	browserTunnel?: boolean;
 	/** Control Mode (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
@@ -948,6 +960,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	if (agent.browserTunnel !== undefined) {
+		addConfig('Browser tunnel', agent.browserTunnel ? 'on' : 'off');
 	}
 	// Only the opt-in is shown, like the other settings: current is the default.
 	if (agent.harnessControlMode === 'native') {
@@ -1594,16 +1609,25 @@ function proxyRangeLines<A extends ProxyAgentTotals>(
 }
 
 /**
- * What stands under the totals of a range: the estimate note, what the proxy did
- * with the requests (counts and their coverage), the provider's own counts, and
- * what is not evaluated. Each kind of figure is printed apart and none is added
- * to another. An older desktop answers without the effectiveness: its totals
- * print as before, with the same note that no money or quality result exists.
+ * What stands under the totals of a range: the net savings in money, the estimate
+ * note, what the proxy did with the requests (counts and their coverage), the
+ * provider's own counts, and what is not evaluated. Each kind of figure is printed
+ * apart. An older desktop answers without the net savings and the effectiveness: its
+ * totals print as before.
  */
 function proxyEffectivenessLines(
-	usage: Pick<ProxyRequestUsage, 'totals' | 'effectiveness'>
+	usage: Pick<ProxyRequestUsage, 'totals' | 'effectiveness' | 'netSavings'>
 ): string[] {
 	const lines: string[] = [];
+	const netSavings = describeProxyNetSavings(usage.netSavings);
+	if (netSavings.length > 0) {
+		lines.push(
+			'',
+			`  ${bold('Net savings')}  ${dim(TOKEN_PROXY_NET_SAVINGS_NOTE)}`,
+			...proxyReportRows(netSavings, '    '),
+			''
+		);
+	}
 	if (usage.totals.compressRequests > 0) lines.push(dim(`  ${TOKEN_PROXY_ESTIMATE_NOTE}`));
 	if (usage.effectiveness) {
 		lines.push(
@@ -2269,8 +2293,6 @@ export interface ModelMapSlotDisplay {
 	source: string;
 	/** Labels of the tasks that inherit the slot. */
 	tasks: string[];
-	/** What uses a slot no task can inherit (the Refusal model). Replaces the task line. */
-	usedFor?: string;
 }
 
 /** `maestro-cli models map`: each slot, what it runs on, and the tasks that inherit it. */
@@ -2283,10 +2305,31 @@ export function formatModelMap(rows: ModelMapSlotDisplay[]): string {
 		);
 		const indent = ' '.repeat(roleWidth + 4);
 		lines.push(`${indent}${dim(row.label)}`);
-		const usage = row.usedFor
-			? `used for: ${row.usedFor}`
-			: `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
+		const usage = `used by: ${row.tasks.length > 0 ? row.tasks.join(', ') : 'no task'}`;
 		lines.push(`${indent}${dim(usage)}`);
+	}
+	return lines.join('\n');
+}
+
+/** One Refusal model, as `models map` and `models refusal` print it. */
+export interface RefusalModelDisplay {
+	/** Its place in the order, from 1. */
+	position: number;
+	spec: string;
+	source: string;
+}
+
+/** `maestro-cli models refusal list`: the models a refused message goes to, in order. */
+export function formatRefusalModels(rows: RefusalModelDisplay[], sideStepping: boolean): string {
+	const lines = [
+		`${bold(c('cyan', 'REFUSAL MODELS'))} ${dim(`(side-stepping is ${sideStepping ? 'on' : 'off'})`)}`,
+		'',
+	];
+	for (const row of rows) {
+		lines.push(`  ${row.position}. ${c('blue', row.spec)}  ${dim(row.source)}`);
+	}
+	if (rows.length === 0) {
+		lines.push(dim('  None. Add one: maestro-cli models refusal add provider:<agent-id>[:<model>]'));
 	}
 	return lines.join('\n');
 }

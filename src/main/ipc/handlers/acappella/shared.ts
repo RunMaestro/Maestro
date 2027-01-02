@@ -222,5 +222,7 @@ export function toVoiceSessionView(snapshot: VoiceSessionSnapshot | null): Voice
 		dictating: snapshot.dictating,
 		startedAt: snapshot.startedAt,
 		providerIds: snapshot.providerIds,
+		live: snapshot.live,
+		liveMode: snapshot.liveMode,
 	};
 }

@@ -181,6 +181,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	// Ask the Model Map's Refusal model when a chat model refuses (shared/refusalSideStep.ts)
 	refusalSideStepEnabled: false,
 	refusalSideStepContext: 'auto',
+	refusalDeclinedStep: 'offer',
 	// Model Map; null reads the old Utility source into the Housekeeping slot (readModelMap)
 	modelMap: null,
 	// OMP Workbench: experimental warm RPC, lean wrapper, power status, editable todos, safety guards

@@ -12,7 +12,7 @@ import {
 	requestProviderTranslation,
 	continueWithoutTranslation,
 	switchProviderWithoutConversion,
-	translationReviewDestination,
+	tabTranslationDestination,
 } from '../../services/providerTranslation';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
@@ -36,6 +36,7 @@ import {
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from '../../utils/sessionHelpers';
 import { isTranslationFallback } from '../../../shared/maestro-lib/translation/types';
+import { goalVerifyCommandField } from '../../../shared/goalDriven/goalVerification';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { isEnvKeepList, withKeptEnvVars } from '../../../shared/agentEnvironment';
 import { asThinkingMode } from '../../../shared/types';
@@ -193,20 +194,18 @@ function getSshRemoteId(session: Session): string | undefined {
 	return getSessionSshRemoteId(session);
 }
 
-async function persistSessionBestEffort(
-	session: Session,
-	label: string,
-	baseline?: Session
-): Promise<void> {
-	try {
-		if (baseline) {
-			await window.maestro.sessions.setMany([session as any], [], [baseline as any]);
-		} else {
-			await window.maestro.sessions.setMany([session as any], []);
-		}
-	} catch (persistErr) {
-		logger.error(`[Remote] Failed to persist ${label}:`, undefined, persistErr);
-	}
+/**
+ * Put a change already made in the store on disk before it is answered. Always the tracked flush,
+ * never a raw `sessions.setMany` of the live agent: that write is unknown to the tracked save, so a
+ * tab it put on disk and closed within the debounce diffed as unchanged and stayed on disk, listed
+ * to every Federation client as a tab the window could not close.
+ */
+function saveStoreChange(): Promise<boolean> {
+	return flushSessionPersistenceNow(useSessionStore.getState().sessions);
+}
+
+async function saveStoreChangeBestEffort(label: string): Promise<void> {
+	if (!(await saveStoreChange())) logger.error(`[Remote] Failed to persist ${label}`);
 }
 
 /**
@@ -406,6 +405,7 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'harnessControlMode',
 	'bookmarked',
 	'sessionKind',
+	'remoteBrowserTunnel',
 	// Values checked in the handler (`runSettingsProblem()`).
 	...AGENT_RUN_SETTINGS,
 ]);
@@ -1246,6 +1246,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					goalConfig: {
 						goal,
 						exitCriteria: config.exitCriteria?.trim() ?? '',
+						...goalVerifyCommandField(config.verifyCommand),
 						maxIterations: config.maxIterations ?? null,
 						...(typeof config.persistHours === 'number' && { persistHours: config.persistHours }),
 					},
@@ -1730,11 +1731,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				});
 
 				// The agent is saved; the routing above may have changed its record since.
-				// Save that row too, so a CLI caller that sends its first turn at once
-				// reads the routed agent. `setMany` is incremental and idempotent.
+				// Save that change too, so a CLI caller that sends its first turn at once
+				// reads the routed agent.
 				const routedSession = findSession(newId);
 				if (routedSession && routedSession !== newSession) {
-					await persistSessionBestEffort(routedSession, 'new CLI-created session');
+					await saveStoreChangeBestEffort('new CLI-created session');
 				}
 
 				// The group's Onboarding prompt, when it has one, as for an agent the
@@ -1835,10 +1836,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				remoteId: merged.remoteId ?? null,
 			};
 			updateSessionWith(sessionId, (s) => ({ ...s, sessionSshRemoteConfig: normalized }));
-			await persistSessionBestEffort(
-				{ ...session, sessionSshRemoteConfig: normalized },
-				'session SSH config'
-			);
+			await saveStoreChangeBestEffort('session SSH config');
 			reply.ok();
 		},
 
@@ -1883,18 +1881,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					} else {
 						notices = switchProviderWithoutConversion(sessionId, requestedToolType);
 					}
-					const switched = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-					if (switched) {
-						const saved = await window.maestro.sessions.setMany([switched as any], []);
-						if (saved === false) throw new Error('Failed to save switched provider');
-					}
+					if (!(await saveStoreChange())) throw new Error('Failed to save switched provider');
 					reply.ok({ notices });
 				} catch (error) {
 					reply.fail(errorMessage(error));
 				}
 				return;
 			}
-			// One tab goes on without a conversion: the choice the card's review offers.
+			// One tab goes on without a conversion, because the user said so.
 			if (migrationAction === 'continue') {
 				try {
 					const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
@@ -1903,7 +1897,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					const notices = await continueWithoutTranslation(
 						sessionId,
 						tabId,
-						requestedToolType ?? translationReviewDestination(session, tabId),
+						requestedToolType ?? tabTranslationDestination(session, tabId),
 						patchObj.translationFallback
 					);
 					reply.ok({ notices });
@@ -1919,14 +1913,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					return;
 				}
 				const tabId = typeof patchObj.tabId === 'string' ? patchObj.tabId : undefined;
-				// One tab's review (`maestro-cli tab translate`) targets what its held message runs on,
-				// as the card's Review Translation button does; an agent-wide one, the agent's move.
+				// One tab (`maestro-cli tab translate`) goes to what its next message runs on; an
+				// agent-wide one, to the agent's move.
 				let destination: ToolType;
 				try {
 					destination =
 						requestedToolType ??
 						(tabId
-							? translationReviewDestination(session, tabId)
+							? tabTranslationDestination(session, tabId)
 							: (session.providerMigration?.destination ?? session.toolType));
 				} catch (error) {
 					reply.fail(errorMessage(error));
@@ -2034,9 +2028,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail("Invalid value for 'fileTreeRoot'");
 					return;
 				}
-				let switched: Session;
 				try {
-					switched = withFileTreeRoot(session, requested);
+					withFileTreeRoot(session, requested);
 				} catch (err) {
 					reply.fail(errorMessage(err));
 					return;
@@ -2048,7 +2041,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						return s;
 					}
 				});
-				await persistSessionBestEffort(switched, 'Files panel root');
+				await saveStoreChangeBestEffort('Files panel root');
 				reply.ok();
 				return;
 			}
@@ -2159,14 +2152,8 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					updateHostedTab(session, targetTabId, { agentSessionId: tabPatch.agentSessionId });
 				}
 
-				try {
-					// The store's record holds the settings and thinking writes above; the patch goes on
-					// top of it (a no-op once it was applied), and on the captured record when the store
-					// has none.
-					const stored = selectSessionById(sessionId)(useSessionStore.getState());
-					await window.maestro.sessions.setMany([applyTabPatch(stored ?? session) as any], []);
-				} catch (persistErr) {
-					logger.error('[Remote] Failed to persist tab config:', undefined, persistErr);
+				if (!(await saveStoreChange())) {
+					logger.error('[Remote] Failed to persist tab config');
 					reply.fail('Failed to persist tab config');
 					return;
 				}
@@ -2213,6 +2200,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					}
 					updated.sessionKind = value === 'conversation' ? 'conversation' : undefined;
 					if (value !== 'conversation') updated.archivedAt = undefined;
+					continue;
+				}
+				if (key === 'remoteBrowserTunnel') {
+					if (value !== null && typeof value !== 'boolean') {
+						reply.fail(`Invalid value for field '${key}'`);
+						return;
+					}
+					updated.remoteBrowserTunnel = value === false ? false : undefined;
 					continue;
 				}
 				(updated as Record<string, unknown>)[key] = value === null ? undefined : value;
@@ -2502,7 +2497,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 			if (Object.keys(updated).length > 0) {
 				const previousValues: Partial<Session> = {};
-				let committedSession: Session | undefined;
 				updateSessionWith(sessionId, (s) => {
 					if (keepEnv && 'customEnvVars' in updated) {
 						updated.customEnvVars =
@@ -2511,8 +2505,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					for (const key of Object.keys(updated) as Array<keyof Session>) {
 						(previousValues as Record<string, unknown>)[key] = s[key];
 					}
-					committedSession = { ...s, ...updated };
-					return committedSession;
+					return { ...s, ...updated };
 				});
 
 				const rollback = () => {
@@ -2529,22 +2522,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					});
 				};
 
-				try {
-					const saved = await window.maestro.sessions.setMany(
-						[(committedSession ?? { ...session, ...updated }) as any],
-						[]
-					);
-					if (saved === false) {
-						rollback();
-						reply.fail('Failed to save session config');
-						return;
-					}
-				} catch (persistErr) {
+				if (!(await saveStoreChange())) {
 					rollback();
-					logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
-					reply.fail(
-						persistErr instanceof Error ? persistErr.message : 'Failed to save session config'
-					);
+					reply.fail('Failed to save session config');
 					return;
 				}
 			}
@@ -2605,7 +2585,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			});
 
 			// Baseline keeps concurrent Move Back restores intact (#2199).
-			await persistSessionBestEffort({ ...session, name: newName }, 'session rename', session);
+			try {
+				await window.maestro.sessions.setMany(
+					[{ ...session, name: newName } as any],
+					[],
+					[session as any]
+				);
+			} catch (persistErr) {
+				logger.error('[Remote] Failed to persist session rename:', undefined, persistErr);
+			}
 			window.maestro.process.sendRemoteRenameSessionResponse(responseChannel, true);
 		},
 

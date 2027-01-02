@@ -48,12 +48,15 @@ import {
 	ADD_PROXY_REQUEST_ROUTED_TO_COLUMN_SQL,
 	ADD_PROXY_REQUEST_PROVIDER_USAGE_COLUMNS,
 	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
+	ADD_PROXY_REQUEST_PRICING_COLUMNS,
 	ADD_PROXY_REQUEST_TELEMETRY_COLUMNS,
 	CREATE_S1_DECISIONS_SQL,
 	CREATE_S1_DECISIONS_INDEXES_SQL,
 	ADD_S1_DECISION_TAB_ID_COLUMN_SQL,
 	ADD_S1_DECISION_CACHED_COLUMN_SQL,
+	ADD_QUERY_EVENT_AUTO_DRIVE_SQL,
 	ADD_QUERY_EVENT_MODEL_COLUMNS,
+	BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL,
 	CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL,
 	CREATE_LOCAL_MODEL_RUNS_REBUILD_SQL,
 	LOCAL_MODEL_RUNS_REBUILD_TABLE,
@@ -243,10 +246,7 @@ function getMigrations(): Migration[] {
 			description:
 				'Add effective mode, block counts and provider usage reportedness to proxy_requests',
 			up: (db) => migrateV24(db),
-			isApplied: (db) =>
-				ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.every(({ name }) =>
-					hasColumn(db, 'proxy_requests', name)
-				),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_TELEMETRY_COLUMNS),
 		},
 		{
 			// main ships this as v16 and rc as v17; this branch already used
@@ -282,10 +282,19 @@ function getMigrations(): Migration[] {
 			version: 29,
 			description: 'Add the conversation and holdout test columns to proxy_requests',
 			up: (db) => migrateV29(db),
-			isApplied: (db) =>
-				ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.every(({ name }) =>
-					hasColumn(db, 'proxy_requests', name)
-				),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_HOLDOUT_COLUMNS),
+		},
+		{
+			version: 30,
+			description: 'Add the answering model and the 1-hour cache write to proxy_requests',
+			up: (db) => migrateV30(db),
+			isApplied: (db) => hasProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS),
+		},
+		{
+			version: 31,
+			description: 'Add auto_drive column to query_events to tell Auto Drive from Auto Run',
+			up: (db) => migrateV31(db),
+			isApplied: (db) => hasColumn(db, 'query_events', 'auto_drive'),
 		},
 	];
 }
@@ -712,10 +721,7 @@ function migrateV23(db: Database.Database): void {
  * database another branch stamped past 23.
  */
 function migrateV24(db: Database.Database): void {
-	for (const { name, type } of ADD_PROXY_REQUEST_TELEMETRY_COLUMNS) {
-		if (hasColumn(db, 'proxy_requests', name)) continue;
-		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
-	}
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_TELEMETRY_COLUMNS);
 	logger.debug('Added telemetry columns to proxy_requests', LOG_CONTEXT);
 }
 
@@ -832,12 +838,50 @@ function migrateV28(db: Database.Database): void {
  * and no conversation is guessed for it.
  */
 function migrateV29(db: Database.Database): void {
-	for (const { name, type } of ADD_PROXY_REQUEST_HOLDOUT_COLUMNS) {
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_HOLDOUT_COLUMNS);
+	runStatements(db, CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL);
+	logger.debug('Added holdout columns to proxy_requests', LOG_CONTEXT);
+}
+
+/**
+ * Migration v30: proxy_requests gains what it takes to price a request: the model
+ * that answered and the 1-hour part of its cache write. Added bare like v24: an
+ * earlier row stays NULL, which the holdout test prices by fixed ratios and counts.
+ */
+function migrateV30(db: Database.Database): void {
+	addProxyRequestColumns(db, ADD_PROXY_REQUEST_PRICING_COLUMNS);
+	logger.debug('Added pricing columns to proxy_requests', LOG_CONTEXT);
+}
+
+/**
+ * Migration v31: query_events gains `auto_drive`, and the Auto Drive turns already
+ * recorded are marked from the sends in `auto_drive_events`.
+ */
+function migrateV31(db: Database.Database): void {
+	if (!hasColumn(db, 'query_events', 'auto_drive')) {
+		db.prepare(ADD_QUERY_EVENT_AUTO_DRIVE_SQL).run();
+	}
+	db.prepare(BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL).run();
+	logger.debug(
+		'Added auto_drive to query_events and marked the past Auto Drive turns',
+		LOG_CONTEXT
+	);
+}
+
+/** Columns a migration adds to `proxy_requests`, as the schema's lists hold them. */
+type ProxyRequestColumns = ReadonlyArray<{ name: string; type: string }>;
+
+/** Whether `proxy_requests` has every one of `columns`. */
+function hasProxyRequestColumns(db: Database.Database, columns: ProxyRequestColumns): boolean {
+	return columns.every(({ name }) => hasColumn(db, 'proxy_requests', name));
+}
+
+/** Add the ones of `columns` that `proxy_requests` lacks, bare: an earlier row stays NULL. */
+function addProxyRequestColumns(db: Database.Database, columns: ProxyRequestColumns): void {
+	for (const { name, type } of columns) {
 		if (hasColumn(db, 'proxy_requests', name)) continue;
 		db.prepare(`ALTER TABLE proxy_requests ADD COLUMN ${name} ${type}`).run();
 	}
-	runStatements(db, CREATE_PROXY_REQUESTS_CONVERSATION_INDEX_SQL);
-	logger.debug('Added holdout columns to proxy_requests', LOG_CONTEXT);
 }
 
 /**

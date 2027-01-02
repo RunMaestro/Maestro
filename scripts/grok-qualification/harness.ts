@@ -266,7 +266,7 @@ import {
 	estimateContextUsage,
 } from '../../src/shared/maestro-lib/parsers/usage-aggregator';
 import { COMBINED_CONTEXT_AGENTS, getContextWindowForAgent } from '../../src/shared/agentConstants';
-import { resolveContextWindow } from '../../src/renderer/utils/contextWindowPrecedence';
+import { resolveContextWindow } from '../../src/shared/contextWindowPrecedence';
 import { createOutputParser } from '../../src/shared/maestro-lib/parsers/parser-factory';
 import {
 	isBlankEnvValue,
@@ -9767,7 +9767,10 @@ function createUtilityBridge(
 				}
 			},
 		},
-		agents: { get: async (id: string) => (id === 'grok' ? agentConfig : null) },
+		agents: {
+			get: async (id: string) => (id === 'grok' ? agentConfig : null),
+			getConfig: async () => ({}),
+		},
 		process: {
 			spawn: spawnTurn,
 			// Every bridged turn is bounded by the leg's own deadline; a consumer's kill has nothing to stop.
@@ -9778,6 +9781,8 @@ function createUtilityBridge(
 			onStderr: () => () => undefined,
 			onExit: subscribe(listeners.exit),
 			onAgentError: subscribe(listeners.error),
+			// Grok never continues a wizard session, so the wizard has no use for its id.
+			onSessionId: () => () => undefined,
 			onThinkingChunk: () => () => undefined,
 			onToolExecution: () => () => undefined,
 		},

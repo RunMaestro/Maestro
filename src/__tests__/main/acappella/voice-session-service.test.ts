@@ -292,6 +292,8 @@ function makeHarness(
 			signal: AbortSignal
 		) => Promise<string>;
 		readTabBriefing?: (ref: { agentSessionId: string; tabId?: string }) => TabBriefing | null;
+		/** Absent reads as off, so a dispatch waits in silence unless a test asks. */
+		acknowledgesDispatches?: boolean;
 	} = {}
 ): Harness {
 	const stt = new FakeStt();
@@ -359,6 +361,7 @@ function makeHarness(
 		persistListenMode: overrides.persistListenMode,
 		getWakePhrase: overrides.getWakePhrase,
 		readTabBriefing: overrides.readTabBriefing,
+		acknowledgesDispatches: overrides.acknowledgesDispatches,
 	});
 
 	const events: VoiceEvent[] = [];
@@ -630,11 +633,11 @@ describe('VoiceSessionService modes (Tab, Agent, Conductor)', () => {
 		h.events.length = 0;
 
 		h.service.submitUtterance('hello');
-		await vi.waitFor(() => expect(h.types()).toContain('session-error'));
+		await vi.waitFor(() => expect(JSON.stringify(h.events)).toContain('did not get your message'));
 
+		// Said out loud, and the session goes on: other tabs may have lines waiting.
 		expect(h.executor).not.toHaveBeenCalled();
-		const error = h.events.find((event) => event.type === 'session-error');
-		expect(error).toMatchObject({ code: 'dispatch-failed' });
+		expect(h.types()).not.toContain('session-error');
 	});
 
 	it('Agent mode keeps a request that names another agent with the bound agent', async () => {
@@ -4392,7 +4395,7 @@ describe('wrong-tab correction', () => {
 		];
 	}
 
-	function makeCorrectionHarness() {
+	function makeCorrectionHarness(roster = twoAgentRoster()) {
 		const stt = new FakeStt();
 		const tts = new FakeTts();
 		const brain = new FakeBrain();
@@ -4419,7 +4422,7 @@ describe('wrong-tab correction', () => {
 
 		const service = new VoiceSessionService({
 			providers: { stt, tts, brain },
-			getRoster: () => twoAgentRoster(),
+			getRoster: () => roster,
 			executeRoute: executor as unknown as VoiceRouteExecutor,
 		});
 		const events: VoiceEvent[] = [];
@@ -4465,6 +4468,127 @@ describe('wrong-tab correction', () => {
 			'deploy the gateway',
 		]);
 		await h.service.stopSession('user');
+	});
+
+	it('sends by the mode it was said in when the switch comes during the transcript pass', async () => {
+		const cleaned = deferred();
+		const h = makeHarness({
+			getVocabulary: () => ['Backend'],
+			refineTranscript: async (text) => {
+				await cleaned.promise;
+				return text;
+			},
+		});
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend', tabId: 'tab-1' },
+		});
+		h.service.submitUtterance('what changed in the gateway');
+		await vi.waitFor(() => expect(h.service.getState()).toBe('transcribing'));
+		h.service.setScope({ kind: 'conductor' });
+		cleaned.resolve();
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalledTimes(1));
+
+		expect(h.executor.mock.calls[0]).toMatchObject([
+			{ tabAction: 'recall', tabId: 'tab-1' },
+			{ scope: { kind: 'agent', tabId: 'tab-1' } },
+		]);
+		await h.service.dispose();
+	});
+
+	describe('in Agent mode, where no other agent may get the request', () => {
+		const BOUND: VoiceScope = { kind: 'agent', sessionId: 'agent-backend' };
+		const tab = (id: string, name: string) => ({ id, name, lastActiveAt: 1 });
+
+		/** Backend holds `tabs`, API is running beside it, and one request has gone to Backend. */
+		async function sentToBackend(tabs = [tab('tab-1', 'Auth')], scope: VoiceScope = BOUND) {
+			const roster = twoAgentRoster();
+			roster[0] = { ...roster[0], tabs };
+			const h = makeCorrectionHarness(roster);
+			await h.service.startSession({ scope });
+			h.service.submitUtterance('deploy the gateway');
+			await vi.waitFor(() => expect(h.service.getState()).toBe('dispatching'));
+			const spoken = () =>
+				h.events.flatMap((e) => (e.type === 'speak-sentence' ? [e.text] : [])).join(' ');
+			return { ...h, spoken };
+		}
+
+		it('does not move the request to the only other agent', async () => {
+			const h = await sentToBackend();
+			h.service.submitUtterance('no, the other one');
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+			expect(h.executed).toHaveLength(1);
+			expect(h.spoken()).not.toContain('API');
+			await h.service.stopSession('user');
+		});
+
+		it('moves it to the other tab of the bound agent', async () => {
+			const h = await sentToBackend([tab('tab-1', 'Auth'), tab('tab-2', 'Migration')]);
+			h.service.submitUtterance('no, the other one');
+			await vi.waitFor(() => expect(h.executed).toHaveLength(2));
+
+			expect(h.executed[1]).toMatchObject({
+				target: { sessionId: 'agent-backend' },
+				tabAction: 'recall',
+				tabId: 'tab-2',
+				prompt: 'deploy the gateway',
+			});
+			await h.service.stopSession('user');
+		});
+
+		it('asks between its own tabs when there are several', async () => {
+			const h = await sentToBackend([
+				tab('tab-1', 'Auth'),
+				tab('tab-2', 'Migration'),
+				tab('tab-3', 'Docs'),
+			]);
+			h.service.submitUtterance('wrong tab');
+			await vi.waitFor(() => expect(h.spoken()).toBe('Migration, or Docs?'));
+			expect(h.executed).toHaveLength(1);
+			await h.service.stopSession('user');
+		});
+
+		it('sends the original request, not the answer, when the answer reads as another agent', async () => {
+			const h = await sentToBackend([
+				tab('tab-1', 'Auth'),
+				tab('tab-2', 'Migration'),
+				tab('tab-3', 'Docs'),
+			]);
+			h.service.submitUtterance('wrong tab');
+			await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+			h.brain.decision = {
+				target: { sessionId: 'agent-api' },
+				tabAction: 'current',
+				prompt: 'deploy the gateway',
+				confidence: 0.9,
+			};
+			h.service.submitUtterance('the gateway one');
+			await vi.waitFor(() => expect(h.executed).toHaveLength(2));
+
+			expect(h.executed[1]).toMatchObject({
+				target: { sessionId: 'agent-backend' },
+				prompt: 'deploy the gateway',
+			});
+			await h.service.stopSession('user');
+		});
+
+		it('says where to go for another agent, and moves nothing', async () => {
+			const h = await sentToBackend([tab('tab-1', 'Auth'), tab('tab-2', 'Migration')]);
+			h.service.submitUtterance('wrong agent');
+			await vi.waitFor(() => expect(h.spoken()).toContain('Conductor mode'));
+			expect(h.executed).toHaveLength(1);
+			await h.service.stopSession('user');
+		});
+
+		it('refuses the HUD control too, in Agent and Tab mode', async () => {
+			for (const scope of [BOUND, { ...BOUND, tabId: 'tab-1' }]) {
+				const h = await sentToBackend(undefined, scope);
+				await expect(h.service.correctLastDispatch('agent-api')).resolves.toBe(false);
+				expect(h.executed).toHaveLength(1);
+				expect(h.service.getState()).toBe('dispatching');
+				await h.service.stopSession('user');
+			}
+		});
 	});
 
 	it('does nothing when there is no dispatch to correct', async () => {
@@ -4633,6 +4757,78 @@ describe('VoiceSessionService streamed agent output', () => {
 		expect(spoken.join(' ')).toBe('From Backend: Tests pass.');
 	});
 
+	it('says who has the request once it is delivered, in a Conductor session only', async () => {
+		const spoken = (h: Harness) =>
+			h.events.flatMap((e) => (e.type === 'speak-sentence' ? [e.text] : []));
+		const overrides = { agentReplyStream: makeReplyStream(), acknowledgesDispatches: true };
+
+		const conductor = makeHarness(overrides);
+		await start(conductor);
+		conductor.service.submitUtterance('what changed');
+		await vi.waitFor(() => expect(spoken(conductor)).toEqual(['Backend is on it, in Auth.']));
+		expect(conductor.types().indexOf('dispatch')).toBeLessThan(
+			conductor.types().indexOf('speak-start')
+		);
+
+		const bound = makeHarness(overrides);
+		await bound.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+		bound.service.submitUtterance('what changed');
+		await vi.waitFor(() => expect(bound.service.getState()).toBe('dispatching'));
+		expect(spoken(bound)).toEqual([]);
+	});
+
+	it('acknowledges by the mode the request was made in, not one switched to meanwhile', async () => {
+		const landed = deferred();
+		const h = makeHarness({
+			agentReplyStream: makeReplyStream(),
+			acknowledgesDispatches: true,
+			executeRoute: vi.fn<VoiceRouteExecutor>(async () => {
+				await landed.promise;
+				return {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-1',
+					action: 'focused',
+					promptSent: true,
+				};
+			}),
+		});
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+		h.service.submitUtterance('what changed');
+		await vi.waitFor(() => expect(h.service.getState()).toBe('dispatching'));
+		h.service.setScope({ kind: 'conductor' });
+		landed.resolve();
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(h.types()).not.toContain('speak-start');
+		await h.service.dispose();
+	});
+
+	it('claims nothing for an agent that is busy, and says the request is waiting', async () => {
+		const h = makeHarness({
+			acknowledgesDispatches: true,
+			executeRoute: vi
+				.fn<VoiceRouteExecutor>()
+				.mockRejectedValue(new VoiceDispatchBusyError('agent-backend', 'tab-1')),
+		});
+		await start(h);
+		h.service.submitUtterance('what changed');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+
+		const spoken = h.events.flatMap((e) => (e.type === 'speak-sentence' ? [e.text] : []));
+		expect(spoken.join(' ')).toBe("Backend is busy. I'll send it when it's free.");
+		expect(h.types()).not.toContain('dispatch');
+		expect(h.service.getSendState().pending).toHaveLength(1);
+		await h.service.dispose();
+	});
+
 	it('stops following the tab when the session ends', async () => {
 		const { h, stream } = await dispatched();
 		await h.service.stopSession('user');
@@ -4789,6 +4985,27 @@ describe('VoiceSessionService background completions', () => {
 				.map((event) => (event.type === 'speak-sentence' ? event.text : ''));
 			expect(spoken.join(' ')).toContain('the API agent finished');
 		});
+	});
+
+	it('waits for words that are still being transcribed', async () => {
+		const h = makeHarness({ getBackgroundAnnouncementSetting: () => 'on' });
+		await start(h);
+		// Speech ended and its transcript is not back: a recogniser with no partials
+		// shows no other sign of it.
+		h.service.noteSpeechEnd('silence');
+		vi.useFakeTimers();
+		try {
+			h.service.noteAgentCompletion(completion);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(h.types()).not.toContain('speak-start');
+
+			h.service.noteUtteranceSettled();
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(h.types()).toContain('speak-start');
+		} finally {
+			await h.service.dispose();
+			vi.useRealTimers();
+		}
 	});
 
 	it('says nothing when the setting is off', async () => {

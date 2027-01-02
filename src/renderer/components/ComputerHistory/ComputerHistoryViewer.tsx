@@ -1,7 +1,9 @@
 /**
  * Computer History viewer - the place to see and explore what was recorded.
  *
- * Three tabs over one range:
+ * Four tabs over one range:
+ *   Overview  what the days were about, in words: where the time went, the
+ *             threads of work, what is still open
  *   Timeline  activity strip + app list + the story: 15-minute windows under
  *             their 6-hour blocks, led by the digests an agent wrote
  *   Events    activity strip + app list + the raw visit stream (typed,
@@ -53,18 +55,23 @@ import type { RecorderState } from '../../../shared/computer-history/status';
 import type { StoredEvent } from '../../../shared/computer-history/types';
 import { ActivityStrip } from './ActivityStrip';
 import { CaptureRulesEditor } from './CaptureRulesEditor';
+import { OverviewPanel } from './OverviewPanel';
 import { StoryPanel } from './StoryPanel';
 import { VisitCard } from './VisitCard';
 import {
 	KIND_FILTERS,
+	OVERVIEW_RANGE_OPTIONS,
 	RANGE_OPTIONS,
-	clockLabel,
 	dayLabel,
 	eventKey,
 	groupIntoVisits,
 	kindsForFilters,
 	localDayKey,
+	overviewRangeId,
+	overviewSinceMs,
+	rangeReaching,
 	rangeStartMs,
+	spanLabel,
 	type KindFilterId,
 	type RangeId,
 	type Visit,
@@ -72,9 +79,10 @@ import {
 
 export const COMPUTER_HISTORY_RESIZE_KEY = 'computer-history-viewer';
 
-type TabId = 'timeline' | 'events' | 'capture';
+type TabId = 'overview' | 'timeline' | 'events' | 'capture';
 
 const TAB_OPTIONS = [
+	{ value: 'overview' as const, label: 'Overview' },
 	{ value: 'timeline' as const, label: 'Timeline' },
 	{ value: 'events' as const, label: 'Events' },
 	{ value: 'capture' as const, label: 'Capture' },
@@ -117,7 +125,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 	const { value: tab, setValue: setTab } = usePersistedChoice<TabId>(
 		'computerHistory.viewer.tab',
 		TAB_IDS,
-		'timeline'
+		'overview'
 	);
 	const { value: range, setValue: setRange } = usePersistedChoice<RangeId>(
 		'computerHistory.viewer.range',
@@ -140,6 +148,8 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const bodyWidth = useElementWidth(bodyRef);
 	const showSidebar = bodyWidth === 0 || bodyWidth >= SIDEBAR_MIN_WIDTH;
+	/** The tabs that list what was recorded, under the activity strip and app filter. */
+	const browsing = tab === 'timeline' || tab === 'events';
 	const defaultSize = useMemo(() => viewportModalSize({ width: 0.9, height: 0.88 }), []);
 
 	const sinceMs = rangeStartMs(range, nowMs);
@@ -164,9 +174,22 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 		[setRange]
 	);
 
+	// The Timeline, on one span of the past.
+	const showTimeline = useCallback(
+		(startMs: number, endMs: number) => {
+			const now = Date.now();
+			setNowMs(now);
+			setRange(rangeReaching(startMs, now));
+			setFocus({ startMs, endMs });
+			setQuery('');
+			setTab('timeline');
+		},
+		[setRange, setTab]
+	);
+
 	// Activity (strip + app list) follows the range, not the filters.
 	useEffect(() => {
-		if (!api) return;
+		if (!api || !browsing) return;
 		let cancelled = false;
 		api
 			.activity({ sinceMs, untilMs: nowMs })
@@ -179,7 +202,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 		return () => {
 			cancelled = true;
 		};
-	}, [api, sinceMs, nowMs, refreshToken]);
+	}, [api, browsing, sinceMs, nowMs, refreshToken]);
 
 	// First page of events for the current filters.
 	useEffect(() => {
@@ -404,7 +427,17 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 							testId="computer-history-tabs"
 						/>
 						<div className="flex-1" />
-						{tab !== 'capture' && (
+						{tab === 'overview' && (
+							<SegmentedControl
+								theme={theme}
+								value={overviewRangeId(range)}
+								onChange={changeRange}
+								options={OVERVIEW_RANGE_OPTIONS}
+								ariaLabel="Time range"
+								testId="computer-history-range"
+							/>
+						)}
+						{browsing && (
 							<SegmentedControl
 								theme={theme}
 								value={range}
@@ -414,7 +447,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 								testId="computer-history-range"
 							/>
 						)}
-						{tab !== 'capture' && (
+						{browsing && (
 							<FilterInput
 								theme={theme}
 								value={query}
@@ -451,7 +484,19 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 						style={{ color: theme.colors.textMain }}
 						data-testid="computer-history-body"
 					>
-						{tab !== 'capture' && (
+						{tab === 'overview' && (
+							<div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+								<OverviewPanel
+									theme={theme}
+									sinceMs={overviewSinceMs(overviewRangeId(range), nowMs)}
+									untilMs={nowMs}
+									refreshToken={refreshToken}
+									onOpenDay={showTimeline}
+									onOpenSettings={openSettings}
+								/>
+							</div>
+						)}
+						{browsing && (
 							<>
 								{showSidebar && (
 									<aside
@@ -597,7 +642,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 											{focus && (
 												<FilterChip
 													theme={theme}
-													label={`${dayLabel(focus.startMs, nowMs)} ${clockLabel(focus.startMs)} - ${clockLabel(focus.endMs)}`}
+													label={spanLabel(focus.startMs, focus.endMs, nowMs)}
 													onClear={() => setFocus(null)}
 												/>
 											)}

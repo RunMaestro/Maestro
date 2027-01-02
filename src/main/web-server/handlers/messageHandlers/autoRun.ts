@@ -21,6 +21,10 @@ import { parseRunOnTarget, type RunOnTarget } from '../../../../shared/local-mod
 import type { RemoteAutoRunConfig } from '../../types';
 import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
 import { getAutoRunLaunchQueue } from '../../../autorun/autorun-launch-queue';
+import {
+	goalVerifyCommandField,
+	goalVerifyCommandProblem,
+} from '../../../../shared/goalDriven/goalVerification';
 
 /**
  * A run's own model source (CLI `--model-source`), read as data. `undefined` when the
@@ -464,6 +468,13 @@ export function handleLaunchGoalRun(
 		return;
 	}
 
+	const verifyProblem = goalVerifyCommandProblem(message.verifyCommand);
+	if (verifyProblem) {
+		ctx.sendError(client, verifyProblem);
+		return;
+	}
+	const verifyField = goalVerifyCommandField(message.verifyCommand as string | undefined);
+
 	// `null` is meaningful here (run indefinitely) and must survive the boundary,
 	// so it is checked before the numeric validation rather than folded into it.
 	let maxIterations: number | null | undefined;
@@ -515,6 +526,7 @@ export function handleLaunchGoalRun(
 		.launchGoalRun(sessionId, {
 			goal,
 			exitCriteria: (message.exitCriteria as string | undefined)?.trim() || undefined,
+			...verifyField,
 			maxIterations,
 			...(persistHours !== undefined && { persistHours }),
 			model: message.model as string | undefined,
@@ -525,6 +537,8 @@ export function handleLaunchGoalRun(
 			ctx.send(client, {
 				type: 'launch_goal_run_result',
 				success: result.success,
+				// Echoed so a newer CLI can tell that this app enforces it.
+				...verifyField,
 				tabId: result.tabId,
 				code: result.code,
 				error: result.error,

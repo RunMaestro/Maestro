@@ -245,6 +245,14 @@ describe('VoiceDock (the live panel and the rail)', () => {
 		expect(status.textContent).not.toContain('Listening');
 	});
 
+	it('says "Live" only where live mode answers', () => {
+		render(<VoiceDock theme={mockTheme} />);
+		const status = screen.getByTestId('voice-dock-status');
+		expect(status.textContent).not.toContain('Live');
+		act(() => useVoiceSessionStore.setState({ liveMode: true }));
+		expect(status.textContent).toContain('Listening · Live');
+	});
+
 	it('names the agent when the session is bound to one', () => {
 		seed({ scope: { kind: 'agent', sessionId: 'agent-1' } });
 		render(<VoiceDock theme={mockTheme} />);

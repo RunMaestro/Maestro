@@ -21,6 +21,7 @@
 
 import { isEnvKeepList } from '../../agentEnvironment';
 import type { QueueSteerResult } from '../../chatSteering';
+import { parseConsultChain, type ConsultChain } from '../../consultBudget';
 import {
 	parseSteeringCommandRequest,
 	type SteeringCommandInput,
@@ -101,6 +102,10 @@ export type PeerAgentAction =
 			entryId?: string;
 			/** The computer it came from, when this machine only passes it on (`TurnInput.originHost`). */
 			originHost?: string;
+			/** No person typed it (`TurnInput.automated`). */
+			automated?: boolean;
+			/** The consult chain it was dispatched in (`TurnInput.consultChain`). */
+			consultChain?: ConsultChain;
 	  }
 	/** Stop a tab's turn; without `tabId`, every busy tab of the agent (the Stop pill). */
 	| { kind: 'interrupt'; tabId?: string }
@@ -157,6 +162,8 @@ export type PeerAgentAction =
 			kind: 'consult';
 			question: string;
 			asker?: { agentId: string; tabId: string };
+			/** The consult chain the question belongs to (`ConsultAskInput.consultChain`). */
+			consultChain?: ConsultChain;
 	  } & Omit<RemoteAskerContext, 'askerKey'>)
 	/**
 	 * Stop on the asking tab: end the consults that tab (`asker`, as the consult named it) has
@@ -389,6 +396,8 @@ export async function runPeerAgentAction(
 				...(action.agentContext ? { agentContext: action.agentContext } : {}),
 				...(action.agentNotes ? { agentNotes: action.agentNotes } : {}),
 				...(action.entryId ? { entryId: action.entryId } : {}),
+				...(action.automated === true ? { automated: true } : {}),
+				...(action.consultChain ? { consultChain: action.consultChain } : {}),
 			});
 			return sent.ok ? { ok: true, value: { kind: 'send', receipt: sent.value } } : sent;
 		}
@@ -560,6 +569,7 @@ export async function runPeerAgentAction(
 				...(action.fromAgentName ? { fromAgentName: action.fromAgentName } : {}),
 				...(action.asker ? { askerKey: remoteAskerKeyOf(action.asker, context) } : {}),
 				...(action.handoffAnswer !== undefined ? { handoffAnswer: action.handoffAnswer } : {}),
+				...(action.consultChain ? { consultChain: action.consultChain } : {}),
 			});
 			return asked.ok
 				? {
@@ -739,6 +749,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			if (!agentNotes.ok) throw new Error(agentNotes.error);
 			const entryId = readTurnEntryId(value.entryId);
 			const originHost = normalizeOriginHost(value.originHost);
+			const consultChain = parseConsultChain(value.consultChain);
 			return {
 				kind,
 				tabId: tabId(),
@@ -751,6 +762,8 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 				...(agentNotes.value ? { agentNotes: agentNotes.value } : {}),
 				...(entryId ? { entryId } : {}),
 				...(originHost ? { originHost } : {}),
+				...(value.automated === true ? { automated: true } : {}),
+				...(consultChain ? { consultChain } : {}),
 			};
 		}
 		case 'interrupt':
@@ -824,6 +837,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			if (!nonEmptyString(value.question)) throw new Error('The question is empty.');
 			const transcript = parseWireTranscript(value.transcript);
 			const asker = parseAsker(value.asker);
+			const consultChain = parseConsultChain(value.consultChain);
 			return {
 				kind,
 				question: value.question.trim(),
@@ -833,6 +847,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 					: {}),
 				...(asker ? { asker } : {}),
 				...(typeof value.handoffAnswer === 'string' ? { handoffAnswer: value.handoffAnswer } : {}),
+				...(consultChain ? { consultChain } : {}),
 			};
 		}
 		case 'closed-tabs':
@@ -961,6 +976,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const record = launchRecord(raw);
 	if (typeof record.goal !== 'string') throw new Error('Say what the run should achieve.');
 	const exitCriteria = optionalString(record, 'exitCriteria');
+	const verifyCommand = optionalString(record, 'verifyCommand');
 	const maxIterations = optionalCount(record, 'maxIterations');
 	const persistHours = optionalCount(record, 'persistHours');
 	const model = optionalString(record, 'model');
@@ -968,6 +984,7 @@ function parseGoalRunLaunch(raw: unknown): GoalRunLaunchInput {
 	const checked = validateGoalRunLaunch({
 		goal: record.goal,
 		...(exitCriteria !== undefined ? { exitCriteria } : {}),
+		...(verifyCommand !== undefined ? { verifyCommand } : {}),
 		...(maxIterations !== undefined ? { maxIterations } : {}),
 		...(persistHours !== undefined ? { persistHours } : {}),
 		...(model !== undefined ? { model } : {}),
@@ -1025,6 +1042,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<keyof AgentPatch, FieldCheck>> = {
 	worktreePeerAccess: (value) => parsePeerGrantValue(value).ok,
 	allPeerAccess: (value) => parsePeerGrantValue(value).ok,
 	peerDescription: orNull(isString),
+	remoteBrowserTunnel: orNull(isBoolean),
 	...Object.fromEntries(
 		AGENT_RUN_SETTINGS.map((key) => [key, (value: unknown) => isRunSettingValue(key, value)])
 	),

@@ -248,6 +248,7 @@ import type {
 import { useResolvedTheme } from './hooks/ui/useResolvedTheme';
 import { getActiveOutputSearchKey } from './utils/outputSearch';
 import { saveQueuedItemEdit } from './services/queuedPrompt';
+import { isAttachedToHost, openNewAgentOnHost } from './services/attachedHost';
 import { getContextColor } from './utils/theme';
 import { computeGroupChatCosts } from '../shared/groupChatActivity';
 // safeClipboardWrite moved to AppStandaloneModals (GistPublishModal handler)
@@ -531,6 +532,11 @@ function MaestroConsoleInner() {
 
 	// Wrapper for openWizard that checks for resume state
 	const openWizardModal = useCallback(async () => {
+		// The wizard makes an agent of this window's own; beside a headless host they are the host's.
+		if (isAttachedToHost()) {
+			openNewAgentOnHost();
+			return;
+		}
 		try {
 			const saved = await window.maestro.settings.get('wizardResumeState');
 			// Validate saved state has a resumable step before casting
@@ -1103,9 +1109,10 @@ function MaestroConsoleInner() {
 	// See stagedImages/setStagedImages computed from active tab below
 
 	// Global Live Mode - extracted to useLiveMode hook (Tier 3B)
-	const { isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer } = useLiveMode(
+	const liveMode = useLiveMode(
 		appSettings.settingsLoaded && appSettings.webInterfaceAutoStart && !isWebDesktop()
 	);
+	const { isLiveMode, toggleGlobalLive } = liveMode;
 
 	// Auto Run document management state (from batchStore)
 	// Content is per-session in session.autoRunContent
@@ -3315,11 +3322,8 @@ function MaestroConsoleInner() {
 	const sessionListProps = useSessionListProps({
 		theme,
 		isLiveMode,
-		webInterfaceUrl,
 		showSessionJumpNumbers,
 		sidebarContainerRef,
-		toggleGlobalLive,
-		restartWebServer,
 		toggleGroup,
 		toggleGroupHidden,
 		handleDragStart,
@@ -3858,6 +3862,7 @@ function MaestroConsoleInner() {
 				standaloneModals={
 					<AppStandaloneModals
 						theme={theme}
+						liveMode={liveMode}
 						// Debug / Playground
 						onCloseDebugPackage={modalCloser('debugPackage')}
 						setSuppressWindowsWarning={setSuppressWindowsWarning}

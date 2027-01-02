@@ -8,6 +8,13 @@ import { conductorEnvReport } from '../../../shared/agentEnvironment';
 import { canonicalJson } from '../../../shared/canonicalJson';
 
 const METHODS: Record<string, string> = {
+	// Voice settings and the send wait. A SESSION runs over the paired-device
+	// channel instead (`web-desktop/browser-voice.ts`), which knows whose microphone
+	// is open; the session channels here would act on the desktop's own. Pairing,
+	// device administration, stored keys and the host's microphone stay desktop-only.
+	// `list-credentials` answers whether a key is stored, never the key.
+	acappella:
+		'apply-providers get-send-wait hotkey-status last-turn list-credentials list-voices set-send-wait voice-studio-status',
 	agent: 'clearError retryAfterError',
 	agentRun: 'cancel event events list merge record resolveFinding retry show',
 	agentSessions:
@@ -25,9 +32,10 @@ const METHODS: Record<string, string> = {
 	// The reply filter is read and rewritten from the browser's Edit Agent too.
 	autoDrive: 'getFilter release writeFilter',
 	autorun:
-		'countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
+		'cancelVerifyCommand countTasks createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup runVerifyCommand saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
 	bmad: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
-	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
+	browser:
+		'clearSessionData createTab liveClose liveOpen relayAction relayClose relayFrame relayInput relayOpen tunnelPrepare tunnelRetry',
 	campaign: 'list record show',
 	claude:
 		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
@@ -73,7 +81,7 @@ const METHODS: Record<string, string> = {
 	// host lifecycle (setupHost, stopHost, autoRun, comeHome, lift, unlift, migrateStations,
 	// windowRequest) stay desktop + CLI only.
 	federation:
-		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage hostStatus lastComeHomeReport linkedAgents linkStation listModels listProviders peers reconnect snapshot stations status transcript turnCancel turnStart turnWait unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
@@ -104,6 +112,9 @@ const METHODS: Record<string, string> = {
 	memory: 'create delete getPath list orphans read search write',
 	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	// The voice view of the Local Models store: the same models, by voice slot.
+	models: 'cancel download footprint list pause readiness remove remove-all resume verify',
+	runtimes: 'footprint install list remove-all',
 	ompWorkbench:
 		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
@@ -118,6 +129,9 @@ const METHODS: Record<string, string> = {
 	prompts:
 		'get getAll getAllIds getBundledDefault getPath getSystemPromptPaths listFiles reset save',
 	// getEnvVars answers with names, not values; editEnvVars changes them one by one (#2432).
+	// The conversation only. The window (show, pin, size, text zoom) and the engine's own reports
+	// (snapshot, saveRecent) stay with the desktop.
+	quickChat: 'command getRecents getSnapshot',
 	sessions:
 		'editEnvVars getActiveSessionId getAll getBootstrap getDeferredContent getEnvVars getFileTabContent setActiveSessionId setAll setMany',
 	settings: 'addTotalActiveTimeMs get getAll set markDidYouKnowTipSeen',
@@ -127,11 +141,11 @@ const METHODS: Record<string, string> = {
 	sideQuestion: 'ask',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
 		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
-		'cancel-refusal-import clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-indexing-state get-initialization-result get-model-usage get-pianola get-refusal-import get-refusals get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run set-refusal-outcome start-autorun start-refusal-import',
+		'cancel-refusal-import clear-initialization-result clear-old-data end-autorun export get-aggregation get-auto-drive get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-indexing-state get-initialization-result get-model-usage get-pianola get-refusal-import get-refusals get-resilience get-season-review get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-auto-drive record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run set-refusal-outcome start-autorun start-refusal-import',
 	symphony:
 		'cancel checkPRStatuses clearCache cloneRepo complete createDraftPR fetchDocumentContent getActive getCompleted getIssueCounts getIssues getRegistry getState getStats manualCredit registerActive start startContribution syncContribution updateStatus',
 	tabNaming: 'generateTabName',
@@ -148,6 +162,7 @@ const EVENTS: Record<string, string> = {
 	agent: 'authExpired error',
 	agentRun: 'eventAppended updated',
 	agentModals: 'changed',
+	browser: 'tunnelStatus',
 	agentSessions: 'globalStatsUpdate',
 	agents: 'snapshot-updated',
 	app: 'systemResume',
@@ -173,16 +188,19 @@ const EVENTS: Record<string, string> = {
 		'pool:changed progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
 	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
+	models: 'progress',
 	notification: 'commandCompleted historyChanged',
 	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
 		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-refusal model-reported permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+	quickChat: 'snapshotChanged',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
+	runtimes: 'progress',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
 	// The SQLite viewer's Log refreshes when any client or the CLI writes.

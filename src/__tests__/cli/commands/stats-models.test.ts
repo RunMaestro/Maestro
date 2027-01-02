@@ -111,7 +111,7 @@ describe('stats models command', () => {
 		expect(output).toMatch(/No agent\s+3 requests, -/);
 		expect(output).toContain('1 background request sent to a Local Models target');
 		expect(output).toContain('Token counts are estimates at 4 characters per token.');
-		// No dollar or quality result exists for it, and the record says so.
+		// No quality result exists for it, and the record says so.
 		expect(output).toContain(TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE);
 		expect(exitSpy).not.toHaveBeenCalled();
 	});

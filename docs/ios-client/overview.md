@@ -114,6 +114,7 @@ no second authentication surface.
 | [[app-store-review]]            | How to get an app that is useless without a paired Mac through review.  |
 | [[protocol-conformance]]        | Exactly what to send and handle, checkable item by item.                |
 | [[project-structure]]           | Xcode layout, dependencies, signing, and the non-goal list.             |
+| [[device-speech]]               | Speech alone, over the WebSocket, for an app with its own conversation. |
 
 ## The reference client
 

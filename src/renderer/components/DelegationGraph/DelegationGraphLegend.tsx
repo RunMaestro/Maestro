@@ -65,7 +65,7 @@ const KIND_SAMPLE_TRAFFIC = { consults: 0, delegations: 1 };
 
 /** The width samples: none, a few, and enough to reach the widest line. */
 const TRAFFIC_SAMPLES: ReadonlyArray<{ count: number; label: string }> = [
-	{ count: 0, label: 'Hairline: nothing went this way' },
+	{ count: 0, label: 'Faded hairline: nothing went this way' },
 	{ count: 4, label: 'A few consults or delegations' },
 	{ count: 49, label: 'Many: 49 or more draws the widest' },
 ];

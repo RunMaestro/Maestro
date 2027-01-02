@@ -38,6 +38,7 @@ export type {
 } from '../../shared/stats-types';
 import type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { AgentTypeTokenTotals } from '../../shared/leaderboardActivity';
+import type { SeasonReviewStats } from '../../shared/seasonReview';
 export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsage';
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
@@ -103,6 +104,8 @@ export function createStatsApi() {
 		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
 			ipcRenderer.invoke('stats:get-delegation-totals', range),
+		// The year behind the Season in Review film, or null when it is not on.
+		getSeasonReview: invoke<[], SeasonReviewStats | null>('get-season-review'),
 		getDelegationByDay: (range: StatsTimeRange = 'all'): Promise<DelegationDay[]> =>
 			ipcRenderer.invoke('stats:get-delegation-by-day', range),
 		getTokenUsage: (

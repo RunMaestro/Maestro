@@ -14,10 +14,14 @@
  *     Phase 05 can swap Whisper/Kokoro/OpenAI in without touching this file.
  */
 
-import { buildSpeechVocabulary } from '../../shared/acappella/speech-vocabulary';
+import {
+	buildSpeechVocabulary,
+	isVocabularyReadBack,
+} from '../../shared/acappella/speech-vocabulary';
 import type {
 	VoiceSendState,
 	DispatchAction,
+	AgentVoiceScope,
 	DocumentVoiceScope,
 	InterruptSource,
 	MicState,
@@ -75,9 +79,12 @@ import {
 import {
 	applyAgentScope,
 	isAgentModeScope,
+	isSameVoiceScope,
 	isTabScope,
+	liveModelReaches,
 	operatorPlanActs,
 	operatorReach,
+	scopeAllowsTarget,
 	scopeRouterId,
 	stripVerbatimEscape,
 	tabScopeDecision,
@@ -111,12 +118,27 @@ import {
 	PENDING_DROPPED_LINE,
 	THOUGHT_JUDGE_TIMEOUT_MS,
 } from '../../shared/acappella/voice-controls';
+import { isClearlyEnglish } from '../../shared/acappella/english';
+import {
+	isBareStop,
+	isDoubtfulLine,
+	isOwnVoice,
+	wordsAroundCut,
+} from '../../shared/acappella/own-voice';
+import { splitIntoSpokenSentences } from '../../shared/acappella/sentences';
+import {
+	DEFAULT_LIVE_LIMIT_USD,
+	liveLimitNotice,
+	type LiveModeConfig,
+	type LiveModeUsage,
+} from '../../shared/acappella/live-mode';
 import {
 	settleMsForThought,
 	thoughtEnd,
 	thoughtEndFromProbability,
 	wantsThoughtJudge,
 } from '../../shared/acappella/thought-end';
+import { splitSendThenMove, type SendThenMove } from '../../shared/acappella/send-then-move';
 import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
@@ -131,7 +153,7 @@ import {
 	isVoiceProviderError,
 	type VoiceProviderError,
 } from '../../shared/acappella/provider-errors';
-import { recordTurn, TurnTimer } from './telemetry/turn-metrics';
+import { describeTurn, formatTurnBreakdown, recordTurn, TurnTimer } from './telemetry/turn-metrics';
 import {
 	audioHostErrorToSessionError,
 	type AudioHostErrorCode,
@@ -177,7 +199,10 @@ import { ConversationBuffer } from './router/conversation-buffer';
 import type { FrontTabRef } from './router/routing-context';
 import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { describeWorkspaceOverview, type WorkspaceOverview } from '../../shared/workspaceOverview';
+import { HeardLines, type HeardLine } from './session/heard-lines';
 import { PendingSendQueue } from './session/pending-send-queue';
+import { LIVE_CONVERSATION_ID, LiveConversation } from './session/live-conversation';
+import { LiveSession, type LiveAction, type LiveLine } from './session/live-session';
 import { SpeechOutputCoordinator } from './session/speech-output';
 import {
 	carryOutOperatorPlan,
@@ -190,6 +215,12 @@ import {
 import type { SpeechEnding } from './audio/audio-pipeline';
 
 const LOG_CONTEXT = 'ACappella';
+
+/** How long after it was talked over its own voice can still come back as a transcript. */
+const OWN_VOICE_MS = 15_000;
+/** In an answer cut off sooner than this, too little has sounded to know an echo by its words. */
+const EARLY_CUT_MS = 1_000;
+const OWN_VOICE_LINE = 'Maestro heard its own voice. Headphones or a lower volume help.';
 
 /** Spoken replies stay short by default: nobody wants a diff read aloud. */
 const DEFAULT_MAX_SPOKEN_SENTENCES = 2;
@@ -514,6 +545,17 @@ export interface VoiceSessionServiceOptions {
 	 */
 	getCommandsInEveryMode?: () => boolean;
 	/**
+	 * Live mode (ADR-003), or null when it is off. Read at every typed line, so
+	 * switching it applies to the next one; the model is fixed by a session's
+	 * first live answer. Absent reads as the shipped default, off.
+	 */
+	getLiveMode?: () => LiveModeConfig | null;
+	/** Builds the conversation. Swapped in tests for one with a fake socket. */
+	createLiveConversation?: (
+		model: LiveModeConfig['model'],
+		facts: () => string[]
+	) => LiveConversation;
+	/**
 	 * Whether a quiet interface command that landed plays the command sound
 	 * (`controls.commandSounds`). Read at every command, so switching it applies
 	 * to the next one. Absent reads as the shipped default, on.
@@ -609,8 +651,18 @@ export interface VoiceSessionServiceOptions {
 	duckPlayback?: (gain: number, rampMs: number) => void;
 	/** Discard audio already queued in the host. Same optionality as `duckPlayback`. */
 	flushPlayback?: () => void;
+	/** The speaker was taken for the user. Whoever listens should expect it again. */
+	onOwnVoice?: () => void;
 	/** Speech handed to the host is still being heard. Absent means unknown. */
 	isPlaybackActive?: () => boolean;
+	/** Speech the speaker still holds, in milliseconds. Null when it cannot say. */
+	getPlaybackQueuedMs?: () => number | null;
+	/**
+	 * Say who has a request the moment they have it, in a Conductor session: there
+	 * Maestro chose the agent, so the user has not been told. A session bound to
+	 * one agent already knows. Off unless the host asks for it.
+	 */
+	acknowledgesDispatches?: boolean;
 	/**
 	 * Dead time after speech starts during which a VOICE barge-in is refused.
 	 *
@@ -641,7 +693,7 @@ export interface VoiceSessionServiceOptions {
 	 *
 	 * Absent means "no gate", which is the mock tier: nothing to be missing.
 	 */
-	checkReadiness?: () => VoiceReadiness | Promise<VoiceReadiness>;
+	checkReadiness?: (origin: VoiceOrigin) => VoiceReadiness | Promise<VoiceReadiness>;
 	/**
 	 * The body of the `provider-state` event, from whoever resolved the pipeline.
 	 *
@@ -695,6 +747,10 @@ export interface VoiceSessionSnapshot {
 	/** Where that decision actually landed, once it was performed. */
 	lastDispatch: VoiceDispatchResult | null;
 	sendState?: VoiceSendState;
+	/** What the live conversation has used. Null until a line was answered live. */
+	live: LiveModeUsage | null;
+	/** Live mode answers what is said now. */
+	liveMode: boolean;
 }
 
 /** The body of an event before the service stamps `sessionId`, `seq`, and `ts`. */
@@ -706,6 +762,15 @@ export type VoiceEventBody<T extends VoiceEventType> = Omit<
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
+
+/** What {@link VoiceSessionService} needs to take a line through live mode once more. */
+interface LiveTurnLine {
+	text: string;
+	confidence: number;
+	durationMs: number | undefined;
+	scope: VoiceScope;
+	move: string | undefined;
+}
 
 export class VoiceSessionService {
 	private readonly getForceSendAllowed: () => boolean;
@@ -739,9 +804,12 @@ export class VoiceSessionService {
 	private readonly getSpeechOptions?: () => { voiceId?: string; rate?: number };
 	private readonly utteranceHistoryLimit: number;
 	private readonly onSpeechChunk?: (chunk: TtsChunk) => void;
+	private readonly acknowledgesDispatches: boolean;
 	private readonly agentReplyStream?: AgentReplyStream;
 	private readonly focusTarget?: VoiceFocusTarget;
-	private readonly checkReadiness?: () => VoiceReadiness | Promise<VoiceReadiness>;
+	private readonly checkReadiness?: (
+		origin: VoiceOrigin
+	) => VoiceReadiness | Promise<VoiceReadiness>;
 	private readonly getProviderState?: () => Omit<
 		VoiceEventPayload<'provider-state'>,
 		'type'
@@ -757,6 +825,17 @@ export class VoiceSessionService {
 	 */
 	private readonly translator: ConversationalTranslator;
 	private readonly detail = new DetailBuffer();
+	/** Which conversation each line was said to, until its turn starts. */
+	private readonly heard = new HeardLines();
+	/** The conversation the thought in the composer belongs to. */
+	private composingScope: VoiceScope | null = null;
+	/**
+	 * Tab mode, on a tab the user moved to and has not said anything on yet. The
+	 * busy hold is for waiting on an answer, and nothing was asked here.
+	 */
+	private landedOnTab = false;
+	/** The move said at the end of the line this turn is sending. */
+	private moveAfterLine: { turn: number; text: string; scope: VoiceScope } | null = null;
 	/** Assembles the fragments of one thought. See `speech/utterance-composer.ts`. */
 	private readonly composer: UtteranceComposer;
 	/** See {@link VoiceSessionServiceOptions.judgeThoughtEnd}. */
@@ -791,6 +870,9 @@ export class VoiceSessionService {
 	private readonly bargeIn: BargeInController;
 	private readonly speechOutput: SpeechOutputCoordinator;
 	private readonly flushPlayback?: () => void;
+	/** See {@link VoiceSessionServiceOptions.onOwnVoice}. */
+	private readonly onOwnVoice?: () => void;
+	private readonly isPlaybackActive: () => boolean;
 
 	private readonly listeners = new Set<VoiceEventListener>();
 
@@ -822,6 +904,36 @@ export class VoiceSessionService {
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
 	private readonly getEarlyCommands: () => boolean;
 	private readonly getCommandsInEveryMode: () => boolean;
+	private readonly getLiveMode: () => LiveModeConfig | null;
+	private readonly createLiveConversation: NonNullable<
+		VoiceSessionServiceOptions['createLiveConversation']
+	>;
+	/** This session's live conversation. Null until a line first needs it. */
+	private live: LiveSession | null = null;
+	/** What was being said when the microphone last heard speech over it, and how far it came. */
+	private talkedOver: {
+		sounding: string;
+		whole: string;
+		heard: string;
+		/** It had sounded for less than {@link EARLY_CUT_MS}. */
+		early: boolean;
+		soundedMs: number;
+		/** The live model's words, and not a line of Maestro's own. */
+		isAnswer: boolean;
+		/** The line it answers, when the model had not come to the end of the answer. */
+		unfinished: LiveTurnLine | null;
+		at: number;
+	} | null = null;
+	/** The line the live model is answering, until the answer is whole. */
+	private liveLine: LiveTurnLine | null = null;
+	/** The answer went on once after its own voice stopped it. Twice would be a loop. */
+	private wentOn = false;
+	/** What the clients were last told of live mode. */
+	private announcedLive = '';
+	/** The turn that went through it last, and so may fail without ending the session. */
+	private liveTurn = -1;
+	/** The limit its last line ran under, still true to report once live mode is off. */
+	private liveLimitUsd = DEFAULT_LIVE_LIMIT_USD;
 	private readonly getCommandSounds: () => boolean;
 	private readonly playCommandSound?: () => void;
 	private readonly getListenMode: () => VoiceListenMode;
@@ -972,6 +1084,9 @@ export class VoiceSessionService {
 		this.getEarlyCommands = options.getEarlyCommands ?? (() => true);
 		this.getCommandsInEveryMode =
 			options.getCommandsInEveryMode ?? (() => DEFAULT_COMMANDS_IN_EVERY_MODE);
+		this.getLiveMode = options.getLiveMode ?? (() => null);
+		this.createLiveConversation =
+			options.createLiveConversation ?? ((model, facts) => new LiveConversation({ model }, facts));
 		this.getCommandSounds = options.getCommandSounds ?? (() => DEFAULT_COMMAND_SOUNDS);
 		this.playCommandSound = options.playCommandSound;
 		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
@@ -996,7 +1111,10 @@ export class VoiceSessionService {
 		this.getSpeechOptions = options.getSpeechOptions;
 		this.utteranceHistoryLimit = options.utteranceHistoryLimit ?? DEFAULT_UTTERANCE_HISTORY;
 		this.onSpeechChunk = options.onSpeechChunk;
+		this.acknowledgesDispatches = options.acknowledgesDispatches === true;
 		this.flushPlayback = options.flushPlayback;
+		this.onOwnVoice = options.onOwnVoice;
+		this.isPlaybackActive = options.isPlaybackActive ?? (() => false);
 		this.checkReadiness = options.checkReadiness;
 		this.getProviderState = options.getProviderState;
 		this.pipelineShape = options.pipelineShape ?? 'cascade';
@@ -1027,7 +1145,7 @@ export class VoiceSessionService {
 			// thought rather than on the next session: a person who finds it too
 			// eager will tune it mid-conversation, which is when they notice.
 			getConfig: options.getUtteranceComposerConfig,
-			onSettled: ({ text, confidence, durationMs, sentBy, fragments }) => {
+			onSettled: ({ text, confidence, durationMs, sentBy, fragments, parts }) => {
 				// The floor can close between the last fragment and the settle. Every
 				// path that closes it cancels the composer, so this is belt and braces
 				// rather than a known race - but a fragment dispatched into a dead
@@ -1036,11 +1154,13 @@ export class VoiceSessionService {
 					logger.info(`Composed utterance dropped in state '${this.state}'`, LOG_CONTEXT);
 					return;
 				}
+				const scope = this.composingScope ?? this.currentScope();
+				this.composingScope = null;
 				logger.info(
 					`Utterance composed from ${fragments} fragment(s), sent by ${sentBy ?? 'the settle timer'}`,
 					LOG_CONTEXT
 				);
-				void this.runTurn(text, confidence, durationMs);
+				this.startLine(parts, text, confidence, durationMs, scope);
 			},
 			// A command that is nothing but itself is sent the moment it is heard:
 			// "next unread" said five times in a row must not wait out the settle
@@ -1069,6 +1189,10 @@ export class VoiceSessionService {
 				// A new fragment voids any opinion still coming on the text before it.
 				this.abortThoughtJudge();
 				if (!adaptive) return baseMs;
+				// "..., next unread" says where he goes after this line, so the line is over.
+				if (this.sendThenMove(this.composer.pendingParts, this.composingScope)) {
+					return settleMsForThought('closed', baseMs);
+				}
 				if (wantsThoughtJudge(pending)) this.askThoughtJudge(pending, baseMs);
 				return settleMsForThought(thoughtEnd(pending), baseMs);
 			},
@@ -1081,6 +1205,7 @@ export class VoiceSessionService {
 				this.emit('partial-transcript', {
 					text,
 					stability: 0.95,
+					...this.wordsElsewhere(this.composingScope),
 					...(hold ? { held: hold } : {}),
 				}),
 		});
@@ -1122,6 +1247,7 @@ export class VoiceSessionService {
 			onUnexpectedError: (error, context) => this.closeFloorOnUnexpectedError(error, context),
 			onFloorQuiet: () => this.deliverBackgroundAnnouncement(),
 			isPlaybackActive: options.isPlaybackActive,
+			getPlaybackQueuedMs: options.getPlaybackQueuedMs,
 			// A Conductor session runs a fleet: it hears a slow answer later instead of
 			// waiting on it. The background-completions setting decides whether it is
 			// heard at all; where it would not be, the session waits for the answer.
@@ -1157,11 +1283,7 @@ export class VoiceSessionService {
 					(!enabled || this.getForceSendAllowed())
 				),
 			isSessionOpen: () => this.state !== 'idle' && this.state !== 'error',
-			isReadyToRetry: () =>
-				this.state === 'listening' &&
-				!this.composer.composing &&
-				!this.partialInFlight &&
-				!this.speechActive,
+			isReadyToRetry: () => this.isFloorQuiet(),
 			isTargetBusy: (item, force) =>
 				options.isDispatchTargetBusy?.({
 					agentSessionId: item.agentSessionId,
@@ -1178,15 +1300,18 @@ export class VoiceSessionService {
 				return turn;
 			},
 			isCurrentTurn: (turn) => this.isCurrentTurn(turn),
-			finishDispatch: (decision, result, turn) => this.finishDispatch(decision, result, turn),
+			finishDispatch: (item, result, turn) =>
+				this.finishDispatch(item.decision, result, turn, item.scope),
 			isBusyError: (error) => error instanceof VoiceDispatchBusyError,
 			onRetryBusy: () => {
 				this.transition('listening');
 				this.emitListenStart();
 			},
-			onRetryError: (error) => {
-				if (error instanceof VoiceDispatchError) this.fail('dispatch-failed', error.message);
-				else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
+			onRetryError: (error, item) => {
+				if (error instanceof VoiceDispatchError) {
+					this.live?.report(`The request that waited was not delivered. ${error.message}`);
+					this.failSend(error.message, item.scope);
+				} else this.closeFloorOnUnexpectedError(error, 'acappella.pendingSend');
 			},
 			onSendStateChange: (sendState) => this.emit('send-state', sendState),
 		});
@@ -1241,6 +1366,8 @@ export class VoiceSessionService {
 			lastDecision: this.lastDecision,
 			lastDispatch: this.lastDispatch?.result ?? null,
 			sendState: this.getSendState(),
+			live: this.liveUsage(),
+			liveMode: this.isLiveNow(),
 		};
 	}
 
@@ -1322,6 +1449,7 @@ export class VoiceSessionService {
 		// Anything half-said before this session began belongs to the last one.
 		this.composer.cancel();
 		this.conversation.clear();
+		this.endLiveConversation();
 		this.speechOutput.cancel();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
@@ -1350,7 +1478,7 @@ export class VoiceSessionService {
 		// Before the device, not after: a session that opened the microphone and
 		// then discovered it has nowhere to send the audio has already cost the user
 		// a recording light and an OS permission prompt for nothing.
-		const readiness = await this.checkReadiness?.();
+		const readiness = await this.checkReadiness?.(this.origin);
 		if (
 			this.disposed ||
 			this.stopping ||
@@ -1431,6 +1559,7 @@ export class VoiceSessionService {
 		// Immediately after the floor opens, so a client that joined mid-session
 		// never has to guess which engines it is actually talking to.
 		this.publishProviderState();
+		this.warmLive();
 		// Which speech counts. In Wake word mode the first request is free, and
 		// silence after it puts the session to sleep like any other request.
 		this.emitListenMode();
@@ -1470,6 +1599,7 @@ export class VoiceSessionService {
 		this.manualListenPaused = false;
 		// So does an unfinished discussion: the next session starts a new one.
 		this.conversation.clear();
+		this.endLiveConversation();
 
 		try {
 			await this.providers.stt.stop();
@@ -1542,12 +1672,12 @@ export class VoiceSessionService {
 			this.state === 'dispatching' &&
 			this.dispatchReadyForInput &&
 			(this.getSendState().forceSend ||
+				isTabScope(this.scope) ||
 				(this.scope?.kind === 'group-chat' && !this.getHoldWhileBusy()))
 		) {
-			this.turn += 1;
-			if (!this.speechOutput.parkStream()) this.speechOutput.stopStreaming();
-			this.transition('listening');
-			this.emitListenStart();
+			// "Backend is on it" is said while the agent works, and can stop itself too.
+			if (source === 'voice' && this.isPlaybackActive?.()) this.noteSpeechOver();
+			this.stopWaiting();
 			return true;
 		}
 		if (this.state !== 'speaking') return false;
@@ -1567,7 +1697,125 @@ export class VoiceSessionService {
 		// Duck, flush, cancel the synthesis, cancel the rewrite behind it, then
 		// reopen the floor. The order is the controller's, not this file's.
 		this.bargeIn.trigger(source);
+		if (source === 'voice') this.noteSpeechOver();
 		return true;
+	}
+
+	/** The user talks over the end of a reply. What it had left to say was not heard. */
+	noteTalkOver(): void {
+		if (!this.live) return;
+		this.speechOutput.stopHearing();
+		this.live.heard(this.speechOutput.heardWords(), true);
+		this.noteSpeechOver();
+	}
+
+	/** Remember what was being said, to tell its echo from the user. Live mode only. */
+	private noteSpeechOver(): void {
+		if (!this.live) return;
+		const { isAnswer, whole, heard, soundedMs } = this.speechOutput.sounding();
+		this.talkedOver = {
+			sounding: wordsAroundCut(whole, heard) || this.speechOutput.spokenLately(),
+			whole,
+			heard,
+			early: soundedMs < EARLY_CUT_MS,
+			soundedMs,
+			isAnswer,
+			unfinished: isAnswer ? this.liveLine : null,
+			at: Date.now(),
+		};
+	}
+
+	/**
+	 * Settle a line that needs no answer. Maestro's own voice, or the recogniser's own
+	 * hints, are dropped and the rest of the answer they stopped is said. A bare "stop"
+	 * over an answer has done its work already.
+	 *
+	 * @returns true when the line goes no further.
+	 */
+	private settleWithoutAnswer(text: string): boolean {
+		const over = this.talkedOver;
+		this.talkedOver = null;
+		const recent = over !== null && Date.now() - over.at <= OWN_VOICE_MS;
+		const readBack = isVocabularyReadBack(text, this.vocabulary);
+		if (readBack) {
+			logger.info('The recogniser handed its own hints back; not taken for speech', LOG_CONTEXT);
+		}
+		if (!recent) return readBack;
+		const own = isOwnVoice(text, over.sounding);
+		const doubtful = over.early && isDoubtfulLine(text, over.sounding);
+		const stop = !own && !doubtful && over.isAnswer && isBareStop(text) && !this.awaitsYesOrNo();
+		const kind = readBack
+			? 'the hints of the recogniser'
+			: own
+				? 'its own voice'
+				: doubtful
+					? 'too short to believe'
+					: stop
+						? 'the user, who wants silence'
+						: 'the user';
+		this.logCutLine(over, `${text.split(/\s+/).filter(Boolean).length} words, taken for ${kind}`);
+		if (stop) return true;
+		if (!own && !doubtful && !readBack) return false;
+		this.goOnAfterOwnVoice(over);
+		return true;
+	}
+
+	/** Counts and times only. This log is read to tune a room, and holds no words. */
+	private logCutLine(over: { soundedMs: number }, outcome: string): void {
+		logger.info(
+			`Line after a cut ${Math.round(over.soundedMs)} ms into what was said: ${outcome}`,
+			LOG_CONTEXT
+		);
+	}
+
+	/** Something waits for a yes or a no, so a "stop" is an answer to it. */
+	private awaitsYesOrNo(): boolean {
+		return this.pendingTerminalRun !== null || this.getSendState().pending.length > 0;
+	}
+
+	/** Nobody cut the answer off. Say so, and say the rest of it. */
+	private goOnAfterOwnVoice(over: NonNullable<VoiceSessionService['talkedOver']>): void {
+		logger.info('An answer was cut off by its own sound, not by the user', LOG_CONTEXT);
+		this.onOwnVoice?.();
+		if (this.origin.kind === 'local') this.flash?.(OWN_VOICE_LINE);
+		if (this.wentOn || this.state !== 'listening') return;
+		const { unfinished, isAnswer, whole, heard } = over;
+		// Cut while it was written, the end of it was never there, and neither was a tool
+		// it was about to use. Nothing was done yet, so the line is answered again.
+		if (unfinished) {
+			const { text, confidence, durationMs, scope, move } = unfinished;
+			void this.runTurn(text, confidence, durationMs, scope, move, true);
+			return;
+		}
+		const rest = whole.startsWith(heard) ? whole.slice(heard.length).trim() : '';
+		if (!rest) return;
+		this.wentOn = true;
+		if (isAnswer) void this.sayRest(over, rest);
+		else {
+			this.walkTo(['transcribing', 'routing', 'dispatching']);
+			void this.speakLine(rest, ++this.turn, 'acappella.goOnAfterOwnVoice');
+		}
+	}
+
+	/** Go on with an answer that nobody meant to stop. */
+	private async sayRest(over: { whole: string; heard: string }, rest: string): Promise<void> {
+		const live = this.live;
+		if (!live) return;
+		const turn = ++this.turn;
+		this.liveTurn = turn;
+		this.walkTo(['transcribing', 'routing']);
+		live.goOn(over.whole, over.heard);
+		await this.speechOutput.speakStream(async function* () {
+			yield* splitIntoSpokenSentences(rest);
+		}, turn);
+	}
+
+	/** Take the floor back from a delivered request. Its answer stays in its tab. */
+	private stopWaiting(): void {
+		this.turn += 1;
+		if (!this.speechOutput.parkStream()) this.speechOutput.stopStreaming();
+		this.transition('listening');
+		this.emitListenStart();
 	}
 
 	/**
@@ -1578,6 +1826,8 @@ export class VoiceSessionService {
 	 * has to hand the floor back.
 	 */
 	private finishBargeIn(): void {
+		// Now, and not when the old turn unwinds: the next line may be here before that.
+		this.live?.heard(this.speechOutput.heardWords(), true);
 		this.speechOutput.stopStreaming();
 		if (this.state !== 'speaking') return;
 		this.transition('interrupted');
@@ -1595,6 +1845,11 @@ export class VoiceSessionService {
 	 * @returns `false` when the session cannot take an utterance right now.
 	 */
 	submitUtterance(text: string): boolean {
+		if (this.state === 'listening' && this.isPlaybackActive()) {
+			// The turn is over and its last words still sound. A line over them ends them.
+			this.noteTalkOver();
+			this.flushPlayback?.();
+		}
 		if (this.state === 'speaking') {
 			// An utterance arriving over active speech IS the user talking over it.
 			this.interrupt('voice');
@@ -1622,6 +1877,8 @@ export class VoiceSessionService {
 			return false;
 		}
 
+		// Typed words are never an echo.
+		this.talkedOver = null;
 		inject.call(this.providers.stt, text);
 		return true;
 	}
@@ -1657,6 +1914,10 @@ export class VoiceSessionService {
 	 * second thought overtakes its first is worse than a slow one.
 	 */
 	pushAgentOutput(chunk: AgentOutputChunk): void {
+		if (chunk.kind === 'final') {
+			const agent = this.knownRoster.find((entry) => entry.sessionId === chunk.agentSessionId);
+			this.live?.finished(chunk.agentSessionId, agent?.name ?? 'The agent', false);
+		}
 		this.speechOutput.pushAgentOutput(chunk);
 	}
 
@@ -1672,6 +1933,11 @@ export class VoiceSessionService {
 	 */
 	noteAgentCompletion(completion: BackgroundCompletion): boolean {
 		if (!this.sessionId) return false;
+		this.live?.finished(
+			completion.agentSessionId,
+			completion.agentName,
+			completion.failed === true
+		);
 		const queued = this.announcer.queue(completion) !== null;
 		// The floor may already be quiet, in which case there is no later pause to
 		// wait for and holding it back would be silence for no reason.
@@ -1743,7 +2009,8 @@ export class VoiceSessionService {
 	publishProviderState(): void {
 		const state = this.getProviderState?.();
 		if (!state) return;
-		this.emit('provider-state', state);
+		this.announcedLive = `${this.getLiveMode() !== null}:${this.isLiveNow()}`;
+		this.emit('provider-state', { ...state, liveMode: this.isLiveNow() });
 	}
 
 	/** Re-read the roster and push it to every client. */
@@ -1779,6 +2046,7 @@ export class VoiceSessionService {
 	 * thought waiting to be sent: a "hmm" is how a speaker asks for more time.
 	 */
 	noteSpeechStart(): void {
+		this.heard.speechStarted(this.currentScope());
 		this.composer.noteSpeech(true);
 	}
 
@@ -1796,6 +2064,7 @@ export class VoiceSessionService {
 	noteSpeechEnd(ending: SpeechEnding): void {
 		// Quiet again: a thought held for sending counts down from here.
 		this.composer.noteSpeech(false);
+		this.heard.speechEnded(ending, this.currentScope());
 		const peekMs = this.takeUtterancePeek();
 		this.unsettledUtterances += 1;
 		this.awaitingWordsSince = Date.now();
@@ -1823,9 +2092,21 @@ export class VoiceSessionService {
 		// Zero already: the session that heard it has ended.
 		if (this.unsettledUtterances === 0) return;
 		this.unsettledUtterances -= 1;
+		this.heard.utteranceSettled();
+		// The sound he was making as he moved on had no words in it.
+		this.sendLeftThought();
 		if (this.unsettledUtterances > 0) return;
 		this.awaitingWordsSince = null;
 		this.emitAudioLevel();
+		// What cut the answer off had no words in it.
+		const over = this.talkedOver;
+		if (over && this.state === 'listening') {
+			this.talkedOver = null;
+			this.logCutLine(over, 'no words in it');
+			this.goOnAfterOwnVoice(over);
+		}
+		// The busy hold waited for this line to end.
+		if (isTabScope(this.scope)) this.refreshListeningGate();
 	}
 
 	/** The open utterance's peek time, and close the utterance for any late peek. */
@@ -1915,6 +2196,174 @@ export class VoiceSessionService {
 		return operatorReach(scope, this.getCommandsInEveryMode());
 	}
 
+	private currentScope(): VoiceScope {
+		return this.scope ?? { kind: 'conductor' };
+	}
+
+	/** Says where the words on screen go, when the user has left that tab. */
+	private wordsElsewhere(scope: VoiceScope | null): { scope?: VoiceScope } {
+		return scope && !isSameVoiceScope(scope, this.currentScope()) ? { scope } : {};
+	}
+
+	/**
+	 * Whether the recogniser is fed through a turn as well as between turns. In Tab
+	 * mode the next line starts while the last one is still being delivered, and the
+	 * pre-roll holds only the first half second of it.
+	 */
+	keepsListening(): boolean {
+		return (
+			isTabScope(this.scope) &&
+			!this.listenPaused &&
+			(this.state === 'transcribing' || this.state === 'routing' || this.state === 'dispatching')
+		);
+	}
+
+	/**
+	 * Whether a transcript that arrives now waits for its turn. Its utterance ended
+	 * while the session listened, so the words were said to it.
+	 */
+	private holdsLines(): boolean {
+		return (
+			this.state === 'transcribing' ||
+			this.state === 'routing' ||
+			(this.state === 'dispatching' && !this.dispatchReadyForInput) ||
+			(this.state === 'speaking' && isTabScope(this.scope))
+		);
+	}
+
+	/** Take the lines that waited, oldest first, until one of them starts a turn. */
+	private takeHeardLines(): void {
+		while (this.state === 'listening') {
+			const line = this.heard.next;
+			if (!line) return;
+			// Words said to two conversations are two requests, never one. This starts
+			// the first one's turn, and the line stays held behind it.
+			if (this.composer.composing && !isSameVoiceScope(this.composingScope, line.scope)) {
+				this.composer.flush('move');
+				if (this.state === 'listening') return;
+				continue;
+			}
+			this.heard.takeNext();
+			this.takeLine(line);
+		}
+	}
+
+	private takeLine(line: HeardLine): void {
+		const { text, confidence, durationMs, scope, ending, woke } = line;
+		if (line.move) {
+			// He went somewhere by hand while his line was being sent. He stays there.
+			if (!this.hasMovedOnFrom(scope)) void this.runTurn(text, confidence, durationMs, scope);
+			return;
+		}
+		// An utterance that ended during a turn could not say so on the session then.
+		this.utteranceEnding ??= ending;
+		// Composed only for a recogniser that listens to a room. A text-in
+		// provider's utterance was already delimited by whoever typed it and
+		// pressed send, so holding it would be latency in exchange for nothing.
+		if (!this.providers.stt.acceptsAudio) {
+			this.startLine([text], text, confidence, durationMs, scope);
+			return;
+		}
+		// The phrase on its own: awake, and waiting for the request.
+		if (woke && !text.trim()) return;
+		if (this.dictating) {
+			// A command said while the line before it is still settling sends
+			// that line now and runs after it is typed: "new line" lands after
+			// the words it follows, not instead of them. Every other phrase
+			// ("hold on", "never mind") is words, and is typed.
+			const command = this.composer.composing ? matchDictationCommand(text) : null;
+			if (command) {
+				this.queuedDictationCommand = command;
+				this.composer.flush(command.phrase);
+				// The flush starts the turn that takes it, synchronously. Still
+				// here means the line was dropped, and the command goes with it.
+				this.queuedDictationCommand = null;
+				return;
+			}
+		} else if (this.composer.composing) {
+			// "send it", "scratch that", "hold on" said on their own steer the
+			// thought being collected. With nothing collected they are speech.
+			// A closer said after a thought left hanging ("after you write the
+			// email", then "send it") is the end of that sentence, not an order.
+			const control = matchPendingControl(text);
+			const endsOpenThought =
+				control?.control === 'send' && thoughtEnd(this.composer.pending) === 'open';
+			if (control && !endsOpenThought) {
+				this.runPendingControl(control);
+				return;
+			}
+		}
+		if (!this.composer.composing) this.composingScope = scope;
+		this.composer.add(text, confidence, durationMs);
+		this.sendLeftThought();
+	}
+
+	/** Start the turn for a whole line, with the move at its end kept for after it. */
+	private startLine(
+		parts: readonly string[],
+		text: string,
+		confidence: number,
+		durationMs: number | undefined,
+		scope: VoiceScope
+	): void {
+		const split = this.sendThenMove(parts, scope);
+		void this.runTurn(split?.message ?? text, confidence, durationMs, scope, split?.move);
+	}
+
+	/**
+	 * "Run the tests, next unread" in Tab mode: the message and the move, or null for
+	 * a line that is one thing. Only where the move is a command said on its own.
+	 */
+	private sendThenMove(parts: readonly string[], scope: VoiceScope | null): SendThenMove | null {
+		if (!isTabScope(scope) || this.dictating) return null;
+		if (this.providers.stt.transcribesSpeech === false) return null;
+		const split = splitSendThenMove(parts);
+		if (!split) return null;
+		const line = parts.join(' ');
+		// "Literally ..." is words to its end, and "next tab, next unread" is two commands.
+		if (stripVerbatimEscape(line) !== null || this.isStandaloneCommand(line)) return null;
+		const plan = this.planOperator(split.move, this.knownRoster);
+		return operatorPlanActs(plan, this.operatorReachIn(scope)) ? split : null;
+	}
+
+	/**
+	 * The tab has this turn's line, delivered or waiting for the tab to be free: the
+	 * move said at its end is next. A line that did not go keeps the user on its tab.
+	 */
+	private queueMoveAfter(turn: number): void {
+		const move = this.moveAfterLine;
+		if (move?.turn !== turn) return;
+		this.moveAfterLine = null;
+		this.heard.holdFirst({
+			text: move.text,
+			confidence: 1,
+			scope: move.scope,
+			ending: null,
+			woke: false,
+			move: true,
+		});
+	}
+
+	/**
+	 * Moving on is the send: a thought said to a tab the user has left goes now
+	 * instead of waiting out the settle time. Not while he is still saying the rest
+	 * of it, and not on a switch of mode, where the wait still lets him take it back.
+	 */
+	private sendLeftThought(): void {
+		if (this.state !== 'listening' || !this.composer.composing) return;
+		if (!this.composingScope || !this.hasMovedOnFrom(this.composingScope)) return;
+		const source = this.heard.source;
+		if (source && isSameVoiceScope(source.scope, this.composingScope)) return;
+		this.composer.flush('move');
+	}
+
+	/** The user is on another tab or agent now, in the mode he said this in. */
+	private hasMovedOnFrom(scope: VoiceScope): boolean {
+		return (
+			voiceScopeMode(this.scope) === voiceScopeMode(scope) && !isSameVoiceScope(this.scope, scope)
+		);
+	}
+
 	private sttCallbacks(): SttCallbacks {
 		return {
 			onPartial: (rawText, stability) => {
@@ -1935,6 +2384,7 @@ export class VoiceSessionService {
 				this.emit('partial-transcript', {
 					text: pending && text.trim() ? `${pending} ${text.trim()}` : pending || text,
 					stability,
+					...this.wordsElsewhere(this.heard.source?.scope ?? this.composingScope),
 				});
 			},
 			onFinal: (rawText, confidence, durationMs) => {
@@ -1945,12 +2395,16 @@ export class VoiceSessionService {
 					return false;
 				}
 				const text = admitted.text;
+				if (!admitted.woke && this.settleWithoutAnswer(text)) {
+					this.partialInFlight = false;
+					return false;
+				}
 				// The phrase said over a reply is talking over it, the same as speech
 				// is in Open mic.
 				if (admitted.woke && this.state === 'speaking') this.interrupt('voice');
 				if (this.state === 'dispatching') this.interrupt('voice');
 				this.partialInFlight = false;
-				if (this.state !== 'listening') {
+				if (this.state !== 'listening' && !this.holdsLines()) {
 					// Logged because a sentence that vanished here looks, from outside,
 					// exactly like a recogniser that heard nothing.
 					logger.info(
@@ -1959,43 +2413,17 @@ export class VoiceSessionService {
 					);
 					return false;
 				}
-				// Composed only for a recogniser that listens to a room. A text-in
-				// provider's utterance was already delimited by whoever typed it and
-				// pressed send, so holding it would be latency in exchange for nothing.
-				if (!this.providers.stt.acceptsAudio) {
-					void this.runTurn(text, confidence, durationMs);
-					return;
-				}
-				// The phrase on its own: awake, and waiting for the request.
-				if (admitted.woke && !text.trim()) return;
-				if (this.dictating) {
-					// A command said while the line before it is still settling sends
-					// that line now and runs after it is typed: "new line" lands after
-					// the words it follows, not instead of them. Every other phrase
-					// ("hold on", "never mind") is words, and is typed.
-					const command = this.composer.composing ? matchDictationCommand(text) : null;
-					if (command) {
-						this.queuedDictationCommand = command;
-						this.composer.flush(command.phrase);
-						// The flush starts the turn that takes it, synchronously. Still
-						// here means the line was dropped, and the command goes with it.
-						this.queuedDictationCommand = null;
-						return;
-					}
-				} else if (this.composer.composing) {
-					// "send it", "scratch that", "hold on" said on their own steer the
-					// thought being collected. With nothing collected they are speech.
-					// A closer said after a thought left hanging ("after you write the
-					// email", then "send it") is the end of that sentence, not an order.
-					const control = matchPendingControl(text);
-					const endsOpenThought =
-						control?.control === 'send' && thoughtEnd(this.composer.pending) === 'open';
-					if (control && !endsOpenThought) {
-						this.runPendingControl(control);
-						return;
-					}
-				}
-				this.composer.add(text, confidence, durationMs);
+				const source = this.heard.source;
+				this.heard.hold({
+					text,
+					confidence,
+					durationMs,
+					scope: source?.scope ?? this.currentScope(),
+					ending: source?.ending ?? null,
+					woke: admitted.woke,
+				});
+				if (this.state === 'listening') this.takeHeardLines();
+				else logger.info(`Line held until this turn is over (${text.length} chars)`, LOG_CONTEXT);
 			},
 			onError: (error) => {
 				this.failFromProvider(error, this.providers.stt.id);
@@ -2012,9 +2440,24 @@ export class VoiceSessionService {
 	 * so an escaping rejection would arrive at the process handler stripped of
 	 * the session context, and would leave the HUD frozen mid-turn.
 	 */
-	private async runTurn(text: string, confidence: number, durationMs?: number): Promise<void> {
+	private async runTurn(
+		text: string,
+		confidence: number,
+		durationMs: number | undefined,
+		// The binding this turn runs under: the conversation the words were said to.
+		// The HUD can switch modes, and the user can move to another tab, while they
+		// are cleaned up or routed. That applies to the NEXT utterance.
+		scope: VoiceScope,
+		/** The command said at the end of the line, run once the tab has it. */
+		move?: string,
+		/** The same line once more: its first answer was stopped by its own sound. */
+		again = false
+	): Promise<void> {
 		const turn = ++this.turn;
+		this.announceLive();
+		this.moveAfterLine = move ? { turn, text: move, scope } : null;
 		const turnStartedAt = Date.now();
+		const lineName = this.scopeName(scope);
 		this.transcriptAbort?.abort();
 		this.dispatchReadyForInput = false;
 		// Both read once, by the turn the utterance starts: whether it ended at a
@@ -2043,6 +2486,7 @@ export class VoiceSessionService {
 				this.providers.stt.acceptsAudio &&
 				this.providers.stt.transcribesSpeech !== false &&
 				!topUp &&
+				!again &&
 				!this.isFinishedCommand(text)
 			) {
 				const abort = new AbortController();
@@ -2054,7 +2498,7 @@ export class VoiceSessionService {
 				if (!this.isCurrentTurn(turn) || abort.signal.aborted) return;
 				this.transcriptAbort = null;
 			}
-			this.emit('final-transcript', { text, confidence, durationMs });
+			if (!again) this.emit('final-transcript', { text, confidence, durationMs });
 
 			let utterance = text.trim();
 			if (!utterance) {
@@ -2104,7 +2548,7 @@ export class VoiceSessionService {
 				verbatim === null &&
 				this.providers.stt.transcribesSpeech !== false &&
 				matchDictationStart(utterance) &&
-				this.operatorReachIn(this.scope ?? { kind: 'conductor' }) !== 'none'
+				this.operatorReachIn(scope) !== 'none'
 			) {
 				await this.armDictationBySpeech(turn);
 				return;
@@ -2120,7 +2564,7 @@ export class VoiceSessionService {
 				!topUp &&
 				// Escaped words fold like any words; the escape is already off them.
 				(verbatim !== null || !this.isStandaloneCommand(utterance)) &&
-				this.pendingSendQueue.isPendingIn(this.scope);
+				this.pendingSendQueue.isPendingIn(scope);
 			if (joinsPendingSend && heard && verbatim === null) {
 				const overheard = await this.isOverheard(utterance, turn);
 				if (!this.isCurrentTurn(turn)) return;
@@ -2130,11 +2574,12 @@ export class VoiceSessionService {
 				}
 			}
 			// Asked again: the send may have gone out while the room was judged.
-			if (joinsPendingSend && this.pendingSendQueue.appendIfPending(this.scope, utterance)) {
+			if (joinsPendingSend && this.pendingSendQueue.appendIfPending(scope, utterance)) {
 				logger.info(
 					`Voice utterance added to the pending send (${utterance.length} chars); its destination is still busy`,
 					LOG_CONTEXT
 				);
+				this.queueMoveAfter(turn);
 				this.transition('listening');
 				this.emitListenStart();
 				return;
@@ -2214,7 +2659,7 @@ export class VoiceSessionService {
 			this.rememberUtterance(utterance);
 			// Before routing, so the Brain sees this turn as part of the exchange
 			// rather than as a sentence with the exchange sitting behind it.
-			if (this.conversationalMode()) this.conversation.add('user', utterance);
+			if (this.conversationalMode() && !again) this.conversation.add('user', utterance);
 
 			// "Tell me more" is not a request, so it never reaches the router or the
 			// agent: it is served from the real output of the last turn, which makes
@@ -2224,13 +2669,8 @@ export class VoiceSessionService {
 
 			this.transition('routing');
 
-			const roster = await this.publishRoster();
+			let roster = await this.publishRoster();
 			if (!this.isCurrentTurn(turn)) return;
-
-			// The binding this turn runs under, taken once. The HUD can switch modes
-			// while the turn is being routed; the switch applies to the NEXT
-			// utterance, never halfway through this one.
-			const scope: VoiceScope = this.scope ?? { kind: 'conductor' };
 
 			// Tab mode and a Quick Chat session send the utterance as the message:
 			// the scope decides where it goes and no Brain is asked.
@@ -2247,7 +2687,7 @@ export class VoiceSessionService {
 				this.lastDispatch &&
 				isCorrectionUtterance(utterance)
 			) {
-				await this.runCorrection(roster, turn);
+				await this.runCorrection(utterance, scope, roster, turn);
 				return;
 			}
 
@@ -2295,7 +2735,29 @@ export class VoiceSessionService {
 
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
-			if (reach === 'full') {
+			// Live mode, for what is typed and for what this computer's microphone heard.
+			// A paired device keeps the router, which is proven with one. So do an answer
+			// to a question the router asked, and escaped words. So
+			// does a line that is not English beyond doubt: what guards the live model
+			// reads English, and what the router answers is checked in any language.
+			const liveMode =
+				(!heard || this.origin.kind === 'local') &&
+				verbatim === null &&
+				!context.clarification &&
+				liveModelReaches(scope)
+					? this.openLiveMode()
+					: null;
+			const english =
+				liveMode !== null &&
+				isClearlyEnglish(
+					utterance,
+					roster.flatMap((agent) => [agent.name, ...agent.tabs.map((tab) => tab.name ?? '')])
+				);
+			if (liveMode && !english) {
+				logger.info('Not clearly English: this line goes to the router', LOG_CONTEXT);
+			}
+			const live = english ? liveMode : null;
+			if (reach === 'full' && !live) {
 				// The few controls nearest what was said, so "operate" can name one.
 				const nearest = nearestOperatorCommands(utterance, {
 					roster,
@@ -2315,6 +2777,12 @@ export class VoiceSessionService {
 				heard && verbatim === null && !context.clarification
 					? this.isOverheard(utterance, turn, context.frontTab)
 					: Promise.resolve(false);
+			// Talk in the room must not enter the conversation at all, so this one waits.
+			if (live && (await overheard)) {
+				if (this.isCurrentTurn(turn)) this.dropOverheard(utterance, true);
+				return;
+			}
+			if (!this.isCurrentTurn(turn)) return;
 			let decision: RouteDecision;
 			if (isTabScope(scope)) {
 				// Tab mode: the utterance IS the message, and the Conductor has nothing
@@ -2322,10 +2790,7 @@ export class VoiceSessionService {
 				// replaced with another one.
 				const agent = roster.find((candidate) => candidate.sessionId === scope.sessionId);
 				if (!agent?.tabs.some((tab) => tab.id === scope.tabId)) {
-					this.fail(
-						'dispatch-failed',
-						'The tab this voice session is talking to no longer exists. Switch to Agent mode or pick another tab.'
-					);
+					this.failSend('That tab no longer exists.', scope, lineName);
 					return;
 				}
 				decision = tabScopeDecision(utterance, scope);
@@ -2333,11 +2798,34 @@ export class VoiceSessionService {
 				// The conversation owns delivery; its scope already says where the words go.
 				decision = conversationScopeDecision(utterance);
 			} else {
-				decision = await this.providers.brain.route(utterance, context);
+				if (live) {
+					// The tab in front by its id. What it says is read only when he asks.
+					const front = context.frontTab ?? this.frontTabRef;
+					this.liveLine = { text, confidence, durationMs, scope, move };
+					const next = await this.tryLive(
+						live,
+						{
+							utterance,
+							scope,
+							roster,
+							front: front && { agentSessionId: front.agentSessionId, tabId: front.tabId },
+							again,
+						},
+						turn
+					);
+					if (!next) return;
+					decision = next.decision;
+					roster = next.roster ?? roster;
+				} else {
+					decision = await this.providers.brain.route(utterance, context);
+				}
 				if (!this.isCurrentTurn(turn)) return;
 				// Agent mode: the Brain picks the tab, never the agent.
 				if (isAgentModeScope(scope)) {
-					decision = applyAgentScope(decision, scope, roster, utterance);
+					// The answer to a question is about the request it was asked for, so that
+					// request is what goes when the Brain's own prompt cannot.
+					const request = context.clarification?.utterance ?? utterance;
+					decision = applyAgentScope(decision, scope, roster, request);
 				}
 			}
 
@@ -2362,7 +2850,8 @@ export class VoiceSessionService {
 
 			this.timer?.mark('routeDecision');
 			this.lastDecision = decision;
-			const brainProviderId = scopeRouter ?? this.providers.brain.id;
+			const brainProviderId =
+				scopeRouter ?? (live ? LIVE_CONVERSATION_ID : this.providers.brain.id);
 			const latencyMs = Date.now() - startedAt;
 			logger.info(
 				`Voice turn routed by ${brainProviderId}: ${describeRouteOutcome(decision, roster)} ` +
@@ -2412,7 +2901,8 @@ export class VoiceSessionService {
 				return;
 			}
 
-			this.transition('dispatching');
+			// A live answer that spoke before it asked for this is there already.
+			this.walkTo(['dispatching']);
 			await this.dispatch(decision, roster, turn, scope);
 		} catch (error) {
 			// A provider that predicted its own failure is announced, not reported: it
@@ -3011,7 +3501,9 @@ export class VoiceSessionService {
 			this.getHoldWhileBusy() &&
 			((this.state === 'dispatching' && this.dispatchReadyForInput) ||
 				this.speechOutput.isSpeakingAside() ||
-				this.isScopeBusy(this.scope));
+				(!this.landedOnTab && this.isScopeBusy(this.scope))) &&
+			// In Tab mode the hold waits for the end of a line: it would drop the words.
+			!(isTabScope(this.scope) && (this.heard.pending || this.composer.composing));
 		const paused = this.manualListenPaused || busy;
 		if (busy && !this.listenPaused) {
 			this.speechActive = false;
@@ -3024,6 +3516,7 @@ export class VoiceSessionService {
 	/** The microphone shuts mid-sentence: the words go, and the audio behind them. */
 	private dropOpenThought(): void {
 		this.composer.cancel();
+		this.heard.dropOpen();
 		this.providers.stt.discard?.('all');
 	}
 
@@ -3062,12 +3555,15 @@ export class VoiceSessionService {
 		// A walk the session itself ran moves the focus, and a surface that follows
 		// focus re-binds in the same mode. That is the walk landing, not a new
 		// conversation: "again" and a count said next still mean that walk.
-		const sameMode = voiceScopeMode(this.scope) === voiceScopeMode(scope);
+		const left = this.scope;
+		const sameMode = voiceScopeMode(left) === voiceScopeMode(scope);
 		this.scope = scope;
+		if (!isSameVoiceScope(left, scope)) this.landedOnTab = sameMode && isTabScope(scope);
 		if (!sameMode) {
 			this.lastOperatorActions = [];
 			this.clearCountTopUp();
 		}
+		if (sameMode && isTabScope(left) && !isSameVoiceScope(left, scope)) this.leaveAnswer(left);
 		this.refreshListeningGate();
 		this.pendingClarification = null;
 		this.clearPendingTerminalRun();
@@ -3077,7 +3573,24 @@ export class VoiceSessionService {
 		this.disarmDictation({ quiet: true });
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
+		this.warmLive();
+		this.announceLive();
+		this.sendLeftThought();
 		return true;
+	}
+
+	/** The user left this tab: its answer is neither waited for nor read out. */
+	private leaveAnswer(tab: AgentVoiceScope & { tabId: string }): void {
+		const ref = { agentSessionId: tab.sessionId, tabId: tab.tabId };
+		if (this.state === 'speaking') {
+			if (this.speechOutput.isSpeakingReplyOf(ref)) this.interrupt('client-button');
+			return;
+		}
+		const sent = this.lastDispatch?.result;
+		const waiting = this.state === 'dispatching' && this.dispatchReadyForInput;
+		if (waiting && sent?.agentSessionId === tab.sessionId && sent.tabId === tab.tabId) {
+			this.stopWaiting();
+		}
 	}
 
 	/**
@@ -3094,6 +3607,175 @@ export class VoiceSessionService {
 		// Conductor MEANT to say is still what the user heard it start saying.
 		if (line) this.conversation.add('conductor', line);
 		await this.speakLine(line, turn, 'acappella.speakConversationalReply');
+	}
+
+	/** Live mode as it stands for this line: null when it is off or has spent its limit. */
+	private openLiveMode(): LiveModeConfig | null {
+		const config = this.getLiveMode();
+		if (!config) return null;
+		if (!this.live || this.live.spentUsd < config.limitUsd) return config;
+		// The limit was reached by an answer the user cut off, or one that spoke no words.
+		if (!this.live.limitTold) this.flash?.(liveLimitNotice(config.limitUsd));
+		this.live.limitTold = true;
+		return null;
+	}
+
+	/** This session's live conversation, opened by the first line that needs it. */
+	private liveSession({ model, limitUsd }: LiveModeConfig): LiveSession {
+		this.liveLimitUsd = limitUsd;
+		if (this.live) return this.live;
+		this.live = new LiveSession((facts) => this.createLiveConversation(model, facts), {
+			getRoster: () => this.publishRoster(),
+			readTab: (tab) => this.readTabBriefing(tab),
+			planCommand: (command, roster) => {
+				const plan = this.planOperator(command, roster);
+				return plan && this.confirmModelPlan(plan);
+			},
+		});
+		return this.live;
+	}
+
+	/**
+	 * {@link routeLive}, where a failure is said aloud and ends the turn, not the
+	 * session: ending it would empty the speaker of the sentence that says why. The
+	 * next line tries again, and no other provider steps in.
+	 */
+	private async tryLive(
+		...[config, line, turn]: Parameters<VoiceSessionService['routeLive']>
+	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
+		try {
+			return await this.routeLive(config, line, turn);
+		} catch (error) {
+			if (!isVoiceProviderError(error) || error.providerId !== LIVE_CONVERSATION_ID) throw error;
+			if (!this.isCurrentTurn(turn)) return null;
+			logger.warn(`Live mode failed: ${error.message}`, LOG_CONTEXT);
+			await this.speakLine(error.message, turn, 'acappella.tryLive');
+			return null;
+		}
+	}
+
+	/**
+	 * Take a line through the live conversation.
+	 *
+	 * @returns The request to deliver, or null when the turn is over: it was
+	 *   answered, it was a command and that ran, or the user cut it off.
+	 */
+	private async routeLive(
+		config: LiveModeConfig,
+		line: Omit<LiveLine, 'signal'>,
+		turn: number
+	): Promise<{ decision: RouteDecision; roster?: RosterAgent[] } | null> {
+		const live = this.liveSession(config);
+		this.wentOn = line.again === true;
+		const { limitUsd } = config;
+		this.liveTurn = turn;
+		// Whatever is left of the last answer was not talked over, and has sounded.
+		live.heard(this.speechOutput.heardWords(), false);
+
+		if (isAgentModeScope(line.scope)) {
+			this.routeAbort?.abort();
+			const abort = (this.routeAbort = new AbortController());
+			const decision = await live.place({ ...line, signal: abort.signal });
+			return decision && this.isCurrentTurn(turn) ? { decision } : null;
+		}
+
+		let action: LiveAction | null = null;
+		const answered = (): void => {
+			if (this.liveTurn === turn) this.liveLine = null;
+		};
+		const { said, cutOff } = await this.speechOutput.speakStream(
+			async function* (signal) {
+				action = yield* live.answer({ ...line, signal });
+				const notice = action || signal.aborted ? null : live.limitNotice(limitUsd);
+				if (notice) yield notice;
+				// With something left to do, a cut still loses the end of it.
+				if (!action && !signal.aborted) answered();
+			},
+			turn,
+			() => action !== null
+		);
+		// Whatever is said from here on, the request is under way and is not asked twice.
+		answered();
+		logger.info(
+			`Live answer by ${live.model}: ${said.length} chars, $${live.spentUsd.toFixed(4)} this session`,
+			LOG_CONTEXT
+		);
+		if (said && this.conversationalMode()) this.conversation.add('conductor', said);
+		// What was heard of it was settled when it was cut: see `finishBargeIn()`.
+		if (cutOff) return null;
+		live.saidWhole(said);
+		// An answer that asks something is waiting for the user, who need not say the phrase.
+		if (said.trimEnd().endsWith('?')) this.setAwake(true, { window: true });
+
+		// Assigned inside the generator, where the compiler does not follow it.
+		const next = action as LiveAction | null;
+		if (!next) {
+			if (live.limitNotice(limitUsd)) live.limitTold = true;
+			// An answer with no words still gives the floor back.
+			if (!said) {
+				this.walkTo(['dispatching']);
+				await this.speakLine('', turn, 'acappella.routeLive');
+			}
+			return null;
+		}
+		this.walkTo(['transcribing', 'routing', 'dispatching']);
+		if (next.kind === 'send') return next;
+		const ran = await this.runOperatorPlan(next.plan, next.roster, turn, line.utterance);
+		// A step that failed has reported already.
+		if (live.awaitsResult) {
+			live.report(
+				ran
+					? 'Done. Maestro told the user the result.'
+					: 'Not done yet, or not possible. Maestro told the user.'
+			);
+		}
+		return null;
+	}
+
+	/**
+	 * Something the live model asked for did not work. The model is told, the user
+	 * hears why, and the session goes on: a tool that fails ends no conversation.
+	 *
+	 * @returns `false` when this is not a live turn, which fails as it always did.
+	 */
+	private async liveStepFailed(what: string, message: string, turn: number): Promise<boolean> {
+		if (!this.live || this.liveTurn !== turn) return false;
+		logger.warn(`Live step failed: ${what}. ${message}`, LOG_CONTEXT);
+		this.live.report(`${what}. ${message}`);
+		await this.speakLine(message, turn, 'acappella.liveStepFailed');
+		return true;
+	}
+
+	/** Connect ahead of the first line, where a line would go there. @returns true when new. */
+	private warmLive(): void {
+		const config = this.getLiveMode();
+		if (!config || !liveModelReaches(this.scope)) return;
+		const live = this.liveSession(config);
+		if (live.spentUsd < config.limitUsd) live.warm();
+	}
+
+	/** Live mode answers what is said now: it is on, reaches this mode, and has money left. */
+	isLiveNow(): boolean {
+		const config = this.getLiveMode();
+		if (!config || !liveModelReaches(this.scope) || this.origin.kind !== 'local') return false;
+		return !this.live || this.live.spentUsd < config.limitUsd;
+	}
+
+	/** Tell the clients when live mode, or where the words go because of it, has changed. */
+	private announceLive(): void {
+		const now = `${this.getLiveMode() !== null}:${this.isLiveNow()}`;
+		if (now !== this.announcedLive) this.publishProviderState();
+	}
+
+	private liveUsage(): LiveModeUsage | null {
+		const usage = this.live?.usage(this.liveLimitUsd);
+		return usage && usage.answers > 0 ? usage : null;
+	}
+
+	private endLiveConversation(): void {
+		this.talkedOver = null;
+		this.live?.close();
+		this.live = null;
 	}
 
 	/**
@@ -3304,7 +3986,10 @@ export class VoiceSessionService {
 		more = false
 	): Promise<boolean> {
 		if (!this.operate) {
-			this.fail('dispatch-failed', 'Voice navigation is not available in this session');
+			const message = 'Voice navigation is not available in this session';
+			if (!(await this.liveStepFailed('Not done', message, turn))) {
+				this.fail('dispatch-failed', message);
+			}
 			return false;
 		}
 
@@ -3334,7 +4019,9 @@ export class VoiceSessionService {
 		} catch (error) {
 			if (!this.isCurrentTurn(turn)) return false;
 			if (!(error instanceof VoiceDispatchError)) throw error;
-			this.fail('dispatch-failed', error.message);
+			if (!(await this.liveStepFailed('Not done', error.message, turn))) {
+				this.fail('dispatch-failed', error.message);
+			}
 			return false;
 		}
 		if (!this.isCurrentTurn(turn)) return false;
@@ -3585,17 +4272,27 @@ export class VoiceSessionService {
 					agentSessionId: error.agentSessionId,
 					tabId: error.tabId,
 				});
+				this.live?.report(`Not delivered yet. ${agentName} is busy, so it waits.`);
+				this.queueMoveAfter(turn);
+				if (this.acknowledgesDispatches && scope.kind === 'conductor') {
+					// Before the line: it is what sends the request, and the line can be cut off.
+					this.pendingSendQueue.schedule();
+					await this.speakLine(pendingSendLine(agentName), turn, 'acappella.pendingSend');
+					return;
+				}
 				this.transition('listening');
 				this.emitListenStart();
 				this.pendingSendQueue.schedule();
 				return;
 			}
 			if (!(error instanceof VoiceDispatchError)) throw error;
-			this.fail('dispatch-failed', error.message);
+			if (!(await this.liveStepFailed('Not delivered', error.message, turn))) {
+				this.failSend(error.message, scope);
+			}
 			return;
 		}
 
-		this.finishDispatch(bound, result, turn);
+		this.finishDispatch(bound, result, turn, scope);
 		if (result.replyText !== undefined && this.isCurrentTurn(turn)) {
 			await this.submitAgentReply({
 				agentSessionId: result.agentSessionId,
@@ -3605,7 +4302,18 @@ export class VoiceSessionService {
 		}
 	}
 
-	private finishDispatch(bound: RouteDecision, result: VoiceDispatchResult, turn: number): void {
+	private finishDispatch(
+		bound: RouteDecision,
+		result: VoiceDispatchResult,
+		turn: number,
+		scope: VoiceScope
+	): void {
+		// Before the turn is asked about: the request is there even when the user moved on.
+		if (!result.groupChatId) {
+			if (result.promptSent) {
+				this.live?.delivered(result.agentSessionId, result.agentName, this.landedTabName(result));
+			} else this.live?.report('Nothing was sent.');
+		}
 		if (!this.isCurrentTurn(turn)) return;
 		this.dispatchReadyForInput = true;
 		logger.info(
@@ -3625,15 +4333,28 @@ export class VoiceSessionService {
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
 		this.conversation.clear();
+		this.queueMoveAfter(turn);
+		const movesOn = isTabScope(scope) && (this.hasMovedOnFrom(scope) || this.heard.pending);
 		// The tab the request went to is the one in front now; the next turn reads it.
-		if (!result.groupChatId && result.tabId) {
+		if (!result.groupChatId && result.tabId && !this.hasMovedOnFrom(scope)) {
 			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
 		}
 		const { replyText: _replyText, ...dispatch } = result;
 		this.emit('dispatch', dispatch);
+		if (isTabScope(scope)) {
+			if (result.promptSent) this.playQuietTick();
+			// He is on the next line already. The answer to this one is read in its tab.
+			if (movesOn) {
+				this.stopWaiting();
+				return;
+			}
+			this.landedOnTab = false;
+		}
 		// Follow the tab from here, so the reply is spoken as it is written rather
 		// than after it is finished.
-		if (!result.groupChatId) this.speechOutput.beginStreaming(result, turn);
+		if (!result.groupChatId) {
+			this.speechOutput.beginStreaming(result, turn, this.acknowledgement(result, scope));
+		}
 		// The agent has the request now, so the busy hold applies from here. After
 		// the streaming starts, which may already have handed the floor back (a
 		// landing with no prompt): asked before, the microphone would shut and
@@ -3690,15 +4411,24 @@ export class VoiceSessionService {
 	 * to the routing log, and a correction counted as a hit would make a router
 	 * that is wrong half the time look perfect.
 	 */
-	private async runCorrection(roster: RosterAgent[], turn: number): Promise<void> {
+	private async runCorrection(
+		utterance: string,
+		scope: VoiceScope,
+		roster: RosterAgent[],
+		turn: number
+	): Promise<void> {
 		const previous = this.lastDispatch;
 		if (!previous) return;
 
-		const plan = planCorrection(roster, previous.result.agentSessionId);
+		const plan = planCorrection({ roster, from: previous.result, scope, utterance });
+		if (plan.kind === 'refuse') {
+			await this.speakLine(plan.line, turn, 'acappella.correctionRefused');
+			return;
+		}
 		if (plan.kind === 'ask') {
 			await this.askForClarification(
 				{ ...previous.decision, clarify: plan.question },
-				this.routeContext(roster),
+				this.routeContext(roster, scope),
 				previous.decision.prompt,
 				turn
 			);
@@ -3706,7 +4436,7 @@ export class VoiceSessionService {
 		}
 
 		this.transition('dispatching');
-		await this.correctTo(plan.agentSessionId, roster, turn, 'voice');
+		await this.correctTo(plan, scope, roster, turn, 'voice');
 	}
 
 	/**
@@ -3716,7 +4446,7 @@ export class VoiceSessionService {
 	 * user is moving a request they already made, and re-deriving it would send
 	 * the wrong agent a differently worded question.
 	 *
-	 * @returns false when there is nothing to correct.
+	 * @returns false when there is nothing to correct, or this mode may not send there.
 	 */
 	async correctLastDispatch(
 		agentSessionId: string,
@@ -3726,13 +4456,21 @@ export class VoiceSessionService {
 		if (this.state !== 'listening' && this.state !== 'dispatching' && this.state !== 'speaking') {
 			return false;
 		}
+		const scope: VoiceScope = this.scope ?? { kind: 'conductor' };
+		if (!scopeAllowsTarget(scope, { agentSessionId })) {
+			logger.info(
+				`Voice correction refused: ${voiceScopeMode(scope)} mode may not send to that agent`,
+				LOG_CONTEXT
+			);
+			return false;
+		}
 		if (this.state === 'speaking') this.interrupt(source);
 
 		const roster = await this.publishRoster();
 		const turn = ++this.turn;
 		this.walkTo(['transcribing', 'routing', 'dispatching']);
 
-		return this.correctTo(agentSessionId, roster, turn, source);
+		return this.correctTo({ agentSessionId }, scope, roster, turn, source);
 	}
 
 	/**
@@ -3753,7 +4491,8 @@ export class VoiceSessionService {
 	}
 
 	private async correctTo(
-		agentSessionId: string,
+		target: { agentSessionId: string; tabId?: string },
+		scope: VoiceScope,
 		roster: RosterAgent[],
 		turn: number,
 		source: InterruptSource
@@ -3762,10 +4501,12 @@ export class VoiceSessionService {
 		if (!previous) return false;
 
 		const decision: RouteDecision = {
-			target: { sessionId: agentSessionId },
-			// The corrected target's own current tab: the tab id from the wrong agent
-			// means nothing on the right one.
-			tabAction: 'current',
+			target: { sessionId: target.agentSessionId },
+			// With no tab named, the corrected target's own current one: the tab id from
+			// the wrong agent means nothing on the right one.
+			...(target.tabId
+				? { tabAction: 'recall' as const, tabId: target.tabId }
+				: { tabAction: 'current' as const }),
 			prompt: previous.decision.prompt,
 			confidence: 1,
 		};
@@ -3777,10 +4518,7 @@ export class VoiceSessionService {
 
 		let result: VoiceDispatchResult;
 		try {
-			result = await this.executeRoute(decision, {
-				roster,
-				scope: this.scope ?? { kind: 'conductor' },
-			});
+			result = await this.executeRoute(decision, { roster, scope });
 		} catch (error) {
 			if (!(error instanceof VoiceDispatchError)) throw error;
 			this.fail('dispatch-failed', error.message);
@@ -3806,7 +4544,7 @@ export class VoiceSessionService {
 		this.speechOutput.dropReply(previous.result);
 		if (result.tabId && !result.groupChatId) {
 			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
-			this.speechOutput.beginStreaming(result, turn);
+			this.speechOutput.beginStreaming(result, turn, this.acknowledgement(result, scope));
 		}
 		this.dispatchReadyForInput = true;
 		this.refreshListeningGate();
@@ -3814,6 +4552,42 @@ export class VoiceSessionService {
 	}
 
 	// -- Speech --------------------------------------------------------------
+
+	/**
+	 * Nothing is being said and nothing the user said is still on its way. An
+	 * utterance that ended and is not transcribed yet counts: a recogniser with no
+	 * partials shows no other sign of it, and speaking then lost its words.
+	 */
+	private isFloorQuiet(): boolean {
+		return (
+			this.state === 'listening' &&
+			!this.composer.composing &&
+			!this.partialInFlight &&
+			!this.speechActive &&
+			this.unsettledUtterances === 0
+		);
+	}
+
+	/**
+	 * Who has the request and in which tab, from where it LANDED rather than where it
+	 * was routed. Null for a turn made in a mode that already told the user.
+	 */
+	private acknowledgement(result: VoiceDispatchResult, scope: VoiceScope): string | null {
+		if (!this.acknowledgesDispatches || scope.kind !== 'conductor') return null;
+		if (result.action === 'created') return `${result.agentName} is on it, in a new tab.`;
+		const tabName = this.landedTabName(result);
+		return tabName
+			? `${result.agentName} is on it, in ${tabName}.`
+			: `${result.agentName} is on it.`;
+	}
+
+	/** The name of the tab a request landed in, when it has one. */
+	private landedTabName(result: VoiceDispatchResult): string | null {
+		const tab = this.knownRoster
+			.find((agent) => agent.sessionId === result.agentSessionId)
+			?.tabs.find((candidate) => candidate.id === result.tabId);
+		return result.tabName || tab?.name || null;
+	}
 
 	/**
 	 * Release one queued background announcement, if the floor is quiet.
@@ -3827,12 +4601,7 @@ export class VoiceSessionService {
 	private deliverBackgroundAnnouncement(): void {
 		if (this.announcementTimer) clearTimeout(this.announcementTimer);
 		this.announcementTimer = null;
-		const quiet =
-			this.state === 'listening' &&
-			!this.composer.composing &&
-			!this.partialInFlight &&
-			!this.speechActive;
-		const announcement = this.announcer.take(quiet);
+		const announcement = this.announcer.take(this.isFloorQuiet());
 		if (!announcement) {
 			if (this.sessionId && this.announcer.queued.length > 0) {
 				this.announcementTimer = setTimeout(
@@ -3923,7 +4692,14 @@ export class VoiceSessionService {
 		const timer = this.timer;
 		this.timer = null;
 		if (!timer) return;
-		recordTurn(timer.finish());
+		const metrics = timer.finish();
+		recordTurn(metrics);
+		// The history above dies with the app. The log is what a latency report can
+		// be measured from afterwards. Timings and provider ids only, never words.
+		logger.info(
+			`Voice turn: ${formatTurnBreakdown(describeTurn(metrics)).replace(/\n\s*/g, ', ')}`,
+			LOG_CONTEXT
+		);
 	}
 
 	// -- Internals -----------------------------------------------------------
@@ -4142,6 +4918,10 @@ export class VoiceSessionService {
 		// settle afterwards would dispatch a fragment into a session that is no
 		// longer listening.
 		this.composer.cancel();
+		this.composingScope = null;
+		this.heard.clear();
+		this.moveAfterLine = null;
+		this.landedOnTab = false;
 	}
 
 	private transition(to: VoiceSessionState): void {
@@ -4149,7 +4929,11 @@ export class VoiceSessionService {
 		this.state = to;
 		if (to === 'error' || to === 'idle') {
 			this.haltSessionActivity();
-		} else this.refreshListeningGate();
+			return;
+		}
+		this.refreshListeningGate();
+		// After the step that reopened the floor has finished, not inside it.
+		if (to === 'listening' && this.heard.next) queueMicrotask(() => this.takeHeardLines());
 	}
 
 	private emitListenStart(): void {
@@ -4182,6 +4966,31 @@ export class VoiceSessionService {
 			providerId,
 		});
 		this.transition('error');
+	}
+
+	/**
+	 * A request was not delivered. In Tab mode the session goes on: ending it would
+	 * drop the lines waiting for other tabs. The user is told which tab went without.
+	 */
+	private failSend(message: string, scope: VoiceScope, name = this.scopeName(scope)): void {
+		if (!isTabScope(scope)) {
+			this.fail('dispatch-failed', message);
+			return;
+		}
+		logger.warn(`Line not delivered to '${name}': ${message}`, LOG_CONTEXT);
+		this.walkTo(['dispatching', 'listening']);
+		this.emitListenStart();
+		const line = `${name} did not get your message. ${message}`;
+		if (this.origin.kind === 'local') this.flash?.(line);
+		this.announcer.queue({ agentSessionId: scope.sessionId, agentName: name, failed: true, line });
+		this.deliverBackgroundAnnouncement();
+	}
+
+	/** What to call a conversation out loud: its tab, or its agent. */
+	private scopeName(scope: VoiceScope): string {
+		const agent = this.knownRoster.find((entry) => entry.sessionId === voiceScopeAgentId(scope));
+		const tab = isTabScope(scope) ? agent?.tabs.find((entry) => entry.id === scope.tabId) : null;
+		return tab?.name || agent?.name || 'That tab';
 	}
 
 	/**
@@ -4251,6 +5060,11 @@ export class VoiceSessionService {
 			}
 		}
 	}
+}
+
+/** Said when the request waits for its agent, so nothing claims it was sent. */
+function pendingSendLine(agentName: string): string {
+	return `${agentName} is busy. I'll send it when it's free.`;
 }
 
 /** A meter value out of range is clamped rather than published: it is only a bar. */

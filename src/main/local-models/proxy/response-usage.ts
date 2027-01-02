@@ -28,6 +28,11 @@
  * (a default 0 that says nothing). A prompt total with no cache detail is
  * therefore not uncached input. The usage is `null` when no class was reported
  * or derived.
+ *
+ * Two more facts price those counts, and each is absent when the answer did not
+ * name it: the model that answered, and the part of an Anthropic cache write that
+ * went to the 1-hour cache. The model is read here and not from the request: a
+ * passthrough request is never read, and the model that answered is the one billed.
  */
 
 import * as zlib from 'zlib';
@@ -91,17 +96,22 @@ function record(value: unknown): Record<string, unknown> | undefined {
 		: undefined;
 }
 
+/** A usage object, and the object that holds it, which is where an API names the model. */
+interface UsageHolder {
+	usage: Record<string, unknown>;
+	holder: Record<string, unknown>;
+}
+
 /** Every place an API puts its usage in one JSON value (an event or a whole body). */
-function usageObjectOf(value: unknown): Record<string, unknown> | undefined {
+function usageHolderOf(value: unknown): UsageHolder | undefined {
 	const root = record(value);
-	if (!root) return undefined;
 	// Anthropic `message_start`: { message: { usage } }; OpenAI Responses
 	// `response.completed`: { response: { usage } }; every other shape: { usage }.
-	return (
-		record(root.usage) ??
-		record(record(root.message)?.usage) ??
-		record(record(root.response)?.usage)
-	);
+	for (const holder of [root, record(root?.message), record(root?.response)]) {
+		const usage = record(holder?.usage);
+		if (holder && usage) return { usage, holder };
+	}
+	return undefined;
 }
 
 /**
@@ -116,7 +126,10 @@ interface NamedUsage {
 	prompt?: number;
 	cacheRead?: number;
 	cacheWrite?: number;
+	/** The part of `cacheWrite` with a 1-hour life, which Anthropic bills at a higher rate. */
+	cacheWrite1h?: number;
 	output?: number;
+	model?: string;
 }
 
 /**
@@ -127,13 +140,16 @@ interface NamedUsage {
  */
 function foldUsage(
 	kind: TokenProxyRequestKind,
-	usage: Record<string, unknown>,
+	{ usage, holder }: UsageHolder,
 	into: NamedUsage
 ): void {
+	if (typeof holder.model === 'string' && holder.model) into.model = holder.model;
 	if (kind === 'anthropic-messages') {
 		into.input = count(usage.input_tokens) ?? into.input;
 		into.cacheRead = count(usage.cache_read_input_tokens) ?? into.cacheRead;
 		into.cacheWrite = count(usage.cache_creation_input_tokens) ?? into.cacheWrite;
+		into.cacheWrite1h =
+			count(record(usage.cache_creation)?.ephemeral_1h_input_tokens) ?? into.cacheWrite1h;
 		into.output = count(usage.output_tokens) ?? into.output;
 		return;
 	}
@@ -209,6 +225,8 @@ function complete(kind: TokenProxyRequestKind, named: NamedUsage): TokenProxyPro
 			cacheWrite: readings.cacheWrite.status,
 			output: readings.output.status,
 		},
+		...(named.model !== undefined ? { model: named.model } : {}),
+		...(named.cacheWrite1h !== undefined ? { cacheWrite1hTokens: named.cacheWrite1h } : {}),
 	};
 }
 
@@ -222,8 +240,8 @@ export function parseProviderUsage(
 	const trimmed = text.trimStart();
 	if (trimmed.startsWith('{')) {
 		try {
-			const usage = usageObjectOf(JSON.parse(trimmed));
-			if (usage) foldUsage(kind, usage, named);
+			const found = usageHolderOf(JSON.parse(trimmed));
+			if (found) foldUsage(kind, found, named);
 		} catch (error) {
 			if (!(error instanceof SyntaxError)) throw error;
 		}
@@ -237,8 +255,8 @@ export function parseProviderUsage(
 function foldEventLine(kind: TokenProxyRequestKind, line: string, into: NamedUsage): void {
 	if (!line.startsWith('data:') || !line.includes('"usage"')) return;
 	try {
-		const usage = usageObjectOf(JSON.parse(line.slice(5).trim()));
-		if (usage) foldUsage(kind, usage, into);
+		const found = usageHolderOf(JSON.parse(line.slice(5).trim()));
+		if (found) foldUsage(kind, found, into);
 	} catch (error) {
 		if (!(error instanceof SyntaxError)) throw error;
 	}

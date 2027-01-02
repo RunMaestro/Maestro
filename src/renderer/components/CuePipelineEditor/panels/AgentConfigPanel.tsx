@@ -186,13 +186,16 @@ export function AgentConfigPanel({
 	// Layout policy:
 	//
 	// - The input/output split is a flex row that fills all remaining vertical
-	//   space (`flex: 1, minHeight: 0`). Both columns get `flex: 1` so the
+	//   space but never shrinks below its own content (`flex: 1 0 auto`). A row
+	//   that can shrink lets its textareas spill out, and the settings below
+	//   (Model, Effort) are then drawn over the prompt text. When the panel is
+	//   too short, its content wrapper scrolls. Both columns get `flex: 1` so the
 	//   output box always fills its column instead of collapsing to its content
 	//   (the previous `flex: hasMultipleTriggers ? 0 : 1` left dead space below
 	//   the output textarea in multi-trigger collapsed mode).
 	//
-	// - Single-trigger input and the output textarea both use `flex: 1,
-	//   minHeight: 0` regardless of expanded/collapsed, so they grow to fill
+	// - Single-trigger input and the output textarea both use `flex: 1`
+	//   regardless of expanded/collapsed, so they grow to fill
 	//   the available column height - no more wasted whitespace in collapsed
 	//   single-trigger mode.
 	//
@@ -225,15 +228,8 @@ export function AgentConfigPanel({
 				style={{
 					display: 'flex',
 					gap: 12,
-					// When upstream-sources or fan-in cards sit below, the prompts
-					// row must not greedily eat all available height. Use flex: 1
-					// with a sane minHeight so the row shrinks and the panel scrolls
-					// if needed, keeping the cards reachable. `hasAnyUpstream` -
-					// not just direct edges - because UpstreamSourcesPanel also
-					// renders when only forwarded sources exist, and the layout
-					// must reserve space for it in that case too.
-					flex: 1,
-					minHeight: hasAnyUpstream ? 100 : 0,
+					// Grow into spare height, never shrink below the prompts.
+					flex: '1 0 auto',
 					minWidth: 0,
 				}}
 			>
@@ -243,7 +239,11 @@ export function AgentConfigPanel({
 						style={{
 							flex: 1,
 							minWidth: 0,
-							minHeight: 0,
+							// Size containment keeps a long trigger list out of the row's
+							// own height, so the list scrolls instead of growing the panel.
+							// minHeight keeps it usable when the columns stack on a phone.
+							contain: 'size',
+							minHeight: 100,
 							display: 'flex',
 							flexDirection: 'column',
 							gap: 8,
@@ -269,7 +269,6 @@ export function AgentConfigPanel({
 						style={{
 							flex: 1,
 							minWidth: 0,
-							minHeight: 0,
 							display: 'flex',
 							flexDirection: 'column',
 						}}
@@ -356,7 +355,6 @@ export function AgentConfigPanel({
 					style={{
 						flex: 1,
 						minWidth: 0,
-						minHeight: 0,
 						display: 'flex',
 						flexDirection: 'column',
 						opacity: outputDisabled ? 0.35 : 1,

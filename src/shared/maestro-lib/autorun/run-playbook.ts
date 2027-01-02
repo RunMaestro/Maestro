@@ -41,6 +41,7 @@ import { isFailedSynopsisResponse, parseSynopsis } from '../../synopsis';
 import { substituteTemplateVariables, type TemplateContext } from '../../templateVariables';
 import type { Playbook, SessionInfo, UsageStats } from '../../types';
 import type { RunOnTarget } from '../../local-models/run-on';
+import { reportedInputTokens } from '../../modelUsage';
 import type { AutoRunDeps, AutoRunEvent } from './engine-types';
 import {
 	buildAutoRunSummaryEntry,
@@ -51,6 +52,7 @@ import {
 	buildTaskHistoryEntry,
 	summaryUsageStats,
 } from './history-entries';
+import { decidePassEnd } from './pass-end';
 import { CLI_AUTORUN_POLICY } from './policy';
 import { preflightPlaybook } from './preflight';
 import { extractTaskSynopsis } from './synopsis';
@@ -374,8 +376,10 @@ export async function* runPlaybook(
 		// live counters. This uses the exact same shared logic as desktop Auto Run
 		// (aggregateAutoRunHistoryTotals scopes to entries after the last final
 		// "Auto Run ..." summary, so it spans restarts without absorbing earlier
-		// completed runs on the same session). Reading history is an expected,
-		// recoverable failure mode: fall back to the in-memory counters and warn.
+		// completed runs on the same session). The time comes from history too: the
+		// desktop's clock carries over a restart, this process's does not. Reading
+		// history is an expected, recoverable failure mode: fall back to the
+		// in-memory counters and warn.
 		const reconcileTotals = async (): Promise<FinalSummaryTotals> => {
 			const runtimeTotals: FinalSummaryTotals = {
 				totalCompletedTasks,
@@ -859,11 +863,12 @@ export async function* runPlaybook(
 
 					// Track usage
 					if (result.usageStats) {
-						loopTotalInputTokens += result.usageStats.inputTokens || 0;
+						const inputTokens = reportedInputTokens(result.usageStats);
+						loopTotalInputTokens += inputTokens;
 						loopTotalOutputTokens += result.usageStats.outputTokens || 0;
 						loopTotalCost += result.usageStats.totalCostUsd || 0;
 						totalCost += result.usageStats.totalCostUsd || 0;
-						totalInputTokens += result.usageStats.inputTokens || 0;
+						totalInputTokens += inputTokens;
 						totalOutputTokens += result.usageStats.outputTokens || 0;
 					}
 
@@ -1172,111 +1177,47 @@ export async function* runPlaybook(
 				};
 			}
 
-			// Check if we should continue looping
-			if (!playbook.loopEnabled) {
-				if (debug) {
-					yield {
-						type: 'debug',
-						timestamp: clock.now(),
-						category: 'loop',
-						message: 'Exiting: loopEnabled is false',
-					};
-				}
-				await createFinalLoopEntry('Looping disabled');
-				break;
-			}
-
-			// Check max loop limit
-			if (
-				playbook.maxLoops !== null &&
-				playbook.maxLoops !== undefined &&
-				loopIteration + 1 >= playbook.maxLoops
-			) {
-				if (debug) {
-					yield {
-						type: 'debug',
-						timestamp: clock.now(),
-						category: 'loop',
-						message: `Exiting: reached max loops (${playbook.maxLoops})`,
-					};
-				}
-				await createFinalLoopEntry(`Reached max loop limit (${playbook.maxLoops})`);
-				break;
-			}
-
-			// Check if any non-reset documents have remaining tasks
-			const hasAnyNonResetDocs = playbook.documents.some((doc) => !doc.resetOnCompletion);
-			if (debug) {
-				const nonResetDocs = playbook.documents
-					.filter((d) => !d.resetOnCompletion)
-					.map((d) => d.filename);
-				const resetDocs = playbook.documents
-					.filter((d) => d.resetOnCompletion)
-					.map((d) => d.filename);
+			// Go round again, or stop, and why
+			const openTaskCounts: string[] = [];
+			const passEnd = await decidePassEnd({
+				loopEnabled: playbook.loopEnabled,
+				maxLoops: playbook.maxLoops,
+				passNumber: loopIteration + 1,
+				stopRequested: controller?.stopRequested() ?? false,
+				workedOnTasks: anyTasksProcessedThisIteration,
+				documents: playbook.documents,
+				resetOnlyLoop: policy.resetOnlyLoop,
+				countOpenTasks: async (filename) => {
+					const { unchecked } = await deps.documents.read(folderPath, filename);
+					openTaskCounts.push(`${filename}: ${unchecked}`);
+					return unchecked;
+				},
+			});
+			if (debug && openTaskCounts.length > 0) {
 				yield {
 					type: 'debug',
 					timestamp: clock.now(),
 					category: 'loop',
-					message: `Checking loop condition: ${nonResetDocs.length} non-reset docs [${nonResetDocs.join(', ')}], ${resetDocs.length} reset docs [${resetDocs.join(', ')}]`,
+					message: `Open tasks in documents without reset: ${openTaskCounts.join(', ')}`,
 				};
 			}
-
-			if (hasAnyNonResetDocs) {
-				let anyNonResetDocsHaveTasks = false;
-				for (const doc of playbook.documents) {
-					if (doc.resetOnCompletion) continue;
-					const { unchecked: taskCount } = await deps.documents.read(folderPath, doc.filename);
-					if (debug) {
-						yield {
-							type: 'debug',
-							timestamp: clock.now(),
-							category: 'loop',
-							message: `Non-reset doc ${doc.filename}: ${taskCount} unchecked task${taskCount !== 1 ? 's' : ''}`,
-						};
-					}
-					if (taskCount > 0) {
-						anyNonResetDocsHaveTasks = true;
-						break;
-					}
-				}
-				if (!anyNonResetDocsHaveTasks) {
-					if (debug) {
-						yield {
-							type: 'debug',
-							timestamp: clock.now(),
-							category: 'loop',
-							message: 'Exiting: all non-reset documents have 0 remaining tasks',
-						};
-					}
-					await createFinalLoopEntry('All tasks completed');
-					break;
-				}
-			} else {
-				// All documents are reset docs - exit after one pass
+			if (!passEnd.again) {
 				if (debug) {
 					yield {
 						type: 'debug',
 						timestamp: clock.now(),
 						category: 'loop',
 						message:
-							'Exiting: ALL documents have resetOnCompletion=true (loop requires at least one non-reset doc to drive iterations)',
+							passEnd.cause === 'reset-only'
+								? 'Exiting: ALL documents have resetOnCompletion=true (loop requires at least one non-reset doc to drive iterations)'
+								: `Exiting: ${passEnd.reason}`,
 					};
 				}
-				await createFinalLoopEntry('All documents have reset-on-completion');
-				break;
-			}
-
-			// Safety check
-			if (!anyTasksProcessedThisIteration) {
-				if (debug) {
-					yield {
-						type: 'debug',
-						timestamp: clock.now(),
-						category: 'loop',
-						message: 'Exiting: no tasks were processed this iteration (safety check)',
-					};
+				if (passEnd.cause === 'stop-requested') {
+					yield* stopRun(false);
+					return;
 				}
-				await createFinalLoopEntry('No tasks processed this iteration');
+				await createFinalLoopEntry(passEnd.reason);
 				break;
 			}
 

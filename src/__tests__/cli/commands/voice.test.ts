@@ -40,6 +40,7 @@ import {
 	voiceLatency,
 	voiceListen,
 	voiceDictate,
+	voiceForceSend,
 	voiceListenMode,
 	voiceMute,
 	voiceSay,
@@ -213,6 +214,30 @@ describe('voice commands', () => {
 		it('reads an idle snapshot as no session', () => {
 			expect(describeVoiceSession(session({ state: 'idle' }))).toBe('no session');
 			expect(describeVoiceSession(null)).toBe('no session');
+		});
+
+		it('reports what live mode has spent, and nothing about it before its first answer', () => {
+			const status = (live: unknown) =>
+				formatVoiceStatus({
+					enabled: true,
+					session: session({ live } as never),
+					readiness: null,
+					sendWait: SEND_WAIT,
+				});
+			expect(
+				status({ model: 'gpt-realtime-2.1', limitUsd: 20, spentUsd: 1.234, answers: 9 })
+			).toContain('Live mode: gpt-realtime-2.1, $1.23 of $20 this session');
+			expect(status(null)).not.toContain('Live mode');
+		});
+
+		it('says that live mode is on before its first answer', () => {
+			const text = formatVoiceStatus({
+				enabled: true,
+				session: session({ live: null, liveMode: true } as never),
+				readiness: null,
+				sendWait: SEND_WAIT,
+			});
+			expect(text).toContain('Live mode: on, nothing said yet');
 		});
 
 		it('says so when voice is switched off, without a readiness block', () => {
@@ -449,6 +474,21 @@ describe('voice commands', () => {
 			]);
 			expect(printed()).toContain('Dictating: what is said is typed into the box that has focus.');
 			expect(printed()).toContain('Dictation is off.');
+		});
+
+		it('switches Force Send, and fails when nothing took it', async () => {
+			const { sent } = mockBridge((request) =>
+				request.action === 'force-send'
+					? ok({ applied: request.enabled, enabled: request.enabled })
+					: ok({ session: session() })
+			);
+
+			await voiceForceSend('on', {});
+			expect(sent.map((entry) => entry.request)).toEqual([{ action: 'force-send', enabled: true }]);
+			expect(printed()).toContain('Force Send is on.');
+
+			await expect(voiceForceSend('off', {})).rejects.toThrow('exit:1');
+			await expect(voiceForceSend('maybe', {})).rejects.toThrow(`exit:${ExitCode.InvalidUsage}`);
 		});
 
 		it('refuses a dictate word that is not on or off, and fails with no session', async () => {

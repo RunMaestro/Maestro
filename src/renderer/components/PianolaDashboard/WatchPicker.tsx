@@ -431,7 +431,7 @@ export function WatchPickerDialog({
 			onClose={onClose}
 			closeOnBackdropClick
 			portal
-			width={560}
+			width={720}
 			maxHeight="86vh"
 			contentClassName="pnl-dialog p-5 overflow-y-auto flex-1"
 		>

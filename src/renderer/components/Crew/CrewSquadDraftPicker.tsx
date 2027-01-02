@@ -71,8 +71,8 @@ export interface CrewSquadDraftPickerProps {
 	/** Whether the target workspace belongs to an SSH remote session (lexical hash only). */
 	isRemote?: boolean;
 	/**
-	 * Optional scope identifier (e.g. session ID or worktree target key) whose change
-	 * invalidates pending and resolved drafts immediately.
+	 * Agent and working-directory key for a shared composer, or a target key for an
+	 * isolated picker. A scope change invalidates pending requests.
 	 */
 	workspaceScopeKey?: string;
 	/**

@@ -28,6 +28,7 @@
  */
 
 import type { VoiceEvent, VoiceEventType, VoiceScope } from './protocol';
+import type { VoiceControlAction, VoiceControlReply, VoiceControlRequest } from './voice-control';
 
 // ---------------------------------------------------------------------------
 // Channels
@@ -243,6 +244,68 @@ export interface DeviceListenMessage extends DeviceMessageBase {
 }
 
 /**
+ * The voice controls a paired device may use, and when.
+ *
+ * A device speaks the same request vocabulary as `maestro-cli voice`
+ * (`VoiceControlRequest`), so a phone, the web interface, and the CLI end in one
+ * function each. This table is what keeps a device to the session: credentials,
+ * paired devices, network settings, and this computer's own microphones are
+ * absent, and an action that is absent is refused by name.
+ *
+ *   - `any`: a read. Any connected device may ask.
+ *   - `free-floor`: a preference that also moves a live session. Allowed to the
+ *     device holding the floor, or to any device while nobody holds it, so a
+ *     phone cannot open or shut a microphone in another room.
+ *   - `floor`: acts on the live session. Only the device holding the floor.
+ *
+ * Muting, sending, barge-in, and stop are not here: `listen` and `interrupt`
+ * already say them.
+ */
+export const DEVICE_CONTROL_ACCESS = {
+	status: 'any',
+	roster: 'any',
+	wait: 'free-floor',
+	'listen-mode': 'free-floor',
+	scope: 'floor',
+	'force-send': 'floor',
+	dictate: 'floor',
+} as const satisfies Partial<Record<VoiceControlAction, 'any' | 'free-floor' | 'floor'>>;
+
+export type DeviceControlAction = keyof typeof DEVICE_CONTROL_ACCESS;
+export type DeviceControlRequest = Extract<VoiceControlRequest, { action: DeviceControlAction }>;
+
+export function isDeviceControlRequest(
+	request: VoiceControlRequest
+): request is DeviceControlRequest {
+	return Object.prototype.hasOwnProperty.call(DEVICE_CONTROL_ACCESS, request.action);
+}
+
+/**
+ * Device -> desktop: one voice control request.
+ *
+ * Always answered with one {@link DeviceControlReplyMessage} carrying the same
+ * `requestId`. A desktop older than this message drops it in silence, so a device
+ * times out its own wait and says so.
+ */
+export interface DeviceControlMessage extends DeviceMessageBase {
+	type: 'control';
+	/** Chosen by the device, unique among its unanswered requests. */
+	requestId: string;
+	/**
+	 * A `DeviceControlRequest`. Unknown here because the desktop parses it, and
+	 * answers a request it does not know instead of dropping the frame.
+	 */
+	request: unknown;
+}
+
+/** Desktop -> device: the answer, or the sentence that says why not. */
+export interface DeviceControlReplyMessage extends DeviceMessageBase {
+	type: 'control-reply';
+	requestId: string;
+	reply: VoiceControlReply;
+}
+
+/**
  * Device -> desktop, ~20/s while the floor is open: the local input level.
  *
  * The desktop draws the same meter for a remote talker as for a local one, and
@@ -293,6 +356,8 @@ export type DeviceMessage =
 	| DeviceFloorMessage
 	| DeviceInterruptMessage
 	| DeviceListenMessage
+	| DeviceControlMessage
+	| DeviceControlReplyMessage
 	| DeviceAudioLevelMessage
 	| DeviceLinkQualityMessage
 	| DeviceFloorStateMessage
@@ -380,6 +445,8 @@ export function deviceChannelForMessage(message: DeviceMessage): DeviceChannelKi
 		case 'version-rejected':
 		case 'floor-state':
 		case 'listen':
+		case 'control':
+		case 'control-reply':
 		case 'revoked':
 			return 'reliable';
 	}
@@ -437,6 +504,14 @@ export function decodeDeviceMessage(raw: unknown): DeviceMessage | null {
 		const action = (message as Partial<DeviceListenMessage>).action;
 		if (!action || !DEVICE_LISTEN_ACTIONS.includes(action)) return null;
 	}
+	if (message.type === 'control' || message.type === 'control-reply') {
+		const { requestId } = message as Partial<DeviceControlMessage>;
+		if (typeof requestId !== 'string' || !requestId) return null;
+	}
+	if (message.type === 'control-reply') {
+		const { reply } = message as Partial<DeviceControlReplyMessage>;
+		if (!reply || typeof reply !== 'object' || typeof reply.ok !== 'boolean') return null;
+	}
 	return message as DeviceMessage;
 }
 
@@ -448,6 +523,8 @@ const DEVICE_MESSAGE_TYPES: ReadonlySet<string> = new Set<DeviceMessageType>([
 	'floor',
 	'interrupt',
 	'listen',
+	'control',
+	'control-reply',
 	'audio-level',
 	'link-quality',
 	'floor-state',
@@ -464,6 +541,7 @@ export const DEVICE_ORIGINATED_MESSAGES: readonly DeviceMessageType[] = [
 	'floor',
 	'interrupt',
 	'listen',
+	'control',
 	'audio-level',
 	'link-quality',
 ] as const;

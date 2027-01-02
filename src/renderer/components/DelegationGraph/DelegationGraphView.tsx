@@ -176,7 +176,8 @@ import {
 import {
 	delegationEdgeMarker,
 	delegationEdgeTypes,
-	delegationEdgeWidth,
+	delegationLineWidth,
+	DelegationEdgeScale,
 	type DelegationEdgeData,
 } from './edges/DelegationEdge';
 import {
@@ -574,7 +575,10 @@ function DelegationGraphCanvas({
 				source: edge.sourceId,
 				target: edge.targetId,
 				type: 'delegation',
-				markerEnd: delegationEdgeMarker(theme, delegationEdgeWidth(edgeTraffic)),
+				markerEnd: delegationEdgeMarker(
+					theme,
+					delegationLineWidth(edgeTraffic, emphasis === 'highlighted')
+				),
 				// Never selected and never focused through reactflow: the edges are
 				// controlled and no change is applied to them, so a selection would
 				// not show, and reactflow's own key handling opens nothing. An edge is
@@ -1229,6 +1233,7 @@ function DelegationGraphCanvas({
 						theme={theme}
 						nodes={mindMapData.nodes}
 						links={mindMapData.links}
+						screenSpaceLinks
 						centerFilePath={scope.kind === 'agent' ? scope.sessionId : model.nodes[0].sessionId}
 						width={canvasWidth || 960}
 						height={canvasHeight || 640}
@@ -1319,6 +1324,7 @@ function DelegationGraphCanvas({
 						proOptions={PRO_OPTIONS}
 						style={reactFlowStyle}
 					>
+						<DelegationEdgeScale />
 						<Background color={colors.border} gap={20} />
 						<Controls style={controlsStyle} showInteractive={false} />
 						<MiniMap

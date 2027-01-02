@@ -635,7 +635,7 @@ dot product.
 
 | Rule                                       | Why                                                                                              |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| Local runs go 16 texts per batch           | Amortizes a run's fixed cost without padding every row to one very long text.                    |
+| Local runs go 16 texts per batch           | Amortizes a run's fixed cost; a cap of 8,192 positions bounds memory (it grows with length^2).   |
 | Padding is right-side and masked out       | `mean` pooling averages only masked-in positions, so a padded row equals the same text alone.    |
 | `mode` picks the query or document prefix  | A model trained with prefixes (EmbeddingGemma) retrieves badly without them, with no error.      |
 | Endpoints get no prefix, 64 texts per call | The endpoint model is the user's choice; this service cannot know what it was trained with.      |
@@ -883,10 +883,11 @@ catalog no longer knows is KEPT, so the router can name it as unavailable instea
 quietly changing source. Save-time checks (catalog membership, matching kind) are
 `localModelAssignmentProblem()`.
 
-**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds three slots.
-Tasks inherit `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is read only by the
-refusal side-step (`src/shared/refusalSideStep.ts`); there a provider slot with no `agentId` means
-"not set" (`isModelMapSlotSet()`), because the session's provider is the one that refused. The `refusal-check` task finds the
+**The Model Map** (`src/shared/local-models/model-map.ts`, setting `modelMap`) holds two slots
+and a list. Tasks inherit the slots `agent` and `housekeeping` (`MODEL_MAP_TASK_ROLES`). `refusal` is
+the ordered list of Refusal models, read only by the refusal side-step (`src/shared/refusalSideStep.ts`).
+An entry must name a model, because the session's provider is the one that refused, and the single
+slot an older version stored reads as a list of one. The `refusal-check` task finds the
 refusals no provider signals (`src/shared/maestro-lib/refusal/check-reply.ts`): patterns first, then its model, and
 only a model on this machine. A slot is `{ type: 'provider', agentId?, modelId? }` (no `agentId`
 follows the session's provider), a catalog text model, or an endpoint model. `readModelMap(read)`
@@ -3247,6 +3248,7 @@ Stats migration v18 adds one table. `proxyRequestFromLog()` in
 | `provider_*_reportedness`                               | How each provider count got its number (v24)                                                        |
 | `conversation_key`                                      | A hash of the client's conversation id (v29)                                                        |
 | `holdout_arm`, `holdout_touched`                        | The conversation's arm in the holdout test, and whether the request held something to shorten (v29) |
+| `provider_model`, `provider_cache_write_1h_tokens`      | The model that answered, and the 1-hour part of the cache write (v30)                               |
 
 **The holdout test** (`tokenProxyHoldout`, off by default) measures whether compression lowers what
 the provider counts. `proxy/holdout.ts` gives a conversation its arm once, from a hash of the id in
@@ -3257,9 +3259,46 @@ result in the held-out one (`skip_reason` is `held-out`), so both wait equally l
 `holdout_touched` says what would have been shortened. `src/main/stats/proxy-holdout.ts` sums each
 conversation from its first touched request, and `compareProxyHoldout()` in
 `src/shared/local-models/token-proxy-holdout.ts` turns the sums into a ratio of mean costs with a 99%
-interval, per route and mode. The unit is the conversation and not the request, because the known
+interval, per route and mode. `holdoutUsageCost()` prices each model's sums through
+`resolveModelPricing()`, with the 1-hour part of a cache write at its own rate (a write the answer did
+not split counts as 1-hour). The stored input is already uncached, so it turns
+`CACHE_READ_SUBSET_OF_INPUT` off. A row with no `provider_model` keeps the fixed ratios (cache read
+0.1x input; cache write 2x for Anthropic and 0 for OpenAI; output 5x and 6x) on the input price of an
+unknown model, and the report counts those rows. The unit is the conversation and not the request, because the known
 way for compression to lose is more requests. The arms carry no cost of the retrieve tool's own
 definition: both have it.
+
+**Net savings** put a price on what was shortened. `sumProxyNetSavings()` in
+`src/shared/local-models/token-proxy-savings.ts` holds the arithmetic and
+`getProxyNetSavings()` in `src/main/stats/proxy-net-savings.ts` reads the rows. The result is
+`ProxyRequestUsage.netSavings`, so the dashboard, the Gateway card and the CLI cannot disagree.
+
+```text
+net = value of the tokens not sent (first send + later reads) - extra cost of the cache rewrites
+```
+
+- **Value.** Tokens newly left out are priced as the cache write they replaced, or as input when the
+  request wrote no cache. At each later request they are priced as a cache read. The count is
+  characters / 4; the prices are those of `holdoutUsageCost()`.
+- **Rewrite.** Charged when a request newly left text out and its cache read is lower than what the
+  previous request of the same thread left in the cache. That cache must be alive (Anthropic: 1 hour,
+  or 5 minutes when the write had no 1-hour part; OpenAI: 30 minutes), the model unchanged and the
+  prompt not compacted. The lost tokens cost new text less a cache read.
+- **"Previous" is a thread, not a row.** A client gives its subagents its own conversation id, so the
+  row before a request in time is often another thread's. `ConversationTurns` matches the exact cache
+  size first, then the nearest prompt length.
+- **Two kinds of request are left out on purpose.** One that read nothing from the cache is not charged:
+  it lost the system prompt too, which comes before any tool result. One that wrote no cache (a side
+  request) is never a predecessor.
+- **Not measured is not zero.** A shortened row with no `conversation_key` or no provider counts goes
+  to `notMeasured`. `netUsd` is null when nothing was measured, and negative for a loss.
+- **The cost errs high.** On one day of real `compress-early` data, 1 of 15 requests at a user prompt
+  that newly shortened text missed over 5,000 cached tokens, and so did 2 of 329 that did not. The
+  query charges every such miss that comes with new shortening.
+- **OpenAI cache writes are not read.** GPT-5.6 and later bill them at 1.25x input. The proxy stores 0,
+  so when a write is billed, the spend and both sides of the net are too low for those models.
+- **It is not the trial's measure.** Extra requests and longer answers are in no term, so the figure can
+  be positive where whole tasks cost no less. Only the holdout test and a controlled trial count them.
 
 1. **Only requests that hold a message list are recorded.** Token counting and model lists are
    forwarded and logged, not recorded: they have no tokens to save and would dilute the averages.
@@ -3323,6 +3362,37 @@ definition: both have it.
 and per agent, with the provider's counts summed in `provider`) and the 25 newest compressions
 (`getRecentProxyCompressions`). The Gateway section and `models proxy status` print the provider's
 sums under the table.
+
+### Does it save? The December 2026 trial
+
+A controlled trial of 3,720 Claude Code runs (2.1.358, one machine) compared each mode with
+`passthrough` on the same tasks. The rules were fixed before the first final run
+([protocol](../research/token-savings-trial-protocol.md),
+[result](../research/token-savings-trial-2026-12.md),
+[failures](../research/token-savings-trial-failures-2026-12.md)).
+
+| Model     | Mode             | Cost ratio (99% interval) | Cost verdict        | Passed, control | Quality verdict         |
+| --------- | ---------------- | ------------------------- | ------------------- | --------------- | ----------------------- |
+| Opus 5.6  | `compress`       | 1.009 (0.996 to 1.020)    | no clear difference | 479, 479 of 480 | not inferior            |
+| Opus 5.6  | `compress-early` | 1.022 (0.986 to 1.061)    | no clear difference | 479, 479 of 480 | not inferior            |
+| Haiku 5.5 | `compress`       | 0.994 (0.965 to 1.016)    | no clear difference | 211, 201 of 240 | not inferior            |
+| Haiku 5.5 | `compress-early` | 1.113 (1.046 to 1.209)    | dearer              | 197, 201 of 240 | not shown to be as good |
+
+- **No mode has a measured saving.** Only the Opus rows carry a claim about the product. The Haiku rows
+  are secondary.
+- **`compress-early` shortens and the agent spends it.** A mean Opus run wrote 900 fewer tokens to the
+  cache, then read 54,988 more over 1.6 more requests and wrote 307 more output tokens.
+- **With no reaction from the agent, it does save.** In a fixed script `compress-early` cost 0.692 times
+  the control on Opus, and `compress` 1.084 times. Do not quote the first as a saving: it did not hold
+  when the agent was free to act.
+- **`compress` was hardly exercised.** It shortened something in 5 of 480 Opus runs and 27 of 240 Haiku
+  runs, so `not inferior` is no proof for text it did shorten.
+- **Not covered:** Codex, the OpenAI route, other Claude models, real projects, and conversations of
+  more than ten turns.
+
+No mode, default or mode text was changed because of this: `off` stays the default. Two defects that the
+trial found were fixed: cut text that could not be read back with context-mode, and a refused `sha256`
+argument of the retrieve tool.
 
 ### The report and the diff
 
@@ -3746,7 +3816,8 @@ The nine decisions, with their reasons:
    from `src/main/ipc/handlers/process/handle-spawn.ts`. Reason: the bridge already exists, is
    scoped to one launch, and edits no global config. A model that has an MCP tool calls it like
    any other tool, with no change to the request the client sends.
-2. **Tool: `retrieve_compressed_original`, input `{ hash, start_line?, end_line? }`.** It answers
+2. **Tool: `retrieve_compressed_original`, input `{ hash, start_line?, end_line? }`** (`sha256`, the
+   name in the marker, is accepted for `hash`: a model that was not given the schema sends it). It answers
    through `readTokenProxyBlock(hash, range)` in `proxy/service.ts`: lines 1 to 200 by default,
    the existing limits (`TOKEN_PROXY_ORIGINAL_RANGE_MAX_LINES`, 1000 lines;
    `TOKEN_PROXY_ORIGINAL_RANGE_MAX_BYTES`, 256 KiB), a first line that says which lines came back
@@ -3773,11 +3844,18 @@ The nine decisions, with their reasons:
    and its own key, exactly as before. Reason: the profile follows what THIS launch can do, so a
    lossy block is never sent to a model that cannot retrieve it, whatever an earlier launch of
    the same conversation had. Separate keys also mean the kinds of launch never share a verdict.
+   One more case keeps `complete`: an Anthropic request that lists a context-mode tool
+   (`cutsRetrievedOriginals()` in `proxy/compress.ts`). context-mode's Claude Code hook cuts every
+   MCP result over 4,096 bytes, the retrieve tool's answers included, so what an excerpt leaves out
+   cannot be read back in one call. That made the agent miss a line in the token savings trial
+   ([failures](../research/token-savings-trial-failures-2026-12.md)). Its Codex hook does not see
+   MCP results, so an OpenAI request is decided as before.
 6. **The launch says it has the tool, through the host-issued launch binding.**
    `registerTokenProxyRecoveryLaunch()` and `recoveryFor` in `proxy/service.ts`, `launchBinding`
    on `TokenProxyTarget`, and `LocalRecoveryCapability` in `proxy/compress.ts` already carry a
    capability per launch. A second capability kind says "this launch was given the MCP retrieve
    tool". It is never inferred from the request body, the agent id, or the stored setting alone.
+   The request body can only take the `retrievable` profile away (the context-mode case in 5).
    Reason: the setting can change after a launch, and a request body can be shaped by anything
    that reaches the port; only the spawn that injected the bridge knows the tool is there.
 7. **The model learns from the tool.** The tool's description and the MCP server's
@@ -4044,6 +4122,10 @@ protect the same block today.
 
 #### Finding 1: compress mode costs more in a short session
 
+> These are single runs, kept for the mechanism they show. For whether a mode saves, read
+> [the December 2026 trial](#does-it-save-the-december-2026-trial): it found no measured saving in
+> either mode, over sessions of up to ten turns.
+
 Token-equivalents at API prices (input 1x, cache read 0.1x, cache write 2x for the 1 hour cache
 these requests asked for, 1.25x for the 5 minute cache). On a subscription login this is quota,
 not dollars, and how the provider weighs the two is not public.
@@ -4058,9 +4140,9 @@ not dollars, and how the provider weighs the two is not public.
 
 The cause is the one change of bytes per block: the result is written to the cache in full
 (about 12300 tokens), then written again compressed (about 1750) on the next request. The saving
-grows with each compressed block and each later request, so compress mode wins in a long session
-and loses in a short one. What it always gives is context: the prompt was about 20500 and 31600
-tokens smaller at the end of the two runs.
+grows with each compressed block and each later request, so by this arithmetic compress mode would
+win in a long enough session. No long session has been measured. In both runs it gave context: the
+prompt was about 20500 and 31600 tokens smaller at the end.
 
 Compressing a result the first time it is sent removes the cost: one write of about 1750 tokens
 per result and nothing re-written. It changes what the model reads, so it is the user's decision,
@@ -4539,6 +4621,7 @@ flowchart LR
 | `src/main/local-models/pool/pool-connections.ts`       | Connections to members                                               |
 | `src/main/web-server/handlers/messageHandlers/pool.ts` | `pool_offer`, `pool_run`, `pool_cancel`                              |
 | `src/main/power-source.ts`                             | On battery or not, and waiting for a change                          |
+| `src/main/mac-power-monitor.ts`                        | Checks Electron's battery answer against `pmset` on macOS            |
 | `src/main/local-models/battery-hold.ts`                | Whether background work waits for power                              |
 
 Rules the code keeps:

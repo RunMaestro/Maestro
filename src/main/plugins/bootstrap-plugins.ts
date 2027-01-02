@@ -27,6 +27,7 @@ import { realpathSync, lstatSync, existsSync } from 'fs';
 import WebSocket from 'ws';
 import type Store from 'electron-store';
 
+import { createPluginAiTab } from './plugin-ai-tab';
 import { createPluginSessionLifecycle } from './plugin-session-lifecycle';
 import { RelayConversations } from './relay-conversations';
 import { PluginAuthorityError } from './plugin-authority';
@@ -122,6 +123,7 @@ import {
 import { DEMO_MODE } from '../constants';
 
 import { prepareMaestroSystemPromptCli } from '../../cli/services/system-prompt';
+import { getAgentLinkService } from '../federation/agent-links';
 import { localSystemOneAccess } from '../utils/maestro-system-prompt';
 import { noteAutoSessionLaunch, resolveAgentAutoTurn } from '../local-models/auto-turn';
 import {
@@ -818,6 +820,10 @@ export async function bootstrapPlugins(
 		}
 		return out;
 	};
+	const pluginNewTabSettings = () => ({
+		defaultSaveToHistory: store.get('defaultSaveToHistory', true),
+		defaultShowThinking: store.get('defaultShowThinking', 'off'),
+	});
 	const pluginTabsCreate = async (
 		params: Record<string, unknown>
 	): Promise<PluginTabMetadata | null> => {
@@ -833,17 +839,12 @@ export async function bootstrapPlugins(
 		const now = Date.now();
 		const tabId = crypto.randomUUID();
 		const name = typeof params.title === 'string' ? params.title : null;
-		const tab = {
+		const tab = createPluginAiTab({
 			id: tabId,
-			agentSessionId: null,
 			name,
-			starred: false,
-			logs: [],
-			inputValue: '',
-			stagedImages: [],
 			createdAt: now,
-			state: 'idle',
-		};
+			settings: pluginNewTabSettings(),
+		});
 		const nextSession = {
 			...session,
 			aiTabs: [...(Array.isArray(session.aiTabs) ? session.aiTabs : []), tab],
@@ -1023,6 +1024,7 @@ export async function bootstrapPlugins(
 			getActiveSessionId: () => sessionsStore.get('activeSessionId', ''),
 			setActiveSessionId: (id) => sessionsStore.set('activeSessionId', id),
 			getSupervisor: getPianolaSupervisor,
+			getNewTabSettings: pluginNewTabSettings,
 		});
 	const pluginSessionsUpdate = async (
 		sessionId: string,
@@ -1185,6 +1187,7 @@ export async function bootstrapPlugins(
 				readSystemOneAccess: localSystemOneAccess,
 				readAgents: () => sessionsStore.get('sessions', []) as SessionInfo[],
 				readGroups: () => getGroupsStore().get('groups', []),
+				readLinkedAgents: async () => getAgentLinkService()?.roster() ?? [],
 				consultChain,
 			}),
 		issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>

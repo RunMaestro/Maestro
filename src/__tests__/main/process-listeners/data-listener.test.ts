@@ -75,6 +75,25 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+describe('setupDataListener - web output', () => {
+	it('keeps a background turn off the web server, and sends any other output', () => {
+		const broadcastToSessionClients = vi.fn();
+		const deps = createDeps(safeSend);
+		deps.getWebServer = () =>
+			({ hasNonBridgeClients: () => true, broadcastToSessionClients }) as never;
+		const manager = new EventEmitter();
+		setupDataListener(manager as never, deps);
+
+		manager.emit('data', 'groomer-1234', 'what the digest said');
+		vi.advanceTimersByTime(100);
+		expect(broadcastToSessionClients).not.toHaveBeenCalled();
+
+		manager.emit('data', 'agent-1-ai-tab1', 'hello');
+		vi.advanceTimersByTime(100);
+		expect(broadcastToSessionClients).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe('setupDataListener - one-off command output', () => {
 	it('flushes buffered output BEFORE forwarding command-exit', () => {
 		// Exactly the `ls` case: output and exit inside one coalescing window.

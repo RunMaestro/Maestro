@@ -1,4 +1,5 @@
 import { getAgentCommands } from '../utils/agentCommands';
+import type { RefusalChain } from '../../shared/refusalSideStep';
 import { typedFields } from '../../shared/typedWords';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 /**
@@ -65,6 +66,7 @@ import {
 import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { planCrossAgentMentions, queuedMentionFields } from './crossAgentMentions';
 import type { QueuedTurnEdit } from '../../shared/maestro-lib/client/types';
+import { withWireTurnSettings } from '../../shared/queuedTurnSettings';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import { routeQueuedAutoItem } from './autoTurn';
 import { withoutDesignPickPageText } from '../utils/designModePicker';
@@ -72,7 +74,6 @@ import { generateId } from '../utils/ids';
 import type { ConsultChain } from '../../shared/consultBudget';
 import { logger } from '../utils/logger';
 import { canonicalJson } from '../../shared/canonicalJson';
-import { boundTranslationHoldReason } from '../../shared/maestro-lib/translation/limitations';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { resumeSelectionKey, matchesNativeSessionBinding } from './resumableSession';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -266,6 +267,8 @@ export interface QueuedPromptOptions {
 	 * the model. See `QueuedItem.detachedSession`.
 	 */
 	refusalExcerpt?: string;
+	/** The Refusal models asked so far, this message's included. Comes with `refusalExcerpt`. */
+	refusalChain?: RefusalChain;
 	/** No person typed it (`QueuedItem.automated`). */
 	automated?: boolean;
 	/** The words a person typed for this here and now. Left out by every other caller. */
@@ -316,6 +319,7 @@ export function buildQueuedMessageItem({
 	planMentions = true,
 	autoDrive,
 	refusalExcerpt,
+	refusalChain,
 	designPickPageText,
 	automated,
 	typed,
@@ -371,6 +375,7 @@ export function buildQueuedMessageItem({
 			agentContext: refusalExcerpt,
 			detachedSession: true,
 			refusalReask: true,
+			...(refusalChain && { refusalChain }),
 		}),
 		...(automated && { automated: true }),
 		...(agentContext && { agentContext }),
@@ -444,6 +449,7 @@ export function enqueuePromptForTab(
 		| 'planMentions'
 		| 'autoDrive'
 		| 'refusalExcerpt'
+		| 'refusalChain'
 		| 'readOnlyMode'
 		| 'sketchRestricted'
 		| 'automated'
@@ -495,6 +501,7 @@ export function enqueuePromptForTab(
 		planMentions,
 		autoDrive,
 		refusalExcerpt: options.refusalExcerpt,
+		refusalChain: options.refusalChain,
 		automated,
 		typed,
 		agentContext,
@@ -813,14 +820,29 @@ export function editQueuedItem(
 			byPerson,
 		};
 		const { crossAgent, slashCommand } = resolveQueuedItemEdit(s, itemId, patch);
+		const executionQueue = applyQueuedItemEdit(
+			s.executionQueue,
+			itemId,
+			patch,
+			crossAgent,
+			slashCommand
+		);
+		// The bubble of a message kept for its host goes by the item's id: it follows an edit.
+		const bubbleId = item.keptEntryId;
+		const editedId = executionQueue.find((queued) => queued.id === itemId)?.keptEntryId;
+		if (!bubbleId || !editedId || editedId === bubbleId) return { ...s, executionQueue };
 		return {
 			...s,
-			executionQueue: applyQueuedItemEdit(
-				s.executionQueue,
-				itemId,
-				patch,
-				crossAgent,
-				slashCommand
+			executionQueue,
+			aiTabs: s.aiTabs.map((tab) =>
+				tab.id === item.tabId
+					? {
+							...tab,
+							logs: tab.logs.map((entry) =>
+								entry.id === bubbleId && entry.keptForHost ? { ...entry, id: editedId } : entry
+							),
+						}
+					: tab
 			),
 		};
 	});
@@ -829,7 +851,8 @@ export function editQueuedItem(
 
 /**
  * `editQueuedItem` for a caller that reports the outcome: a hosted agent's host item resolves
- * with the host's answer instead of at once.
+ * with the host's answer instead of at once. Its edits come over the wire (`maestro-cli queue
+ * edit`, another desktop's Edit), so the settings the wire does not carry are kept from the item.
  */
 export async function editQueuedItemSettled(
 	sessionId: string,
@@ -838,7 +861,14 @@ export async function editQueuedItemSettled(
 ): Promise<boolean> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) return settledHostAnswer(editOnHost(hosted, itemId, edit));
-	return editQueuedItem(sessionId, itemId, edit);
+	if (!edit.turnSettings) return editQueuedItem(sessionId, itemId, edit);
+	const item = selectSessionById(sessionId)(useSessionStore.getState())?.executionQueue?.find(
+		(queued) => queued.id === itemId
+	);
+	return editQueuedItem(sessionId, itemId, {
+		...edit,
+		turnSettings: withWireTurnSettings(item?.turnSettings, edit.turnSettings),
+	});
 }
 
 function editOnHost(
@@ -1077,9 +1107,6 @@ export function sendQueuedItemNow(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const item = session?.executionQueue?.find((i) => i.id === itemId);
 	if (!session || !item || item.pendingAdmissionId) return false;
-	// Its send would meet the same translation gate and be held again, saying nothing.
-	if (item.translationHold)
-		return refuseTranslationHeldSend(sessionId, item.tabId, item.translationHold);
 
 	const { targetTabBusy, otherBusyTabs } = getQueueBusyContext(session, item);
 	if (targetTabBusy) return false;
@@ -1102,32 +1129,6 @@ export function sendQueuedItemNow(
 		logger.error('[ForceSend] Dispatch failed, item returned to queue', undefined, err);
 	});
 	return true;
-}
-
-/**
- * Say why a message held for a translation review did not send, and point at the review. A
- * Force Send cannot skip the translation (see `getForceSendEligibility`); the toast's click
- * opens the same review the card's Review Translation button does.
- */
-function refuseTranslationHeldSend(
-	sessionId: string,
-	tabId: string,
-	hold: NonNullable<QueuedItem['translationHold']>
-): false {
-	const reason = boundTranslationHoldReason(hold.reason);
-	notifyToast({
-		color: 'yellow',
-		title: hold.unsupported
-			? 'Choose how this tab continues first'
-			: 'Review the context translation first',
-		message: hold.unsupported
-			? reason
-			: `This message waits on a context translation review, and Force Send cannot skip it. ${reason}`,
-		sessionId,
-		tabId,
-		clickAction: { kind: 'review-translation', sessionId, tabId, provider: hold.provider },
-	});
-	return false;
 }
 
 /**
@@ -1162,8 +1163,8 @@ export async function sendQueuedItemNowSettled(
 		return completion;
 	});
 	if (!started) return false;
-	// A dispatch can return the item to the queue for translation review or a
-	// failed spawn. Acknowledging removal before it settles reported a send
+	// A dispatch can return the item to the queue while the tab's context waits
+	// to translate, or after a failed spawn. Acknowledging removal before it settles reported a send
 	// that never reached the provider.
 	try {
 		if ((await completion) === false) return false;

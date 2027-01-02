@@ -1,6 +1,7 @@
 import { resumeDeferredProviderTranslations } from '../../../../renderer/services/providerTranslation';
 vi.mock('../../../../renderer/services/providerTranslation', () => ({
 	resumeDeferredProviderTranslations: vi.fn(),
+	settleInterruptedProviderTranslations: vi.fn(),
 }));
 /**
  * Tests for useSessionLifecycleSync.
@@ -125,6 +126,30 @@ describe('useSessionLifecycleSync', () => {
 			'chat',
 			'wiz',
 		]);
+	});
+
+	it('folds a tab closed mid-turn here into the one another client reopened', async () => {
+		const other = createMockAITab({ id: 'other' });
+		const baseline = createMockSession({ id: 'shared', aiTabs: [other] });
+		const parked = createMockAITab({ id: 'back', state: 'busy', thinkingStartTime: 5 });
+		useSessionStore.setState({
+			sessions: [{ ...baseline, orphanedThinkingTabs: [parked] }],
+			activeSessionId: 'shared',
+		});
+		renderHook(() => useSessionLifecycleSync(restoreSession));
+		handler!({
+			updated: [{ ...baseline, aiTabs: [other, createMockAITab({ id: 'back' })] }],
+			baselines: [baseline],
+		});
+		await waitFor(() =>
+			expect(useSessionStore.getState().sessions[0].aiTabs.map((tab) => tab.id)).toEqual([
+				'other',
+				'back',
+			])
+		);
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.orphanedThinkingTabs).toBeUndefined();
+		expect(current.aiTabs[1]).toMatchObject({ state: 'busy', thinkingStartTime: 5 });
 	});
 
 	it('adds an agent another client created', async () => {

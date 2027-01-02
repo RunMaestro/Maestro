@@ -100,6 +100,11 @@ class FakeStt implements SttProvider {
 class FakeSession implements AudioPipelineSession {
 	state: VoiceSessionState = 'idle';
 	interrupts = 0;
+	talkedOver = 0;
+
+	noteTalkOver(): void {
+		this.talkedOver += 1;
+	}
 
 	getState(): VoiceSessionState {
 		return this.state;
@@ -110,6 +115,13 @@ class FakeSession implements AudioPipelineSession {
 
 	acceptsVoiceBargeIn(): boolean {
 		return this.bargeInAccepted;
+	}
+
+	/** True plays Tab mode, which takes the next line during a turn. */
+	listensThroughTurns = false;
+
+	keepsListening(): boolean {
+		return this.listensThroughTurns;
 	}
 
 	/** Mirrors the real service: barge-in only means something while speaking. */
@@ -331,6 +343,24 @@ describe('routing frames to the recogniser', () => {
 
 		expect(h.stt.fed).toHaveLength(0);
 		expect(h.pipeline.getStats().framesDropped).toBe(200);
+	});
+
+	it('hears a line said during a turn whole, when the session keeps listening', () => {
+		const onSpeechStart = vi.fn();
+		const h = harness({
+			onSpeechStart,
+			vad: { adaptiveNoiseFloor: false, endpointSilenceMs: 100 },
+		});
+		h.session.state = 'transcribing';
+		h.session.listensThroughTurns = true;
+		h.pipeline.start();
+
+		h.push(tone(), 50);
+		h.push(silence(), 5);
+
+		expect(h.stt.fed).toHaveLength(55);
+		expect(onSpeechStart).toHaveBeenCalledTimes(1);
+		expect(h.stt.flushes).toBe(1);
 	});
 
 	it('drops frames when no recogniser is running', () => {
@@ -646,11 +676,34 @@ describe('barge-in', () => {
 			queuedMs: 900,
 		});
 		expect(h.pipeline.isPlaybackActive).toBe(true);
+		expect(h.pipeline.playbackQueuedMs).toBeGreaterThan(800);
 
 		h.push(tone(), 10);
 		expect(commandsOfKind(h.commands, 'flush')).toHaveLength(1);
+		// Told once, because what was left in the speaker was never heard.
+		expect(h.session.talkedOver).toBe(1);
 		// The floor is already the user's, so there is nothing to interrupt.
 		expect(h.session.interrupts).toBe(0);
+	});
+
+	it('keeps the end of a reply out of the next transcript, and loses nothing of the user', () => {
+		const h = harness({ preRollMs: 100 });
+		h.session.state = 'listening';
+		h.pipeline.start();
+		h.pipeline.handleStatus({
+			kind: 'playback-state',
+			playing: true,
+			utteranceId: 'u-1',
+			queuedMs: 3_000,
+		});
+		// Two seconds of it, quiet as an echo canceller leaves it.
+		h.push(tone(0.004), 100);
+		expect(h.stt.fed).toHaveLength(0);
+
+		h.push(tone(), 10);
+		// His ten frames, and no more than the pre-roll in front of them.
+		expect(h.stt.fed.length).toBeGreaterThanOrEqual(10);
+		expect(h.stt.fed.length).toBeLessThanOrEqual(15);
 	});
 });
 

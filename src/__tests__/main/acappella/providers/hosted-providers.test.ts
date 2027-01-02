@@ -287,6 +287,32 @@ describe('OpenAiSttProvider', () => {
 		expect(signal?.aborted).toBe(true);
 	});
 
+	it('delivers both of two lines said quickly, in the order they were said', async () => {
+		const uploads: Array<(text: string) => void> = [];
+		const provider = new OpenAiSttProvider({
+			readCredential: KEY,
+			fetchImpl: () =>
+				new Promise((resolve) =>
+					uploads.push((text) => resolve(sseResponse([{ type: 'transcript.text.done', text }])))
+				),
+		});
+		const { callbacks, finals } = recorder();
+
+		await provider.start(callbacks);
+		provider.feed(utterancePcm());
+		const first = provider.flush();
+		provider.feed(utterancePcm());
+		const second = provider.flush();
+
+		// Uploaded side by side. The second one may well come back first.
+		await vi.waitFor(() => expect(uploads).toHaveLength(2), { interval: 5 });
+		uploads[1]('fix the links');
+		uploads[0]('run the tests');
+		await Promise.all([first, second]);
+
+		expect(finals).toEqual(['run the tests', 'fix the links']);
+	});
+
 	it('does not upload a cough', async () => {
 		const fetchImpl = vi.fn(async () => sseResponse([]));
 		const provider = new OpenAiSttProvider({ readCredential: KEY, fetchImpl });
@@ -375,6 +401,26 @@ describe('ElevenLabsTtsProvider', () => {
 		expect(signal?.aborted).toBe(true);
 		// The run ends quietly: a barge-in is not a failure to report.
 		expect(chunks).toHaveLength(0);
+	});
+
+	it('keeps every sentence when the next is asked for before this one is ready', async () => {
+		const provider = new ElevenLabsTtsProvider({
+			readCredential: KEY,
+			fetchImpl: async () => pcmResponse(),
+		});
+		const say = async (text: string) => {
+			const chunks: TtsChunk[] = [];
+			for await (const chunk of provider.speak(text, { utteranceId: 'u1' })) chunks.push(chunk);
+			return chunks.map((chunk) => chunk.audio?.byteLength);
+		};
+
+		// The scheduler's lookahead. Each call used to end the one before it, so only
+		// the last sentence of a reply had any audio.
+		expect(await Promise.all([say('First.'), say('Second.'), say('Third.')])).toEqual([
+			[320],
+			[320],
+			[320],
+		]);
 	});
 
 	it('drops the rest of a run that was cancelled between sentences', async () => {
@@ -486,6 +532,33 @@ describe('hosted Brain providers', () => {
 		expect(result).toMatchObject({ target: { sessionId: 'agent-backend' }, tabAction: 'new' });
 	});
 
+	it.each([
+		// The default. OpenAI ends `gpt-4o-mini`, the one before it, on 2027-01-14.
+		[undefined, { model: 'gpt-6-luna', reasoning_effort: 'none' }, 'temperature'],
+		['gpt-4o-mini', { model: 'gpt-4o-mini', temperature: 0 }, 'reasoning_effort'],
+	])('OpenAI asks %s only for what it takes', async (model, settings, refused) => {
+		let body: Record<string, unknown> = {};
+		const provider = new OpenAiBrainProvider({
+			model,
+			readCredential: KEY,
+			fetchImpl: async (_url, init) => {
+				body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				return new Response(
+					JSON.stringify({ choices: [{ message: { content: JSON.stringify(decision) } }] }),
+					{ status: 200 }
+				);
+			},
+		});
+		await provider.route('ask backend to refactor auth', {
+			roster: ROSTER,
+			scope: { kind: 'conductor' },
+		});
+
+		expect(body).toMatchObject(settings);
+		expect(body).not.toHaveProperty(refused);
+		expect(body).not.toHaveProperty('max_tokens');
+	});
+
 	it('Anthropic restores its JSON prefill before parsing', async () => {
 		const provider = new AnthropicBrainProvider({
 			readCredential: () => 'sk-ant-abcdefghijklmnop',
@@ -532,6 +605,77 @@ describe('hosted Brain providers', () => {
 
 		// A hallucinated id must never be dispatched to. The conductor takes it.
 		expect(result.target).toBe('conductor');
+	});
+
+	describe('a streamed rewrite', () => {
+		const CONTEXT = { agentSessionId: 'agent-backend', tabId: 'tab-auth' };
+		const collect = async (stream: AsyncIterable<string>) => {
+			const out: string[] = [];
+			for await (const delta of stream) out.push(delta);
+			return out;
+		};
+		const delta = (content: string) => ({ choices: [{ delta: { content } }] });
+
+		it('OpenAI hands over each delta', async () => {
+			const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
+				sseResponse([{ choices: [{ delta: {} }] }, delta('I fixed '), delta('it.')])
+			);
+			const provider = new OpenAiBrainProvider({ readCredential: KEY, fetchImpl });
+
+			expect(await collect(provider.converseStream('...', CONTEXT))).toEqual(['I fixed ', 'it.']);
+			expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ stream: true });
+		});
+
+		it('Anthropic hands over text deltas and nothing else', async () => {
+			const provider = new AnthropicBrainProvider({
+				readCredential: () => 'sk-ant-abcdefghijklmnop',
+				fetchImpl: async () =>
+					sseResponse([
+						{ type: 'message_start' },
+						{ type: 'content_block_delta', delta: { type: 'text_delta', text: 'I fixed it.' } },
+						{ type: 'message_stop' },
+					]),
+			});
+
+			expect(await collect(provider.converseStream('...', CONTEXT))).toEqual(['I fixed it.']);
+		});
+
+		it('fails on an error that arrives inside the stream', async () => {
+			const provider = new OpenAiBrainProvider({
+				readCredential: KEY,
+				fetchImpl: async () => sseResponse([delta('I '), { error: { message: 'overloaded' } }]),
+			});
+
+			await expect(collect(provider.converseStream('...', CONTEXT))).rejects.toMatchObject({
+				kind: 'server',
+				message: 'overloaded',
+			});
+		});
+
+		it('ends quietly when a barge-in aborts it mid-stream', async () => {
+			const controller = new AbortController();
+			const provider = new OpenAiBrainProvider({
+				readCredential: KEY,
+				// The first delta, then a connection that never says anything again.
+				fetchImpl: async () =>
+					new Response(
+						new ReadableStream({
+							start: (stream) =>
+								stream.enqueue(
+									new TextEncoder().encode(`data: ${JSON.stringify(delta('I '))}\n\n`)
+								),
+						})
+					),
+			});
+
+			const heard: string[] = [];
+			const stream = provider.converseStream('...', { ...CONTEXT, signal: controller.signal });
+			for await (const text of stream) {
+				heard.push(text);
+				controller.abort();
+			}
+			expect(heard).toEqual(['I ']);
+		});
 	});
 
 	it('trims a spoken rewrite to the sentence budget', async () => {

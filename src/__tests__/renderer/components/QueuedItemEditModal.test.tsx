@@ -1,9 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
-import type { QueuedItem } from '../../../renderer/types';
+import type { QueuedItem, QueuedTurnSettings, Session } from '../../../renderer/types';
 import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { queuedTurnPills } from '../../../renderer/utils/providerTabSessions';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 import { QueuedItemEditModal } from '../../../renderer/components/QueuedItemEditModal';
@@ -201,9 +203,155 @@ describe('QueuedItemEditModal Daybreak', () => {
 		await waitFor(() =>
 			expect(onSave).toHaveBeenCalledWith(
 				expect.objectContaining({
-					turnSettings: { model: 'gpt-6.3-astra', cyberAccessProgram: 'standard' },
+					turnSettings: {
+						model: 'gpt-6.3-astra',
+						cyberAccessProgram: 'standard',
+						runOn: { type: 'provider' },
+					},
 				})
 			)
 		);
+	});
+});
+
+describe('QueuedItemEditModal model source', () => {
+	const QWEN = 'qwen3:latest';
+	const DEEPSEEK = 'deepseek-v4.1-flash:cloud';
+	const source = { type: 'source' as const, endpointId: 'ep-ollama', model: QWEN };
+	const onSource: QueuedTurnSettings = {
+		provider: 'claude-code',
+		model: 'opus',
+		runOn: source,
+		routing: { runOn: source },
+	};
+
+	beforeEach(() => {
+		providerControl.models = ['opus', 'sonnet'];
+		useSettingsStore.setState({
+			localModelEndpoints: [
+				{
+					id: 'ep-ollama',
+					name: 'Ollama',
+					kind: 'ollama',
+					baseUrl: 'http://127.0.0.1:11434',
+					enabled: true,
+				},
+			],
+		});
+		vi.mocked(window.maestro.localModels.endpoints.listModels).mockImplementation(
+			async (endpoint) => ({
+				ok: true,
+				models: typeof endpoint === 'string' ? [] : [{ id: QWEN }, { id: DEEPSEEK }],
+			})
+		);
+	});
+
+	afterEach(() => {
+		providerControl.models = [];
+		useSettingsStore.setState({ localModelEndpoints: [] });
+		useSessionStore.setState({ sessions: [], activeSessionId: '' });
+	});
+
+	function open(turnSettings: QueuedTurnSettings, agent: Partial<Session> = {}) {
+		const tab = createMockAITab({ id: 'tab-1', ...agent.aiTabs?.[0] });
+		const session = createMockSession({
+			id: 'agent-1',
+			toolType: 'claude-code',
+			activeTabId: tab.id,
+			...agent,
+			aiTabs: [tab],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		const onSave = vi.fn().mockResolvedValue({ saved: true });
+		renderWithLayerStack(
+			<QueuedItemEditModal
+				item={{ ...sampleItem, turnSettings }}
+				theme={mockTheme}
+				onClose={vi.fn()}
+				onSave={onSave}
+			/>
+		);
+		return { onSave, session };
+	}
+
+	const modelPill = () => document.querySelector('[data-tour="model-selector"] > button')!;
+
+	async function save(onSave: ReturnType<typeof vi.fn>): Promise<QueuedTurnSettings> {
+		fireEvent.keyDown(screen.getByPlaceholderText(/Message to send/i), {
+			key: 'Enter',
+			metaKey: true,
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		return onSave.mock.calls[0][0].turnSettings;
+	}
+
+	it('names the frozen source as the card does, and a text edit keeps every frozen field', async () => {
+		const { onSave } = open(onSource);
+		expect(modelPill()).toHaveTextContent(queuedTurnPills(onSource).runOn!);
+
+		fireEvent.change(screen.getByPlaceholderText(/Message to send/i), {
+			target: { value: 'New words' },
+		});
+		expect(await save(onSave)).toEqual(onSource);
+	});
+
+	it.each([
+		['a named model', { model: 'sonnet' }, 'sonnet'],
+		['Auto', { model: 'auto' }, 'Auto'],
+		['the provider default', {}, 'default'],
+	])('names %s on the provider', (_name, selection, label) => {
+		open({ provider: 'claude-code', runOn: { type: 'provider' }, ...selection });
+		expect(modelPill()).toHaveTextContent(label);
+	});
+
+	it('names the source an Auto message is headed for, as the card does', () => {
+		open({ ...onSource, model: 'auto' });
+		expect(modelPill()).toHaveTextContent(`${QWEN} · Ollama`);
+	});
+
+	it('runs the message on the provider once a provider model is picked', async () => {
+		const { onSave, session } = open(onSource);
+		fireEvent.click(modelPill());
+		fireEvent.click(await screen.findByTitle('sonnet'));
+
+		expect(modelPill()).toHaveTextContent('sonnet');
+		expect(await save(onSave)).toEqual({
+			...onSource,
+			model: 'sonnet',
+			runOn: { type: 'provider' },
+			routing: { runOn: { type: 'provider' } },
+		});
+		expect(useSessionStore.getState().sessions).toEqual([session]);
+	});
+
+	it('moves only this message to a source picked in the menu, and off Auto', async () => {
+		const { onSave, session } = open({
+			provider: 'claude-code',
+			model: 'auto',
+			runOn: { type: 'provider' },
+		});
+		fireEvent.click(modelPill());
+		await waitFor(() => expect(screen.getAllByTestId('model-source-option')).toHaveLength(2));
+		fireEvent.click(
+			screen
+				.getAllByTestId('model-source-option')
+				.find((row) => row.dataset.value === `ep-ollama:${DEEPSEEK}`)!
+		);
+
+		const saved = await save(onSave);
+		expect(saved.model).toBeUndefined();
+		expect(saved.runOn).toMatchObject({ type: 'source', model: DEEPSEEK });
+		// The tab and the agent are untouched.
+		expect(useSessionStore.getState().sessions).toEqual([session]);
+	});
+
+	it('lets a pick leave the source where no source can be offered', async () => {
+		const { onSave } = open(onSource, {
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+		});
+		fireEvent.click(modelPill());
+		expect(screen.queryByText(/overrides named provider models/)).toBeNull();
+		fireEvent.click(await screen.findByTitle('sonnet'));
+		expect((await save(onSave)).runOn).toEqual({ type: 'provider' });
 	});
 });

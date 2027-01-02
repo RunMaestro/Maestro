@@ -13,7 +13,7 @@
  * the router, and it is the part a user is most likely to have lost track of.
  */
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import {
@@ -25,9 +25,9 @@ import {
 	QUICK_CHAT_VOICE_LABEL,
 	isQuickChatScope,
 } from '../../../shared/acappella/quick-chat-scope';
-import { voiceScopeTabId } from '../../../shared/acappella/voice-mode';
+import { voiceScopeMode, voiceScopeTabId } from '../../../shared/acappella/voice-mode';
 import { voiceWorkingAgent } from '../../../shared/acappella/hud-state';
-import type { RosterAgent } from '../../../shared/acappella/protocol';
+import type { DispatchEvent, RosterAgent } from '../../../shared/acappella/protocol';
 import { generateParticipantColor } from '../../utils/participantColors';
 import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
 
@@ -73,7 +73,9 @@ function voiceAgentColor(agentSessionId: string | null, roster: RosterAgent[], t
 }
 
 export function useVoiceScope(theme: Theme): VoiceScopeDisplay {
-	const scope = useVoiceSessionStore((s) => s.scope);
+	// A sentence keeps the tab it was started on, so while one is on screen the
+	// header names THAT tab, even when the user has moved to another.
+	const scope = useVoiceSessionStore((s) => s.partialScope ?? s.scope);
 	const roster = useVoiceSessionStore((s) => s.roster);
 	const lastDispatch = useVoiceSessionStore((s) => s.lastDispatch);
 
@@ -129,6 +131,39 @@ export function useVoiceScope(theme: Theme): VoiceScopeDisplay {
 			tabId: dispatchMatches ? lastDispatch.tabId : null,
 		};
 	}, [lastDispatch, roster, scope, theme]);
+}
+
+/** Long enough to read a tab's name, short enough to be gone before the next line. */
+const SENT_NOTICE_MS = 2_000;
+
+/**
+ * "✓ Sent to Auth", for a moment after a line reaches its tab in Tab mode. The user
+ * is on another tab by then, and nothing is said out loud. Null the rest of the time.
+ */
+export function useVoiceSentNotice(): string | null {
+	const sent = useVoiceSessionStore((s) => (voiceScopeMode(s.scope) === 'tab' ? s.lastSent : null));
+	const [shown, setShown] = useState<DispatchEvent | null>(null);
+	useEffect(() => {
+		const remainingMs = sent ? sent.ts + SENT_NOTICE_MS - Date.now() : 0;
+		setShown(remainingMs > 0 ? sent : null);
+		if (remainingMs <= 0) return;
+		const timer = setTimeout(() => setShown(null), remainingMs);
+		return () => clearTimeout(timer);
+	}, [sent]);
+	return shown ? `✓ Sent to ${shown.tabName ?? shown.agentName}` : null;
+}
+
+/** The tabs whose lines wait for them to be free, by name, each once. */
+export function useVoicePendingTabs(): string[] {
+	const pending = useVoiceSessionStore((s) => s.sendState.pending);
+	const roster = useVoiceSessionStore((s) => s.roster);
+	return useMemo(() => {
+		const names = pending.map((item) => {
+			const agent = roster.find((entry) => entry.sessionId === item.agentSessionId);
+			return agent?.tabs.find((tab) => tab.id === item.tabId)?.name ?? agent?.name;
+		});
+		return [...new Set(names.filter((name): name is string => !!name))];
+	}, [pending, roster]);
 }
 
 export interface VoiceWorkingDisplay {

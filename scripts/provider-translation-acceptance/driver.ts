@@ -36,7 +36,6 @@ import {
 	planTabTranslation,
 	applyTabTranslation,
 	prepareTabForSend,
-	limitationsNeedingAcceptance,
 	projectConversation,
 	collectTranslationResources,
 	resolveProjectMemory,
@@ -139,21 +138,19 @@ export async function applyAcceptanceHop(
 			destination: plan.destination.provider,
 			state: 'committed',
 			verification: 'unverified',
-			acceptedDirections: [
-				{
-					source: plan.source.provider,
-					destination: plan.destination.provider,
-					sourceVersion: plan.source.version,
-					destinationVersion: plan.destination.version,
-					warnings: limitationsNeedingAcceptance(plan.limitations).map(canonicalJson),
-				},
-			],
 		},
 	};
 	let result: TranslationResult | undefined;
+	// Acceptance proves the native conversion: text in its place is a failure, not a fallback.
+	let failure: unknown;
+	const refuseText = (): never => {
+		throw failure ?? new Error(result?.error ?? 'Translate-at-send fell back to plain text');
+	};
 	const resumed = await prepareTabForSend(plan.tabId!, plan.destination.provider, {
 		getSession: () => session,
 		isBusy: () => false,
+		readTranscript: async () => refuseText(),
+		update: refuseText,
 		translate: async (request) => {
 			if (
 				request.agentId !== plan.agentId ||
@@ -166,15 +163,20 @@ export async function applyAcceptanceHop(
 				throw new Error('Translate-at-send did not apply the reviewed plan');
 			result = await apply();
 			if (result.success && result.state === 'committed')
-				session = commitTranslationSession(
-					session,
-					plan.destination.provider,
-					plan.id,
-					result.mappings,
-					undefined,
-					plan.source.provider,
-					plan.tabId
-				);
+				try {
+					session = commitTranslationSession(
+						session,
+						plan.destination.provider,
+						plan.id,
+						result.mappings,
+						undefined,
+						plan.source.provider,
+						plan.tabId
+					);
+				} catch (error) {
+					failure = error;
+					throw error;
+				}
 			return { success: result.success, plan, result };
 		},
 	});

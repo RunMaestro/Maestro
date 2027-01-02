@@ -42,6 +42,7 @@ import type { CueStatsAggregation } from '../../shared/cue-stats-types';
 import { rateStart, summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
 import {
 	delegationPercent,
+	emptyDelegationDay,
 	type DelegationDay,
 	type DelegationTotals,
 } from '../../shared/delegation';
@@ -55,7 +56,7 @@ import {
 	buildAgentLifespans,
 	type LiveAgentRecord,
 } from '../../shared/agentCountTimeline';
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
+import { isEncoreFeatureEnabled, resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import {
 	buildUsageActivityStats,
 	fillDelegationDays,
@@ -65,6 +66,12 @@ import {
 	type PlanUsageReport,
 	type UsageActivityStats,
 } from '../../shared/usageDashboardReads';
+import {
+	buildSeasonReviewStats,
+	calendarYearBounds,
+	seasonReviewYear,
+	type SeasonReviewStats,
+} from '../../shared/seasonReview';
 
 /** The settings store slice these reads need. */
 export interface UsageReadSettings {
@@ -76,7 +83,7 @@ export interface UsageReadSettings {
 // ============================================================================
 
 /**
- * Interactive vs autonomous (Auto Run + Cue) split for the delegation
+ * Interactive vs autonomous (Auto Run, Auto Drive, Cue) split for the delegation
  * surfaces. This is the ONE place the two stats systems are joined: turn rows
  * live in the stats DB, Cue runs in the Cue DB, and neither knows the other
  * exists. Doing the merge here rather than in the renderer means the Overview
@@ -93,6 +100,7 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
 	return {
 		interactive: querySources.interactive,
 		autoRun: querySources.autoRun,
+		autoDrive: querySources.autoDrive,
 		cue: getCueRunTotals(getTimeRangeStart(range)),
 	};
 }
@@ -130,12 +138,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 	const dayFor = (date: string): DelegationDay => {
 		let day = byDate.get(date);
 		if (!day) {
-			day = {
-				date,
-				interactive: { count: 0, durationMs: 0 },
-				autoRun: { count: 0, durationMs: 0 },
-				cue: { count: 0, durationMs: 0 },
-			};
+			day = emptyDelegationDay(date);
 			byDate.set(date, day);
 		}
 		return day;
@@ -145,6 +148,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 		const day = dayFor(row.date);
 		day.interactive = row.interactive;
 		day.autoRun = row.autoRun;
+		day.autoDrive = row.autoDrive;
 	}
 	for (const row of getCueRunTotalsByDay(getTimeRangeStart(range))) {
 		dayFor(row.date).cue = { count: row.count, durationMs: row.durationMs };
@@ -271,6 +275,40 @@ export function getAgentCountStats(
 		liveAgents: liveAgents.filter((agent) => agent.toolType !== 'terminal').length,
 		...timeline,
 	};
+}
+
+// ============================================================================
+// Season in Review
+// ============================================================================
+
+/**
+ * The calendar year the Season in Review film is made from, or null when there
+ * is no season to show: outside December 1 to January 15, or with the Usage
+ * Dashboard off. Reads every row and keeps the year's, because a film watched in
+ * January covers the year before, which no `StatsTimeRange` does.
+ */
+export function getSeasonReview(
+	settingsStore: UsageReadSettings,
+	now: number = Date.now()
+): SeasonReviewStats | null {
+	const year = seasonReviewYear(now);
+	if (year === null || !isEncoreFeatureEnabled(settingsStore, 'usageStats')) return null;
+	const db = getStatsDB();
+	const { start, end } = calendarYearBounds(year);
+	const registration = settingsStore.get('leaderboardRegistration') as
+		| { displayName?: unknown }
+		| null
+		| undefined;
+	const name = registration?.displayName;
+	return buildSeasonReviewStats({
+		year,
+		now,
+		name: typeof name === 'string' ? name : null,
+		queryEvents: db.getQueryEvents('all'),
+		autoRunSessions: db.getAutoRunSessions('all'),
+		shortcutUsageByDay: db.getShortcutUsageByDay('all'),
+		imageAnnotations: db.countImageAnnotationsSince(start) - db.countImageAnnotationsSince(end),
+	});
 }
 
 // ============================================================================

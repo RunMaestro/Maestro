@@ -1,4 +1,5 @@
 import { pianolaPersistenceConsumer } from './pianola-persistence';
+import { getAgentLinkService } from '../../federation/agent-links';
 /**
  * Two-phase orchestrator for all IPC handler registrations plus inline wiring
  * blocks (group-chat mention/session callbacks, coworking bridge startup,
@@ -49,6 +50,8 @@ const getPeerMirrorService: FederationModule['getPeerMirrorService'] = () =>
 	getLoadedFederationModule()?.getPeerMirrorService() ?? null;
 const noteHostedAgentsChanged: FederationModule['noteHostedAgentsChanged'] = () => {
 	getLoadedFederationModule()?.noteHostedAgentsChanged();
+	// An agent added, renamed or removed here reaches the linked computers (nothing when there is none).
+	getAgentLinkService()?.refresh();
 };
 
 let cueExecutorModule: CueExecutorModule | null = null;
@@ -289,6 +292,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 	const { registerAutoRunRestartResumeHandlers } =
 		require('../../autorun-restart-resume') as typeof import('../../autorun-restart-resume');
 	registerAutoRunRestartResumeHandlers(deps.app.getPath('userData'));
+
+	// Goal-run verify command - src/main/ipc/handlers/goalVerify.ts
+	const { registerGoalVerifyHandlers } =
+		require('../handlers/goalVerify') as typeof import('../handlers/goalVerify');
+	registerGoalVerifyHandlers({
+		settingsStore: deps.settingsStore,
+		getCustomEnvVarsForAgent: deps.getCustomEnvVarsForAgent,
+	});
 
 	// Playbook operations - extracted to src/main/ipc/handlers/playbooks.ts
 	const { registerPlaybooksHandlers } =
@@ -867,7 +878,7 @@ export function setupDeferredIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Browser Session handlers (clear per-partition browsing data)
 	const { registerBrowserSessionHandlers } =
 		require('../handlers/browser-session') as typeof import('../handlers/browser-session');
-	registerBrowserSessionHandlers();
+	registerBrowserSessionHandlers({ safeSend: deps.safeSend });
 
 	// Start the Coworking IPC bridge socket + refresh the bundled MCP-server
 	// script only while the coworking Encore flag is on.

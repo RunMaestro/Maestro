@@ -27,9 +27,8 @@ import {
 } from '../../shared/autoTurn';
 import type { LocalModelEndpoint } from '../../shared/local-models/endpoints';
 import {
-	isRunOnSourceTarget,
-	parseRunOnTarget,
 	runOnPillLabel,
+	runOnSourceOf,
 	type RunOnSourceTarget,
 	type RunOnTarget,
 } from '../../shared/local-models/run-on';
@@ -73,6 +72,8 @@ export type CodifiedTurn = Pick<
 	| 'turnRouting'
 	| 'turnSessionId'
 	| 'turnDetached'
+	| 'turnRefusalChain'
+	| 'turnUsedTools'
 	| 'lastReportedModel'
 >;
 
@@ -118,6 +119,8 @@ export function codifyTurnSettings(
 	return {
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnDetached: undefined,
+		turnRefusalChain: undefined,
+		turnUsedTools: undefined,
 		...codifyBaseTurnSettings(tab, session),
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },
@@ -221,6 +224,8 @@ function codifyAutoTurn(
 		turnCyberAccessProgram: program,
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnDetached: undefined,
+		turnRefusalChain: undefined,
+		turnUsedTools: undefined,
 		turnRouting: routing ?? tierRoutingOf(session),
 		lastReportedModel: undefined,
 	};
@@ -304,9 +309,7 @@ export function autoTurnLaunch(tab: AITab | undefined): AutoTurnLaunch | null {
  * is refused and no turn runs on it.
  */
 export function turnRunOnSource(session: Pick<Session, 'runOn'>): RunOnSourceTarget | undefined {
-	if (!session.runOn) return undefined;
-	const parsed = parseRunOnTarget(session.runOn);
-	return parsed.ok && isRunOnSourceTarget(parsed.target) ? parsed.target : undefined;
+	return runOnSourceOf(session.runOn);
 }
 
 /**
@@ -472,7 +475,8 @@ export function queuedSettingsFromOtherProvider(
 }
 
 export function codifyQueuedTurnSettings(
-	item: Pick<QueuedItem, 'turnSettings' | 'detachedSession'> & Partial<Pick<QueuedItem, 'id'>>,
+	item: Pick<QueuedItem, 'turnSettings' | 'detachedSession' | 'refusalChain'> &
+		Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
 	session: Session
 ): CodifiedTurn {
@@ -500,6 +504,8 @@ export function codifyQueuedTurnSettings(
 		turnProvider: session.toolType,
 		turnSessionId: item.detachedSession ? undefined : tab?.agentSessionId || undefined,
 		turnDetached: item.detachedSession ? {} : undefined,
+		turnRefusalChain: item.refusalChain,
+		turnUsedTools: undefined,
 		turnModel: model,
 		turnEffort: effort,
 		turnCyberAccessProgram: program,

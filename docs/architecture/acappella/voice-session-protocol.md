@@ -126,12 +126,14 @@ silent.
 	type: 'partial-transcript';
 	text: string;
 	stability: number;
+	scope?: VoiceScope;
 }
 ```
 
 `text` is the full hypothesis so far, not a delta, so a client that missed one partial still
 renders correctly. `stability` is 0 to 1; the mock STT emits two partials with rising stability
-before the final.
+before the final. `scope` is present only when the words go somewhere other than the session's scope:
+a sentence started on a tab the user has since left.
 
 ### `final-transcript` (both)
 

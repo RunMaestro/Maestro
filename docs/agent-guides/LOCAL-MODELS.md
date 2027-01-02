@@ -20,9 +20,22 @@ Exempt on purpose: the services and engines themselves, the lender (`pool-host.t
 
 Known debt, older than the router. Do not copy it, and remove its `ALLOWED` entry when it moves:
 
-- **Pianola memory** loads its own encoder (`memory-models.ts`) and calls Ollama directly (`memory-relevance.ts`).
+- **Pianola memory** calls Ollama directly when it is set to a local model (`memory-extractor.ts`).
 - **Crew** calls Ollama or LM Studio directly (`src/main/crew/local-inference.ts`).
 - **The plugin media tool** runs `whisper-cli` as a process (`src/main/plugins/plugin-media-tools.ts`). The rule does not check for processes.
+
+## What may be said about token proxy savings
+
+The [December 2026 trial](../research/token-savings-trial-2026-12.md) found **no measured cost saving** from either compress mode on Claude Code. On Opus the cost ratio was 1.009 (99% interval 0.996 to 1.020) for `compress` and 1.022 (0.986 to 1.061) for `compress-early`. On Haiku `compress-early` cost more: 1.113 (1.046 to 1.209). Before you write UI copy, docs, a prompt or a release note about the proxy:
+
+- **Never say that a compress mode saves money or is cheaper.** Say what it does: it shortens tool results. "No clear difference" is not "costs the same".
+- **Never quote the fixed script** (`compress-early` 31% cheaper). The agent could not react there.
+- **Do not carry the result to Codex, OpenAI or long conversations.** The trial had none of them.
+- **Do not change a default, or advise a compress mode for cost,** without a new controlled result. `off` is the default.
+- **"Tokens saved" is not money.** Money is `netSavings` only, always beside `TOKEN_PROXY_NET_SAVINGS_NOTE`. It leaves out extra requests and longer answers, so a gain there is not proof that a mode pays. A shortened request that cannot be measured is "not measured", never a cost of zero.
+- **To test a change to the compressor,** use the trial harness and its [protocol](../research/token-savings-trial-protocol.md). The live holdout test gives no verdict before 200 compared conversations in each half.
+
+How net savings are computed, and the trial in full: [Measurement](../architecture/local-models.md#measurement-proxy_requests) and [the trial](../architecture/local-models.md#does-it-save-the-december-2026-trial) in the architecture doc.
 
 ## Voice owns no model stack
 
@@ -87,7 +100,16 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Every agent and tab with its state (unread, working, drafts, queue) as one report:** `readWorkspaceOverview()` in `src/renderer/services/workspaceOverview.ts`; `WorkspaceOverview`, `describeWorkspaceOverview()` in `src/shared/workspaceOverview.ts`
 - **Naming a voice Operator plan in a log line or CLI output:** `describeOperatorPlan()`, `operatorPlanKey()` in `src/shared/acappella/operator-intent.ts`
 - **Whether a voice command may run at a pause (the early look):** `isInstantPlan()`, `commandCouldGrow()`, `instantCommandPlan()` in `src/shared/acappella/operator-intent.ts`; `instantOperatorLine()` in `src/main/acappella/operator-line.ts`
+- **Speaking text while it is still being written:** `streamSpokenPieces()` in `src/shared/acappella/sentences.ts`; `SpeechOutputCoordinator.speakStream()` in `src/main/acappella/session/speech-output.ts`
+- **Telling Maestro's own voice from the user's:** `isOwnVoice(heard, spoken)` in `src/shared/acappella/own-voice.ts`
+- **Dropping a recogniser's own hints from a transcript:** `isVocabularyReadBack(text, terms)` in `src/shared/acappella/speech-vocabulary.ts`
+- **What a live (Realtime) voice conversation costs, and where it may answer:** `liveTextCostUsd()`, `LIVE_MODELS`, `clampLiveLimitUsd()` in `src/shared/acappella/live-mode.ts`; `liveModelReaches()` in `src/shared/acappella/voice-mode.ts`; `LiveConversation` in `src/main/acappella/session/live-conversation.ts`
+- **What the user's own words ask of the router:** `requestInOwnWords()`, `tellsAnAgent()`, `onlyGoesThere()`, `asksForOldTab()`, `vagueMatches()`, `withoutFillers()` in `src/main/acappella/router/own-words.ts`
+- **Whether a line is English, for checks that read English words:** `isClearlyEnglish()`, `isPlainlyForeign()` in `src/shared/acappella/english.ts`
+- **How much of a spoken answer the user heard:** `HeardSpeech` in `src/main/acappella/speech/heard-speech.ts`; `heardWords()` on `SpeechOutputCoordinator`
+- **What a live voice model may ask for, and what it may claim:** `liveToolsFor()`, `checkLiveCall()`, `asksAbout()`, `asksToOperate()`, `isToolJunk()` in `src/main/acappella/session/live-tools.ts`; `LiveTruth` in `src/main/acappella/session/live-truth.ts`
 - **Whether a sentence is a command in this voice scope:** `operatorReach()`, `operatorPlanActs()`, `stripVerbatimEscape()` in `src/shared/acappella/voice-mode.ts`
+- **A line that ends in a move ("run the tests, next unread"):** `splitSendThenMove()`, `MOVE_PHRASES` in `src/shared/acappella/send-then-move.ts`
 - **Whether a voice action is refused for a paired device:** `operatorActionNeedsThisComputer()`, `OPERATOR_REACHING_KINDS`, `OPERATOR_TYPING_KINDS` in `src/shared/acappella/operator.ts`
 - **Whether a spoken thought is finished (the adaptive send wait):** `thoughtEnd()`, `settleMsForThought()`, `wantsThoughtJudge()`, `thoughtEndFromProbability()` in `src/shared/acappella/thought-end.ts`
 - **Reading a spoken number, count, or repeat:** `spokenNumber()` in `src/shared/acappella/speech-text.ts`; `spokenCount()`, `planCountTopUp()`, `isRepeatSafeAction()` in `src/shared/acappella/operator-intent.ts`
@@ -108,12 +130,12 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The Local Models catalog and store (which models exist, where their files are):** `LOCAL_MODEL_CATALOG`, `getLocalModel()`, `isLocalModelId()`, `localModelsForRuntime()` in `src/shared/local-models/model-catalog.ts`; `getStatus()`, `isInstalled()`, `verify()`, `installPathFor()`
 - **Making a local model usable, and which tasks may offer it:** `installLocalModel()`, `ensureLocalRuntimeForModel()` in `src/main/local-models/service.ts`; `isLocalModelOfferedForTask()`, `localModelAssignmentCaution()` over `unofferedLocalModels` in `src/shared/local-models/tasks.ts`; `<LocalModelsEnginesCard>`
 - **Loading a native runtime for a local model:** `loadLocalRuntime(runtimeId, consumerId)` in `src/main/local-models/runtime/load-runtime.ts`; `registerNativeRuntimeConsumer()` in `src/main/local-models/runtime/runtime-consumers.ts`
-- **ONNX session safety and CPU policy:** `ONNX_SESSION_OPTIONS`, `SPEECH_ONNX_SESSION_OPTIONS`, `ALWAYS_ON_ONNX_SESSION_OPTIONS` in `src/main/local-models/runtime/onnx-types.ts`
+- **ONNX session safety and CPU policy:** `ONNX_SESSION_OPTIONS`, `SPEECH_ONNX_SESSION_OPTIONS`, `ALWAYS_ON_ONNX_SESSION_OPTIONS`, `VARIABLE_SHAPE_ONNX_SESSION_OPTIONS` in `src/main/local-models/runtime/onnx-types.ts`
 - **Calling a user-run model server (Ollama, LM Studio, OpenAI-compatible):** `validateLocalModelEndpoint()`, `parseLocalModelEndpoints()`, `resolveEndpointApiKey()` in `src/shared/local-models/endpoints.ts`; `endpointChat()`, `endpointEmbed()`, `endpointTranscribe()`
 - **Whether a Local Models task would run right now:** `resolveTaskReadiness()`, `resolveAllTaskReadiness()` in `src/main/local-models/task-readiness.ts`; `isTaskRunnable()`, `LOCAL_MODEL_TASK_UNREADY_REASONS` in `src/shared/local-models/task-readiness.ts`
 - **Generating text on a local model or an endpoint:** `generateText()`, `getLocalTextEngine()` in `src/main/local-models/text-gen.ts` (one shared, idle-unloading llama model held in the llama host process; `getLlama()` only in `runtime/llama-text-session.ts`)
 - **Which source a Local Models task runs on:** `LOCAL_MODEL_TASKS`, `resolveLocalModelAssignment()`, `parseLocalModelAssignments()`, `modelMapRoleOf()`, `localModelAssignmentProblem()`, `withLocalModelAssignment()`, `formatLocalModelAssignmentSpec()` / `parseLocalModelAssignmentSpec()`
-- **The Model Map (Agent, Housekeeping and Refusal models):** `readModelMap()`, `isModelMapSlotSet()`, `resolveTaskProvider()`, `resolveSlotProvider()`, `parseModelMapSlotSpec()`, `modelMapSlotProblem()` in `src/shared/local-models/model-map.ts`; `settingsReader()` in `src/main/local-models/sources.ts`
+- **The Model Map (Agent, Housekeeping and Refusal models):** `readModelMap()`, `refusalListProblem()`, `resolveTaskProvider()`, `resolveSlotProvider()`, `parseModelMapSlotSpec()`, `modelMapSlotProblem()` in `src/shared/local-models/model-map.ts`; `settingsReader()` in `src/main/local-models/sources.ts`
 - **Naming a Local Models source for a person:** `localModelAssignmentSourceLabel(assignment, endpoints)` in `src/shared/local-models/tasks.ts` (catalog display name, or `<model> on <endpoint name>`; `null` for `off` and the Model Map slots; a task router `source` has the same shape and is labeled through it too)
 - **An agent's Local Models gateway (per-agent proxy URL):** `agentGatewaySupport()`, `parseGatewayUrl()`, `isLoopbackGatewayUrl()`, `resolveAgentGateway()`, `gatewayEnvVarsFor()`, `parseGatewayUrlEdit()` in `src/shared/local-models/gateway.ts`; applied by `buildAgentLaunchPlan({ gateway })`
 - **OpenCode's inline config document (`OPENCODE_CONFIG_CONTENT`):** `withOpenCodeGateway()`, `withOpenCodeProvider()`, `parseOpenCodeConfig()`, `OPENCODE_CONFIG_ENV_VAR` in `src/shared/local-models/opencode-config.ts`
@@ -134,8 +156,9 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The global proxy default (new agents, followers, overrides):** `chooseTokenProxyDefault()`, `syncAgentsToTokenProxyDefault()`, `followTokenProxyDefault()`, `applyDefaultAgentTokenProxy()` in `src/renderer/services/agentGateway.ts`; `followsTokenProxyDefault()` in `token-proxy.ts`
 - **What the token proxy carried, saved and shortened:** `recordTokenProxyRequest()`, `proxyRequestFromLog()`, `readTokenProxyUsage()` in `src/main/local-models/proxy/request-stats.ts`; `getTokenProxyReport()`, `readTokenProxyBlock()` in `proxy/service.ts`; table `proxy_requests` via `src/main/stats/proxy-requests.ts`
 - **Whether token proxy compression pays (the holdout test):** `createHoldoutEnrollment()`, `conversationKey()` in `src/main/local-models/proxy/holdout.ts`; `compareProxyHoldout()`, `describeHoldoutResult()` in `src/shared/local-models/token-proxy-holdout.ts`; `getProxyHoldout()` in `src/main/stats/proxy-holdout.ts`
+- **What the token proxy saved in money (net savings):** `sumProxyNetSavings()`, `ProxyNetSavings` in `src/shared/local-models/token-proxy-savings.ts`; `getProxyNetSavings()` in `src/main/stats/proxy-net-savings.ts`
 - **How sure a token proxy figure is:** `proxyFigure()`, `addProxyFigures()`, `proxyBlockCountsProblem()`, `proxyProviderClassReading()` in `src/shared/local-models/token-proxy.ts`; `ProxyFigure`, `ProxyBlockCounts` in `src/shared/stats-types.ts`; `getProxyEffectiveness()` in `src/main/stats/proxy-effectiveness.ts`
-- **Saying the token proxy report (CLI, Settings, dashboard):** `describeProxyEffectiveness()`, `describeProxyHandling()`, `describeProxyAlgorithmCohort()`, `describeProviderUsage()`, `describeProxyRecovery()`, `describeProxyTrend()` in `src/shared/local-models/token-proxy-report.ts`
+- **Saying the token proxy report (CLI, Settings, dashboard):** `describeProxyEffectiveness()`, `describeProxyHandling()`, `describeProxyAlgorithmCohort()`, `describeProviderUsage()`, `describeProxyRecovery()`, `describeProxyTrend()`, `describeProxyNetSavings()` in `src/shared/local-models/token-proxy-report.ts`
 - **Saying what the token proxy could have shortened (read opportunities):** `describeProxyOpportunities()`, `describeOpportunityPreview()`, `describeOpportunityIdentity()` in `src/shared/local-models/token-proxy-report.ts`
 - **Showing what the token proxy observed (recovery counts, read opportunities):** `<TokenProxyObservations>`, `<ProxyReportLines>` in `src/renderer/components/shared/`
 - **Drawing a token proxy range on the Models tab (trend axis, request splits):** `proxyTrendView()`, `proxyModeSlices()`, `proxyRouteSlices()` in `src/renderer/components/UsageDashboard/ModelUsage/modelUsageView.ts`
@@ -199,6 +222,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Writing the A Cappella settings blob from the renderer:** `patchVoiceSettingsSection(section, patch)`, `readVoiceSettingsBlob()`, `ACAPPELLA_SETTINGS_KEY` in `src/renderer/services/voiceSettings.ts`
 - **VoiceStudio source configuration:** `readVoiceStudioConfig()`, `voiceStudioConfigProblem()`, `normalizeVoiceStudioConfig()` in `src/shared/acappella/voice-studio.ts`; `VoiceStudioClient` in `src/main/acappella/providers/local/voice-studio-tts.ts`
 - **The voice send phrases (the spoken "send it"):** `DEFAULT_SEND_PHRASES`, `parseSendPhrases()`, `formatSendPhrases()`, `isLegacyDefaultSendPhrases()` in `src/shared/acappella/voice-controls.ts`; matched by `matchSendPhrase()` in `src/main/acappella/speech/send-phrase.ts`; edited in the HUD's send panel
+- **Hearing and speaking for a paired app, with no voice session (device speech):** `DeviceSpeechService`, `getDeviceSpeech()` in `src/main/acappella/device-speech.ts`; `createSpeechProvider()`, `oneShotSpeechSettings()` in `src/main/acappella/providers/provider-registry.ts`
 - **Which agent a voice session is bound to:** `voiceScopeAgentId(scope)` in `src/shared/acappella/document-scope.ts`, alongside `isDocumentScope()`, `documentScopeName()` and `applyDocumentScope()`
 - **Binding a voice session to Quick Chat (locked):** `QUICK_CHAT_VOICE_SCOPE`, `isQuickChatScope()`, `scopeRebindBlocker()` in `src/shared/acappella/quick-chat-scope.ts`; `dispatchToQuickChat()` in `src/main/acappella/dispatch/quick-chat-dispatch.ts`; `useQuickChatVoice()` in `src/renderer/hooks/voice/`
 - **Rewriting part of a JSON text without re-printing the rest:** `parseJsonSpans()`, `memberOf()`, `stringValue()`, `isNullSpan()`, `spliceSpans()` in `src/main/local-models/proxy/json-spans.ts` (`JSON.parse` + `JSON.stringify` re-spells escapes, reorders integer-like keys and rounds integers past 2^53)

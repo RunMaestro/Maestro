@@ -8,6 +8,7 @@ import {
 	parseHostSignInCommand,
 	parseSignInTarget,
 	parseSignInTargets,
+	readAccountList,
 	readSignInCheck,
 	type SignInTarget,
 } from '../../shared/hostSignIn';
@@ -153,6 +154,18 @@ describe('readSignInCheck', () => {
 			hostOutput(['ran-0 /c\nLogged in', 'ran-0 /c'], false)
 		).map((status) => status.state);
 		expect(states).toEqual(['signed-in', 'unknown', 'unknown']);
+	});
+});
+
+describe('readAccountList', () => {
+	it('reads the names between the noise a login shell prints', () => {
+		const output = 'Welcome\r\n@@maestro-account .claude\r\n@@maestro-account end\r\n';
+		expect(readAccountList(output)).toEqual(new Set(['.claude']));
+	});
+
+	it('is no answer when the host stopped early', () => {
+		expect(readAccountList('@@maestro-account .claude\n')).toBeNull();
+		expect(readAccountList('')).toBeNull();
 	});
 });
 

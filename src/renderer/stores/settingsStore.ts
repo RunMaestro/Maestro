@@ -60,8 +60,10 @@ import {
 	type ModelMap,
 } from '../../shared/local-models/model-map';
 import {
+	asDeclinedStepMode,
 	asRefusalContextMode,
 	DEFAULT_REFUSAL_CONTEXT_MODE,
+	type DeclinedStepMode,
 	type RefusalContextMode,
 } from '../../shared/refusalSideStep';
 import { parseHarnessTierDefaults, type HarnessTierDefaults } from '../../shared/modelTiers';
@@ -379,6 +381,7 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 	autoSelectProvider: true,
 	defaultLookbackDays: 7,
 	defaultMode: 'rich',
+	includeComputerHistory: false,
 };
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache
@@ -708,7 +711,7 @@ const corePersistedSettings = createPersistedSettings({
 	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
-	/** Ask the Refusal model when a chat model refuses (`shared/refusalSideStep.ts`). */
+	/** Ask the Refusal models in order when a chat model refuses (`shared/refusalSideStep.ts`). */
 	refusalSideStepEnabled: false,
 	/** The token proxy's holdout test (`shared/local-models/token-proxy-holdout.ts`). */
 	tokenProxyHoldout: false,
@@ -716,7 +719,11 @@ const corePersistedSettings = createPersistedSettings({
 	refusalSideStepContext: persistedSetting<RefusalContextMode>(DEFAULT_REFUSAL_CONTEXT_MODE, {
 		sanitize: asRefusalContextMode,
 	}),
-	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal model. */
+	/** Offer a step a reply declined, or ask for it at once (`shared/refusalSideStep.ts`). */
+	refusalDeclinedStep: persistedSetting<DeclinedStepMode>('offer', {
+		sanitize: asDeclinedStepMode,
+	}),
+	/** Model Map: the Agent and Housekeeping models System Two tasks point at, and the Refusal models in order. */
 	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
 		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,
 	}),
@@ -768,7 +775,7 @@ const corePersistedSettings = createPersistedSettings({
 		sanitize: (value) => value.slice(0, 2000),
 	}),
 	autoRunDisabled: false,
-	// The finished-run programme opens by itself ("Don't show this again" turns it off).
+	// The finished-run programme opens by itself ("Don't show these again" turns it off).
 	autoRunProgrammeAutoOpen: persistedSetting(true, { hydrate: asBoolean }),
 	dotfilesToggleHidden: false,
 	autoRunInactivityTimeoutMin: persistedSetting(240, {
@@ -2101,6 +2108,22 @@ export async function loadAllSettings(): Promise<void> {
 		// Mark settings as loaded even if there was an error (use defaults)
 		useSettingsStore.setState({ settingsLoaded: true });
 	}
+}
+
+/**
+ * Resolves once the first settings load has finished (at once if it already
+ * has). For startup code that runs in parallel with {@link loadAllSettings} and
+ * must not act on the store's initial values. A failed load also settles it.
+ */
+export function whenSettingsLoaded(): Promise<void> {
+	if (useSettingsStore.getState().settingsLoaded) return Promise.resolve();
+	return new Promise((resolve) => {
+		const unsubscribe = useSettingsStore.subscribe((state) => {
+			if (!state.settingsLoaded) return;
+			unsubscribe();
+			resolve();
+		});
+	});
 }
 
 /**

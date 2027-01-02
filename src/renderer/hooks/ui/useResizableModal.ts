@@ -5,7 +5,8 @@ import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { clampModalSize, resolveModalSize } from '../../utils/modalSizing';
 import { useEventListener } from '../utils/useEventListener';
 
-export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+export type ModalResizeCorner = 'ne' | 'se' | 'sw' | 'nw';
+export type ModalResizeDirection = 'n' | 'e' | 's' | 'w' | ModalResizeCorner;
 
 /**
  * Which point of the surface stays put while it resizes.

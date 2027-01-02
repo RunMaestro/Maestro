@@ -58,6 +58,9 @@ import type {
 	TtsProvider,
 	VoiceConverseContext,
 } from '../src/shared/acappella/providers';
+import { ElevenLabsTtsProvider } from '../src/main/acappella/providers/hosted/elevenlabs-tts';
+import type { HostedFetch } from '../src/main/acappella/providers/hosted/http';
+import { OpenAiBrainProvider } from '../src/main/acappella/providers/hosted/openai-brain';
 import type { RouteDecision } from '../src/shared/acappella/route-decision';
 
 // ---------------------------------------------------------------------------
@@ -174,6 +177,15 @@ const FIXTURES: Fixture[] = [
 		].join('\n'),
 	},
 	{
+		key: 'short-report',
+		label: 'A short report, rewritten for the ear',
+		text: [
+			'Fixed the refresh path in `src/auth/middleware.ts` and `src/auth/session.ts`.',
+			'- the token check compared against the request clock, which drifts',
+			'- it now compares against the high-water mark, which only moves forward',
+		].join('\n'),
+	},
+	{
 		key: 'confirmation',
 		label: 'A one-line confirmation',
 		text: 'Yes, the tests pass.',
@@ -189,7 +201,8 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * A Brain that writes a plausible spoken rewrite at the profile's declared rate.
+ * A Brain that writes a plausible spoken rewrite at the profile's declared rate,
+ * handed over whole, as the assigned local Brain does.
  *
  * The content is fixed rather than generated: this harness measures WHEN words
  * arrive, and a model deciding what to say would make two runs incomparable. The
@@ -219,7 +232,6 @@ function stubBrain(profile: Profile): BrainProvider {
 			for await (const delta of write(agentText, context)) whole += delta;
 			return whole.trim();
 		},
-		converseStream: write,
 	};
 }
 
@@ -227,7 +239,7 @@ function stubBrain(profile: Profile): BrainProvider {
 function rewriteFor(agentText: string): string {
 	if (agentText.length < 200) return 'Yes, everything passes.';
 	return (
-		'Done, I fixed the auth bug and it turned out to be a stale token check. ' +
+		'I fixed the auth bug, and it turned out to be a stale token check in the refresh path. ' +
 		'Everything passes now.'
 	);
 }
@@ -258,6 +270,69 @@ function stubTts(profile: Profile): TtsProvider {
 	};
 }
 
+/**
+ * The providers one profile runs.
+ *
+ * Hosted runs the REAL provider classes over a simulated network, because what a
+ * provider does with overlapping requests and streamed answers is part of what is
+ * measured. Stubs that streamed and overlapped hid that the shipped classes did
+ * neither: they waited for the whole rewrite, and a second request in flight ended
+ * the first.
+ */
+function providersFor(profile: Profile): { brain: BrainProvider; tts: TtsProvider } {
+	if (profile.key !== 'hosted') return { brain: stubBrain(profile), tts: stubTts(profile) };
+	const readCredential = () => 'simulated-key-never-sent';
+	return {
+		brain: new OpenAiBrainProvider({ readCredential, fetchImpl: simulatedOpenAi(profile) }),
+		tts: new ElevenLabsTtsProvider({ readCredential, fetchImpl: simulatedElevenLabs(profile) }),
+	};
+}
+
+/** Wait as a socket would: the caller's abort ends it. */
+async function networkSleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+	await sleep(ms);
+	if (signal?.aborted) throw new Error('aborted');
+}
+
+/** Chat completions, streamed when the request asks for it and whole when it does not. */
+function simulatedOpenAi(profile: Profile): HostedFetch {
+	return async (_url, init) => {
+		const request = JSON.parse(String(init?.body)) as {
+			stream?: boolean;
+			messages: { content: string }[];
+		};
+		const words = rewriteFor(request.messages.at(-1)?.content ?? '').split(' ');
+		await networkSleep(profile.brainFirstTokenMs, init?.signal);
+
+		if (!request.stream) {
+			await networkSleep(words.length * profile.brainTokenMs, init?.signal);
+			return Response.json({ choices: [{ message: { content: words.join(' ') } }] });
+		}
+		const encoder = new TextEncoder();
+		return new Response(
+			new ReadableStream<Uint8Array>({
+				async start(stream) {
+					for (const word of words) {
+						const event = { choices: [{ delta: { content: `${word} ` } }] };
+						stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+						await sleep(profile.brainTokenMs);
+					}
+					stream.enqueue(encoder.encode('data: [DONE]\n\n'));
+					stream.close();
+				},
+			})
+		);
+	};
+}
+
+function simulatedElevenLabs(profile: Profile): HostedFetch {
+	return async (_url, init) => {
+		const { text } = JSON.parse(String(init?.body)) as { text: string };
+		await networkSleep(profile.ttsBaseMs + text.length * profile.ttsPerCharMs, init?.signal);
+		return new Response(new Uint8Array(320));
+	};
+}
+
 // ---------------------------------------------------------------------------
 // One measured turn
 // ---------------------------------------------------------------------------
@@ -279,6 +354,8 @@ interface TurnResult {
 	maxGapMs: number;
 	meanGapMs: number;
 	sentences: number;
+	/** Reported as spoken with no audio behind them. Anything but 0 is a fault. */
+	silent: number;
 	/** The rewrite reached the model, or was passed through untouched. */
 	translated: boolean;
 	/**
@@ -309,7 +386,7 @@ async function measureTurn(
 ): Promise<TurnResult> {
 	const source = new EventEmitter();
 	const processSessionId = buildProcessSessionId(AGENT_SESSION_ID, TAB_ID);
-	const brain = stubBrain(profile);
+	const { brain, tts } = providersFor(profile);
 	const translator = new ConversationalTranslator({ brain });
 
 	/** When each sentence's audio existed, relative to the agent's first token. */
@@ -325,35 +402,40 @@ async function measureTurn(
 	const statusSentences = new Set<string>();
 	let startedAt = 0;
 
+	let reported = 0;
 	const scheduler = new SpeechScheduler({
-		tts: stubTts(profile),
+		tts,
 		onStart: () => {},
-		onSentence: (event) =>
+		onSentence: () => {
+			reported += 1;
+		},
+		// Stamped on the audio, not on the sentence: only one of them is a sound.
+		onChunk: (chunk) =>
 			available.push({
-				text: event.text,
+				text: chunk.text,
 				at: Date.now() - startedAt,
-				status: statusSentences.has(event.text),
+				status: statusSentences.has(chunk.text),
 			}),
 		onEnd: () => {},
 	});
 
-	const translations: Promise<void>[] = [];
+	// One chunk at a time and in order, as the session's own chain runs them.
+	let translations = Promise.resolve();
 	const tap = createAgentOutputTap({
 		source,
 		onChunk: (chunk) => {
-			translations.push(
-				(async () => {
-					for await (const sentence of translator.translate({
-						agentSessionId: chunk.agentSessionId,
-						tabId: chunk.tabId,
-						text: chunk.text,
-						kind: chunk.kind,
-					})) {
-						if (chunk.kind === 'status') statusSentences.add(sentence);
-						scheduler.pushSentence(sentence);
-					}
-				})()
-			);
+			translations = translations.then(async () => {
+				for await (const sentence of translator.translate({
+					agentSessionId: chunk.agentSessionId,
+					tabId: chunk.tabId,
+					text: chunk.text,
+					kind: chunk.kind,
+					openAtPause: scheduler.isDry,
+				})) {
+					if (chunk.kind === 'status') statusSentences.add(sentence);
+					scheduler.pushSentence(sentence);
+				}
+			});
 		},
 	});
 
@@ -367,12 +449,15 @@ async function measureTurn(
 	// Every rewrite that the tap started has to finish before the run can be
 	// closed, or the scheduler would end on a gap in the translation rather than
 	// on the end of the reply.
-	await Promise.all(translations);
+	await translations;
 	scheduler.close();
 	await scheduler.drained();
 	tap.dispose();
 
-	return summarise(available, translator.stats.translations > 0);
+	return {
+		...summarise(available, translator.stats.translations > 0),
+		silent: reported - available.length,
+	};
 }
 
 /**
@@ -422,7 +507,7 @@ async function writeAgentOutput(
 function summarise(
 	available: { text: string; at: number; status: boolean }[],
 	translated: boolean
-): TurnResult {
+): Omit<TurnResult, 'silent'> {
 	const stamps = available.map((entry) => ({
 		at: entry.at,
 		chars: entry.text.length,
@@ -472,6 +557,7 @@ interface Row {
 	maxGapMs: number;
 	meanGapMs: number;
 	sentences: number;
+	silent: number;
 	translated: boolean;
 	/** First run's stamps, for diagnosing a gap rather than just reporting one. */
 	stamps: { at: number; chars: number; status: boolean }[];
@@ -479,6 +565,7 @@ interface Row {
 
 interface Options {
 	profiles: Profile[];
+	fixtures: Fixture[];
 	runs: number;
 	json: boolean;
 }
@@ -487,7 +574,7 @@ async function run(options: Options): Promise<void> {
 	const rows: Row[] = [];
 
 	for (const profile of options.profiles) {
-		for (const fixture of FIXTURES) {
+		for (const fixture of options.fixtures) {
 			for (const arm of ['streamed', 'buffered'] as const) {
 				const results: TurnResult[] = [];
 				for (let i = 0; i < options.runs; i++) {
@@ -502,6 +589,7 @@ async function run(options: Options): Promise<void> {
 					maxGapMs: median(results.map((r) => r.maxGapMs)),
 					meanGapMs: median(results.map((r) => r.meanGapMs)),
 					sentences: results[0].sentences,
+					silent: results[0].silent,
 					translated: results[0].translated,
 					stamps: results[0].stamps,
 				});
@@ -534,15 +622,15 @@ function report(options: Options, rows: Row[]): void {
 		console.log(profile.label);
 		console.log('');
 		console.log(
-			'| Fixture | Arm | First sound | First word of the answer | Max gap | Sentences | Rewrite |'
+			'| Fixture | Arm | First sound | First word of the answer | Max gap | Sentences | Silent | Rewrite |'
 		);
 		console.log(
-			'| ------- | --- | ----------- | ------------------------ | ------- | --------- | ------- |'
+			'| ------- | --- | ----------- | ------------------------ | ------- | --------- | ------ | ------- |'
 		);
 		for (const row of rows.filter((candidate) => candidate.profile === profile.key)) {
 			console.log(
 				`| ${row.fixture} | ${row.arm} | ${row.firstSpokenWordMs} ms | ` +
-					`${row.firstAnswerWordMs} ms | ${row.maxGapMs} ms | ${row.sentences} | ` +
+					`${row.firstAnswerWordMs} ms | ${row.maxGapMs} ms | ${row.sentences} | ${row.silent} | ` +
 					`${row.translated ? 'model' : 'passthrough'} |`
 			);
 		}
@@ -550,7 +638,7 @@ function report(options: Options, rows: Row[]): void {
 
 	console.log('');
 	for (const profile of options.profiles) {
-		for (const fixture of FIXTURES) {
+		for (const fixture of options.fixtures) {
 			const streamed = find(rows, profile.key, fixture.key, 'streamed');
 			const buffered = find(rows, profile.key, fixture.key, 'buffered');
 			if (!streamed || !buffered) continue;
@@ -582,6 +670,7 @@ function find(rows: Row[], profile: string, fixture: string, arm: Row['arm']): R
 
 function parseArgs(argv: string[]): Options {
 	let profileKey = 'both';
+	let fixtureKey: string | null = null;
 	// One by default. A cell's cost is dominated by declared sleeps rather than by
 	// machine load, so repeats buy little, and a fixture that takes half a minute
 	// to write makes three of everything a five minute wait.
@@ -591,6 +680,7 @@ function parseArgs(argv: string[]): Options {
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === '--profile') profileKey = argv[++i];
+		else if (arg === '--fixture') fixtureKey = argv[++i];
 		else if (arg === '--runs') runs = Number(argv[++i]);
 		else if (arg === '--json') json = true;
 		else throw new Error(`Unknown option: ${arg}`);
@@ -599,9 +689,11 @@ function parseArgs(argv: string[]): Options {
 	const profiles =
 		profileKey === 'both' ? PROFILES : PROFILES.filter((profile) => profile.key === profileKey);
 	if (profiles.length === 0) throw new Error(`Unknown profile: ${profileKey}`);
+	const fixtures = FIXTURES.filter((fixture) => !fixtureKey || fixture.key === fixtureKey);
+	if (fixtures.length === 0) throw new Error(`Unknown fixture: ${fixtureKey}`);
 	if (!Number.isFinite(runs) || runs < 1) throw new Error(`Runs must be at least 1`);
 
-	return { profiles, runs, json };
+	return { profiles, fixtures, runs, json };
 }
 
 run(parseArgs(process.argv.slice(2))).catch((error: Error) => {

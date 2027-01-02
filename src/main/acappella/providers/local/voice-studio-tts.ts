@@ -17,8 +17,8 @@ import type {
 	TtsProvider,
 	TtsSpeakOptions,
 } from '../../../../shared/acappella/providers';
-import { splitIntoSpokenSentences } from '../../../../shared/acappella/sentences';
 import { fetchWithTimeout } from '../../../utils/fetchWithTimeout';
+import { SpeechRuns } from '../speech-runs';
 
 type VoiceStudioFetch = typeof fetchWithTimeout;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -250,8 +250,8 @@ export class VoiceStudioTtsProvider implements TtsProvider {
 	readonly id = VOICE_STUDIO_TTS_PROVIDER_ID;
 	readonly label = 'VoiceStudio (local voices)';
 	readonly tier = 'local' as const;
-	private run = 0;
-	private inFlight: AbortController | null = null;
+	/** The service refuses a second render while one is running. */
+	private readonly runs = new SpeechRuns({ oneAtATime: true });
 	constructor(private readonly client: VoiceStudioClient) {}
 
 	async listVoices(): Promise<VoiceStudioProfile[]> {
@@ -259,56 +259,24 @@ export class VoiceStudioTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		this.cancel();
-		return this.stream(splitIntoSpokenSentences(text), options, this.run);
+		let profileId: string | undefined;
+		return this.runs.speak(text, options, async (sentence, { signal }) => {
+			profileId ??= await this.resolveProfile(options.voiceId, signal);
+			return this.client.synthesize(sentence, profileId, options.rate, signal);
+		});
 	}
 
 	cancel(): void {
-		this.run++;
-		this.inFlight?.abort();
-		this.inFlight = null;
+		this.runs.cancel();
 	}
 
-	private async *stream(
-		sentences: string[],
-		options: TtsSpeakOptions,
-		run: number
-	): AsyncGenerator<TtsChunk> {
-		if (!sentences.length || run !== this.run) return;
-		const controller = new AbortController();
-		this.inFlight = controller;
-		try {
-			const profiles = await this.client.profiles(controller.signal);
-			if (run !== this.run) return;
-			const matches = profiles.filter(({ name }) => name === options.voiceId);
-			if (matches.length !== 1)
-				throw failure(
-					'unavailable',
-					'Choose a unique VoiceStudio profile in A Cappella > Voice Output. Profiles are selected by name.'
-				);
-			for (let index = 0; index < sentences.length; index++) {
-				if (run !== this.run) return;
-				const audio = await this.client.synthesize(
-					sentences[index],
-					matches[0].id,
-					options.rate,
-					controller.signal
-				);
-				if (run !== this.run) return;
-				yield {
-					utteranceId: options.utteranceId,
-					index,
-					text: sentences[index],
-					format: 'pcm16',
-					...audio,
-				};
-			}
-		} catch (error) {
-			if (run !== this.run) return;
-			throw error;
-		} finally {
-			controller.abort();
-			if (this.inFlight === controller) this.inFlight = null;
-		}
+	private async resolveProfile(name: string | undefined, signal: AbortSignal): Promise<string> {
+		const matches = (await this.client.profiles(signal)).filter((profile) => profile.name === name);
+		if (matches.length !== 1)
+			throw failure(
+				'unavailable',
+				'Choose a unique VoiceStudio profile in A Cappella > Voice Output. Profiles are selected by name.'
+			);
+		return matches[0].id;
 	}
 }

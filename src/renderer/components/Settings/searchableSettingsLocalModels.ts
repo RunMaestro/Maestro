@@ -523,11 +523,15 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 	{
 		id: 'local-models-refusal-side-step',
 		...inPanel('system-two'),
-		label: 'Side-step refusals',
+		label: 'Refusal handling: Side-step refusals',
 		description:
-			'When a model refuses a chat message, delete it with the refusal, ask the Refusal model, then continue on your own model. Choose whether it gets the whole conversation or only the relevant part',
+			'When a model refuses a chat message, delete it with the refusal, ask your Refusal models in order, then continue on your own model. Choose the models and their order, and whether they get the whole conversation or only the relevant part',
 		keywords: [
 			'refusal',
+			'refusal model',
+			'refusal models',
+			'refusal handling',
+			'order',
 			'refuse',
 			'refused',
 			'side-step',
@@ -551,12 +555,11 @@ export const LOCAL_MODELS_SETTINGS: SearchableSetting[] = [
 		...inPanel('system-two'),
 		label: 'Model Map',
 		description:
-			'Choose the Agent model and the Housekeeping model that tasks like tab naming, summaries and AI command mode point at, and the Refusal model: a provider, local text model, or endpoint',
+			'Choose the Agent model and the Housekeeping model that tasks like tab naming, summaries and AI command mode point at: a provider, local text model, or endpoint',
 		keywords: [
 			'model map',
 			'agent model',
 			'housekeeping model',
-			'refusal model',
 			'housekeeping',
 			'map',
 			'utility',

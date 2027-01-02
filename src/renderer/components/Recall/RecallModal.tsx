@@ -110,6 +110,7 @@ import {
 	RECALL_PREVIEW_BOUNDS,
 	RECALL_PREVIEW_WIDTH_KEY,
 	layoutRecallColumns,
+	shouldInlineRecallTimeline,
 } from './recallColumns';
 
 interface RecallModalProps {
@@ -507,6 +508,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		scope === 'all' &&
 		timeWindow === null;
 	const showResults = !showHome && !matchesNothing;
+	const inlineTimeline =
+		showResults && !studio && shouldInlineRecallTimeline(bodyWidth, columns.previewWidth);
 	const timeline = useMemo(() => buildRecallTimeline(result.timeline), [result.timeline]);
 
 	// One list: in All, up to three tab hits (and a row that shows the rest) above
@@ -833,63 +836,78 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		>
 			<div
 				ref={searchBarRef}
-				className="flex items-center gap-3 px-4 py-3 border-b shrink-0"
+				className="flex items-stretch border-b shrink-0"
 				style={{ borderColor: theme.colors.border }}
+				data-testid="recall-search-bar"
 			>
-				<ScanSearch className="w-5 h-5 shrink-0" style={{ color: theme.colors.textDim }} />
-				<input
-					ref={inputRef}
-					value={query}
-					onChange={(e) => changeQuery(e.target.value)}
-					onKeyDown={onInputKeyDown}
-					placeholder={semanticActive ? 'Describe what you are looking for' : searchPrompt}
-					aria-label={searchPrompt}
-					data-testid="recall-input"
-					className="flex-1 min-w-0 bg-transparent outline-none text-base select-text"
-					style={{ color: theme.colors.textMain }}
-				/>
-				{semanticReady && (
-					<SemanticSearchToggle
-						theme={theme}
-						active={semanticActive}
-						onToggle={() => {
-							toggleSemanticMode();
-							inputRef.current?.focus();
+				<div className="flex flex-1 min-w-0 items-center gap-3 px-4 py-3">
+					<ScanSearch className="w-5 h-5 shrink-0" style={{ color: theme.colors.textDim }} />
+					<input
+						ref={inputRef}
+						value={query}
+						onChange={(e) => changeQuery(e.target.value)}
+						onKeyDown={onInputKeyDown}
+						placeholder={semanticActive ? 'Describe what you are looking for' : searchPrompt}
+						aria-label={searchPrompt}
+						data-testid="recall-input"
+						className="flex-1 min-w-0 bg-transparent outline-none text-base select-text"
+						style={{ color: theme.colors.textMain }}
+					/>
+					{semanticReady && (
+						<SemanticSearchToggle
+							theme={theme}
+							active={semanticActive}
+							onToggle={() => {
+								toggleSemanticMode();
+								inputRef.current?.focus();
+							}}
+							testId="recall-semantic-toggle"
+						/>
+					)}
+					{/* Case and patterns have nothing to act on in a search by meaning. */}
+					<button
+						type="button"
+						disabled={semanticActive}
+						onMouseDown={keepCaretInSearchBox}
+						onClick={toggleCaseSensitive}
+						title="Match case (Opt+Cmd+C)"
+						aria-pressed={caseSensitive}
+						className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
+						style={{
+							color: caseSensitive ? theme.colors.accent : theme.colors.textDim,
+							backgroundColor: caseSensitive ? theme.colors.accentDim : undefined,
 						}}
-						testId="recall-semantic-toggle"
+					>
+						<CaseSensitive className="w-4 h-4" />
+					</button>
+					<button
+						type="button"
+						disabled={semanticActive}
+						onMouseDown={keepCaretInSearchBox}
+						onClick={toggleRegexMode}
+						title="Regular expression (Opt+Cmd+R)"
+						aria-pressed={regexMode}
+						className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
+						style={{
+							color: regexMode ? theme.colors.accent : theme.colors.textDim,
+							backgroundColor: regexMode ? theme.colors.accentDim : undefined,
+						}}
+					>
+						<Regex className="w-4 h-4" />
+					</button>
+				</div>
+				{inlineTimeline && (
+					<RecallTimeline
+						model={timeline}
+						window={timeWindow}
+						onChange={setTimeWindow}
+						readout={countText}
+						theme={theme}
+						inline
+						width={columns.previewWidth}
+						onControlMouseDown={keepCaretInSearchBox}
 					/>
 				)}
-				{/* Case and patterns have nothing to act on in a search by meaning. */}
-				<button
-					type="button"
-					disabled={semanticActive}
-					onMouseDown={keepCaretInSearchBox}
-					onClick={toggleCaseSensitive}
-					title="Match case (Opt+Cmd+C)"
-					aria-pressed={caseSensitive}
-					className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
-					style={{
-						color: caseSensitive ? theme.colors.accent : theme.colors.textDim,
-						backgroundColor: caseSensitive ? theme.colors.accentDim : undefined,
-					}}
-				>
-					<CaseSensitive className="w-4 h-4" />
-				</button>
-				<button
-					type="button"
-					disabled={semanticActive}
-					onMouseDown={keepCaretInSearchBox}
-					onClick={toggleRegexMode}
-					title="Regular expression (Opt+Cmd+R)"
-					aria-pressed={regexMode}
-					className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
-					style={{
-						color: regexMode ? theme.colors.accent : theme.colors.textDim,
-						backgroundColor: regexMode ? theme.colors.accentDim : undefined,
-					}}
-				>
-					<Regex className="w-4 h-4" />
-				</button>
 			</div>
 			{showHome && (
 				<RecallHome
@@ -914,13 +932,14 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 					{status}
 				</div>
 			)}
-			{showResults && !studio && (
+			{showResults && !studio && !inlineTimeline && (
 				<RecallTimeline
 					model={timeline}
 					window={timeWindow}
 					onChange={setTimeWindow}
 					readout={countText}
 					theme={theme}
+					onControlMouseDown={keepCaretInSearchBox}
 				/>
 			)}
 			{showResults && (

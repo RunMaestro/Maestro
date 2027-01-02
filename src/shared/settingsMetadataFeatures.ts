@@ -181,13 +181,14 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	directorNotesSettings: {
 		description:
-			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state.",
+			"Director's Notes settings: provider (or auto-select), lookback window, default reading mode, optional ideal end state, and includeComputerHistory (let the AI Overview read Computer History digests; off by default).",
 		type: 'object',
 		default: {
 			provider: 'claude-code',
 			autoSelectProvider: true,
 			defaultLookbackDays: 7,
 			defaultMode: 'rich',
+			includeComputerHistory: false,
 		},
 		category: 'advanced',
 	},

@@ -33,6 +33,7 @@ import {
 	Link2,
 	Network,
 	PanelLeftClose,
+	MonitorDown,
 	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
@@ -72,7 +73,6 @@ import { getConnectingColor } from '../../utils/theme';
 import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
-import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -96,11 +96,14 @@ import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { getModalActions, modalOpener, useModalStore } from '../../stores/modalStore';
+import { openCommandPalette } from '../../services/commandPalette';
 import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
 import { StudioStatusMark, StudioStatusSummary } from './StudioStatus';
 import { StudioAttention, visibleAttention } from './StudioAttention';
+import { StudioPulse } from './StudioPulse';
 import { StudioRow } from './StudioRow';
+import { usePianolaWatchedIds } from '../../services/pianolaDriving';
 import { STUDIO_STATUS_WORDS, studioStatusIn } from '../../utils/studioStatus';
 import {
 	useListHeld,
@@ -123,6 +126,8 @@ import { AgentModalButton } from '../AgentModal/AgentModalButton';
 import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
 import { requestUnlinkStation } from '../LinkStationModal';
+import { isLocalHostStationId } from '../../../shared/hostAttach';
+import { requestTakeOverFromHost, TAKE_OVER_FROM_HOST_LABEL } from '../../services/attachedHost';
 import {
 	setStationGroupCollapsed,
 	stationRemoteOfGroup,
@@ -158,9 +163,6 @@ import {
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
-const LiveOverlayPanel = lazy(() =>
-	import('./LiveOverlayPanel').then((m) => ({ default: m.LiveOverlayPanel }))
-);
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
@@ -172,13 +174,14 @@ import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { requestPrefetchSession } from '../../services/webTranscriptCache';
-import { jumpToOpenRequest } from '../../services/agentNavigation';
+import { jumpToAgent, jumpToOpenRequest } from '../../services/agentNavigation';
 import { isMacOSPlatform } from '../../utils/platformUtils';
 import { TAB_BAR_HEIGHT_CSS_VAR } from '../../hooks/ui/useTabBarHeight';
 import { SIDE_PANEL_WIDTH_CSS_VAR } from '../../utils/sidePanelWidth';
 import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { StarredItem } from '../../hooks/session/useStarredItems';
+import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
@@ -212,6 +215,10 @@ import {
 	starredSectionPassesUnreadFilter,
 } from '../../utils/sidebarMembership';
 
+// Lucide art fills its box unevenly: a trophy is as tall as the box, the radio
+// waves two thirds of it. So each status icon has its own box size and stroke
+// width, which draw all of them about 12px tall with one line weight.
+
 /** One status icon in the open Left Bar's header, the same box as the bell. */
 const HEADER_ICON_CLASS =
 	'flex shrink-0 items-center rounded p-1 transition-colors hover:bg-white/10';
@@ -221,6 +228,9 @@ const HEADER_ICON_CLASS =
  */
 const STATUS_CELL_CLASS =
 	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10 [&_svg]:max-w-full';
+/** One status icon in Studio's header, open or collapsed. */
+const STUDIO_ICON_CLASS =
+	'flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -233,7 +243,6 @@ interface SessionListProps {
 	sortedSessions?: Session[];
 	navIndexMap?: Map<string, number>;
 	isLiveMode: boolean;
-	webInterfaceUrl: string | null;
 	showSessionJumpNumbers?: boolean;
 	visibleSessions?: Session[];
 
@@ -241,8 +250,6 @@ interface SessionListProps {
 	sidebarContainerRef?: React.RefObject<HTMLDivElement>;
 
 	// Domain handlers
-	toggleGlobalLive: () => Promise<void>;
-	restartWebServer: () => Promise<string | null>;
 	toggleGroup: (groupId: string) => void;
 	/** Park a group out of this list, or bring it back. */
 	toggleGroupHidden: (groupId: string) => void;
@@ -340,7 +347,11 @@ const AchievementBadgeButton = memo(function AchievementBadgeButton({
 			aria-label={label}
 			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
 		>
-			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{iconOnly ? (
+				<Trophy className="w-3.5 h-3.5" strokeWidth={2.3} />
+			) : (
+				<Trophy className="w-3 h-3" />
+			)}
 			{!iconOnly && <span>{level}</span>}
 		</button>
 	);
@@ -392,7 +403,7 @@ function SessionListInner(props: SessionListProps) {
 				{
 					connection: string;
 					transport?: 'ssh' | 'paired';
-					transportKind?: 'ssh' | 'tailscale' | 'lan' | 'cloudflare';
+					transportKind?: MirroredPeer['transportKind'];
 					temporary?: boolean;
 				}
 			>();
@@ -451,9 +462,6 @@ function SessionListInner(props: SessionListProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const leftSidebarWidthState = useSettingsStore((s) => s.leftSidebarWidth);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const persistentWebLink = useSettingsStore((s) => s.persistentWebLink);
-	const webInterfaceUseCustomPort = useSettingsStore((s) => s.webInterfaceUseCustomPort);
-	const webInterfaceCustomPort = useSettingsStore((s) => s.webInterfaceCustomPort);
 	const ungroupedCollapsed = useSettingsStore((s) => s.ungroupedCollapsed);
 	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
 	// The first settings load applies its whole snapshot in one write, so a
@@ -756,9 +764,6 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const setSessions = useSessionStore.getState().setSessions;
 	const setGroups = useSessionStore.getState().setGroups;
-	const setPersistentWebLink = useSettingsStore.getState().setPersistentWebLink;
-	const setWebInterfaceUseCustomPort = useSettingsStore.getState().setWebInterfaceUseCustomPort;
-	const setWebInterfaceCustomPort = useSettingsStore.getState().setWebInterfaceCustomPort;
 	const setUngroupedCollapsed = useSettingsStore.getState().setUngroupedCollapsed;
 	const setShowHiddenGroups = useSettingsStore.getState().setShowHiddenGroups;
 	const setLeftSidebarWidthState = useSettingsStore.getState().setLeftSidebarWidth;
@@ -772,9 +777,6 @@ function SessionListInner(props: SessionListProps) {
 		sortedSessions: sortedSessionsProp,
 		navIndexMap: navIndexMapProp,
 		isLiveMode,
-		webInterfaceUrl,
-		toggleGlobalLive,
-		restartWebServer,
 		toggleGroup,
 		toggleGroupHidden,
 		handleDragStart,
@@ -881,30 +883,6 @@ function SessionListInner(props: SessionListProps) {
 		[liveSessions, attentionCtx, groupChats, unreadGroupChatIds]
 	);
 	const [menuOpen, setMenuOpen] = useState(false);
-
-	// Live overlay state (extracted hook)
-	const {
-		liveOverlayOpen,
-		setLiveOverlayOpen,
-		liveOverlayRef,
-		cloudflaredInstalled,
-		cloudflaredChecked: _cloudflaredChecked,
-		tunnelStatus,
-		tunnelUrl,
-		tunnelError,
-		activeUrlTab,
-		setActiveUrlTab,
-		namedTunnel,
-		saveNamedTunnel,
-		stableLink,
-		changeStableLink,
-		https,
-		changeHttps,
-		copyFlash,
-		setCopyFlash,
-		handleTunnelToggle,
-		restartTunnel,
-	} = useLiveOverlay(isLiveMode);
 
 	const SessionMenu: React.ComponentType<StudioSessionMenuProps> = studio
 		? StudioSessionMenu
@@ -1133,21 +1111,16 @@ function SessionListInner(props: SessionListProps) {
 		{ target: document, enabled: menuOpen && !isPhone }
 	);
 
-	// Close overlays/menus with Escape key
+	// Close the menu with Escape key
 	useEventListener(
 		'keydown',
 		(e: Event) => {
 			const ke = e as KeyboardEvent;
 			if (ke.key !== 'Escape') return;
-			if (liveOverlayOpen) {
-				setLiveOverlayOpen(false);
-				ke.stopPropagation();
-			} else if (menuOpen) {
-				setMenuOpen(false);
-				ke.stopPropagation();
-			}
+			setMenuOpen(false);
+			ke.stopPropagation();
 		},
-		{ target: document, enabled: liveOverlayOpen || menuOpen }
+		{ target: document, enabled: menuOpen }
 	);
 
 	// Listen for tour UI actions to control hamburger menu state
@@ -1322,10 +1295,17 @@ function SessionListInner(props: SessionListProps) {
 	);
 	// Studio gathers the threads and agents that wait for a person above the list,
 	// from wherever they live: a project, a group, Pinned or under a parent.
+	// Threads actively watched by Pianola are owned by Pianola's Needs You inbox,
+	// so Studio excludes them from its Needs Your Input dock to avoid double-surfacing.
 	const { held: listHeld, handlers: listHoldHandlers } = useListHeld();
-	const attentionCandidates = useMemo(
+	const pianolaWatchedIds = usePianolaWatchedIds();
+	const pulseCandidates = useMemo(
 		() => (studio ? liveSessions.filter((s) => !isArchivedConversation(s)) : []),
 		[studio, liveSessions]
+	);
+	const attentionCandidates = useMemo(
+		() => pulseCandidates.filter((s) => s.isPianola || !pianolaWatchedIds.has(s.id)),
+		[pulseCandidates, pianolaWatchedIds]
 	);
 	const attentionItems = useStudioAttention(attentionCandidates, statusOf, listHeld);
 	const attentionKey = attentionItems.map(({ session }) => session.id).join();
@@ -1872,6 +1852,18 @@ function SessionListInner(props: SessionListProps) {
 		},
 		[setActiveSessionId]
 	);
+	// Pulse pills jump to an open permission request when one exists, or otherwise
+	// bring the thread's AI conversation on screen even if it was last on a file/terminal/browser tab.
+	const selectPulseThread = useCallback((id: string) => {
+		const otherWindow = getSessionWindowRef.current?.(id);
+		if (otherWindow) {
+			void window.maestro.windows.focusWindow(otherWindow.windowId);
+			return;
+		}
+		if (!jumpToOpenRequest(id)) {
+			jumpToAgent(id);
+		}
+	}, []);
 	const archiveStudioRow = useCallback((id: string) => void archiveConversation(id), []);
 	const restoreStudioRow = useCallback((id: string) => void unarchiveConversation(id), []);
 	const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -2410,9 +2402,10 @@ function SessionListInner(props: SessionListProps) {
 
 	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
 
-	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
-	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
-	// webserver the user's browser is currently connected to.
+	// Opens the Remote Control modal, from the header or the collapsed rail's
+	// status strip. It never switches the web interface by itself. Hidden in the
+	// web-desktop bundle, where switching it off would kill the webserver the
+	// user's browser is currently connected to.
 	const liveToggle = !isWebDesktop() && (
 		<div
 			className={
@@ -2420,19 +2413,11 @@ function SessionListInner(props: SessionListProps) {
 					? 'ml-2 relative z-10'
 					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
 			}
-			ref={liveOverlayRef}
 			data-tour="remote-control"
 			data-live={isLiveMode || undefined}
 		>
 			<button
-				onClick={() => {
-					if (!isLiveMode) {
-						void toggleGlobalLive();
-						setLiveOverlayOpen(true);
-					} else {
-						setLiveOverlayOpen(!liveOverlayOpen);
-					}
-				}}
+				onClick={() => useModalStore.getState().openModal('remoteControl')}
 				className={
 					studio
 						? `flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
@@ -2443,65 +2428,36 @@ function SessionListInner(props: SessionListProps) {
 						: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
 				}
 				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
-				title={
-					isLiveMode ? 'Web interface active - Click to show URL' : 'Click to enable web interface'
-				}
+				title={`Remote Control (web interface ${isLiveMode ? 'on' : 'off'})`}
 			>
 				{/* Static on purpose. Live mode is a standing state that can stay on
 				    for days, so a pulse here never stops and keeps the window
 				    producing frames for as long as it is on (a Nov 2026 field trace
 				    logged ~75 animation invalidations a second on this one icon).
 				    The green icon already says "live". */}
-				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
+				{studio ? (
+					<Radio className="w-3 h-3" />
+				) : (
+					<Radio className="w-[1.125rem] h-[1.125rem]" strokeWidth={1.8} />
+				)}
 				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
-
-			{/* LIVE Overlay with URL and QR Code */}
-			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-				<Suspense fallback={null}>
-					<LiveOverlayPanel
-						theme={theme}
-						webInterfaceUrl={webInterfaceUrl}
-						tunnelStatus={tunnelStatus}
-						tunnelUrl={tunnelUrl}
-						tunnelError={tunnelError}
-						cloudflaredInstalled={cloudflaredInstalled}
-						activeUrlTab={activeUrlTab}
-						setActiveUrlTab={setActiveUrlTab}
-						copyFlash={copyFlash}
-						setCopyFlash={setCopyFlash}
-						handleTunnelToggle={handleTunnelToggle}
-						persistentWebLink={persistentWebLink}
-						setPersistentWebLink={setPersistentWebLink}
-						webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-						webInterfaceCustomPort={webInterfaceCustomPort}
-						setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-						setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-						isLiveMode={isLiveMode}
-						toggleGlobalLive={toggleGlobalLive}
-						setLiveOverlayOpen={setLiveOverlayOpen}
-						restartWebServer={restartWebServer}
-						restartTunnel={restartTunnel}
-						namedTunnel={namedTunnel}
-						saveNamedTunnel={saveNamedTunnel}
-						stableLink={stableLink}
-						changeStableLink={changeStableLink}
-						https={https}
-						changeHttps={changeHttps}
-					/>
-				</Suspense>
-			)}
 		</div>
 	);
+
+	// The rail has room for three icons. The trophy yields to the two that wait
+	// for the user, as it does in a narrow header.
+	const railTrophy = !(liveToggle && agentModalCount > 0 && cueDecisionCount > 0);
 
 	// The same icons in the same order in the open header and the collapsed rail.
 	const statusIcons = !studio && (
 		<>
-			{(headerForm.trophy || !leftSidebarOpen) && (
+			{(leftSidebarOpen ? headerForm.trophy : railTrophy) && (
 				<AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />
 			)}
 			{liveToggle}
 			<AgentModalButton theme={theme} className={statusIconClass} />
+			<CueDecisionIndicator theme={theme} count={cueDecisionCount} className={statusIconClass} />
 		</>
 	);
 
@@ -2601,7 +2557,7 @@ function SessionListInner(props: SessionListProps) {
 									type="button"
 									onClick={() => {
 										if (sessions.length > 0) {
-											useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+											openCommandPalette('agents');
 										}
 									}}
 									className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
@@ -2637,16 +2593,14 @@ function SessionListInner(props: SessionListProps) {
 								{studio && (
 									<>
 										{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
-										<AgentModalButton
+										<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
+										<CueDecisionIndicator
 											theme={theme}
-											className="flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
-											hideWhenIdle
+											count={cueDecisionCount}
+											className={STUDIO_ICON_CLASS}
 										/>
 									</>
 								)}
-								{/* Something Cue stopped waits for the user. Never behind a
-								    notification setting: with those off it is the only sign. */}
-								<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
 								{/* Now playing - only while the floating player is hidden, so the
 								    user can always see that audio is coming from Maestro and get
 								    the widget back with one click. Sheds its label on a narrow
@@ -2736,7 +2690,14 @@ function SessionListInner(props: SessionListProps) {
 								color={studio ? theme.colors.textMain : theme.colors.accent}
 							/>
 						</GhostIconButton>
-						<CueDecisionIndicator theme={theme} count={cueDecisionCount} />
+						{/* Everywhere else the status strip below has it. */}
+						{studio && (
+							<CueDecisionIndicator
+								theme={theme}
+								count={cueDecisionCount}
+								className={STUDIO_ICON_CLASS}
+							/>
+						)}
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
@@ -2788,6 +2749,14 @@ function SessionListInner(props: SessionListProps) {
 					event.stopPropagation();
 				}}
 			>
+				{studio && leftSidebarOpen && (
+					<StudioPulse
+						sessions={pulseCandidates}
+						statusOf={statusOf}
+						pianolaWatchedIds={pianolaWatchedIds}
+						onSelectThread={selectPulseThread}
+					/>
+				)}
 				{studio && leftSidebarOpen && (
 					<StudioAttention
 						items={attentionItems}
@@ -3238,15 +3207,29 @@ function SessionListInner(props: SessionListProps) {
 														<Plus className="w-3.5 h-3.5" />
 													</GhostIconButton>
 												)}
-												<GhostIconButton
-													id={`sidebar-unlink:${group.id}`}
-													title="Unlink Station"
-													ariaLabel={`Unlink Station: ${group.name}`}
-													color={theme.colors.textDim}
-													onClick={() => requestUnlinkStation(station.remoteId, group.name)}
-												>
-													<Unlink2 className="w-3.5 h-3.5" />
-												</GhostIconButton>
+												{!isLocalHostStationId(station.remoteId) ? (
+													<GhostIconButton
+														id={`sidebar-unlink:${group.id}`}
+														title="Unlink Station"
+														ariaLabel={`Unlink Station: ${group.name}`}
+														color={theme.colors.textDim}
+														onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+													>
+														<Unlink2 className="w-3.5 h-3.5" />
+													</GhostIconButton>
+												) : (
+													!isWebDesktop() && (
+														<GhostIconButton
+															id={`sidebar-take-over:${group.id}`}
+															title={TAKE_OVER_FROM_HOST_LABEL}
+															ariaLabel={TAKE_OVER_FROM_HOST_LABEL}
+															color={theme.colors.textDim}
+															onClick={requestTakeOverFromHost}
+														>
+															<MonitorDown className="w-3.5 h-3.5" />
+														</GhostIconButton>
+													)
+												)}
 											</div>
 											{rows}
 										</div>

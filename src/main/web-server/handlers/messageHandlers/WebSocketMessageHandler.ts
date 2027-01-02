@@ -28,6 +28,7 @@ import type {
 } from './types';
 
 import { ACAPPELLA_SIGNAL_MESSAGE, handleACappellaSignal } from './acappellaSignal';
+import { DEVICE_SPEECH_MESSAGE, handleDeviceSpeech } from './deviceSpeech';
 import { handleAppStats } from './appStats';
 import { AGENT_MODAL_HANDLERS } from './agentModals';
 import { AUTO_RUN_HANDLERS } from './autoRun';
@@ -75,6 +76,7 @@ import {
 	handleLocalModelsRunOnTest,
 	handleLocalModelsTierOptions,
 	handleLocalModelsRunTask,
+	handleLocalModelsRefusalCheck,
 	handleLocalModelsScoreInjection,
 	handleLocalModelsSemanticIndexBrowse,
 	handleLocalModelsSemanticIndexClear,
@@ -115,6 +117,7 @@ import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
 import { PLUGINS_HANDLERS } from './plugins';
 import { POOL_HANDLERS } from './pool';
+import { AGENT_LINK_HANDLERS } from './agentLinks';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
 import { handleHostSignInCommand } from './hostSignIn';
@@ -214,6 +217,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...NOTIFICATIONS_HANDLERS,
 	...MOVEMENT_HANDLERS,
 	...POOL_HANDLERS,
+	...AGENT_LINK_HANDLERS,
 	...PROFILING_HANDLERS,
 	...SSH_REACHABILITY_HANDLERS,
 	...SYSTEM_LOGS_HANDLERS,
@@ -273,6 +277,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	local_models_endpoint_models: handleLocalModelsEndpointModels,
 	local_models_endpoint_test: handleLocalModelsEndpointTest,
 	local_models_run_task: handleLocalModelsRunTask,
+	local_models_refusal_check: handleLocalModelsRefusalCheck,
 	local_models_score_injection: handleLocalModelsScoreInjection,
 	local_models_task_readiness: handleLocalModelsTaskReadiness,
 	local_models_git_draft: handleLocalModelsGitDraft,
@@ -311,6 +316,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	[VOICE_WAKE_ENROLLMENT_MESSAGE]: handleVoiceWakeEnrollment,
 	[VOICE_CONTROL_MESSAGE]: handleVoiceControl,
 	[ACAPPELLA_SIGNAL_MESSAGE]: handleACappellaSignal,
+	[DEVICE_SPEECH_MESSAGE]: handleDeviceSpeech,
 };
 
 /**

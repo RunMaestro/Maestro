@@ -162,6 +162,74 @@ export function splitCompleteSentences(buffer: string): { sentences: string[]; r
 	return { sentences, rest };
 }
 
+/** Fewest words worth starting a reply on. "Well," alone is a pause, not a start. */
+const OPENING_MIN_WORDS = 3;
+
+/** A pause inside a sentence, or the end of one, with more text behind it. */
+const OPENING_PAUSE = /[,;:.!?]+(?=\s)/g;
+
+/**
+ * Split off the first words of a reply at their first pause, so the voice starts
+ * before the sentence is finished. Only for the opening of a reply: later text
+ * goes sentence by sentence, because every cut is a seam a listener can hear.
+ *
+ * @returns null when there is no such pause yet.
+ */
+export function splitOpening(buffer: string): { opening: string; rest: string } | null {
+	const text = buffer.replace(/\s+/g, ' ').trimStart();
+	for (const match of text.matchAll(OPENING_PAUSE)) {
+		const before = text.slice(0, match.index);
+		if (match[0] === '.' && endsWithAbbreviation(before)) continue;
+		if (before.split(' ').length < OPENING_MIN_WORDS) continue;
+		const end = match.index + match[0].length;
+		return { opening: text.slice(0, end), rest: text.slice(end).trimStart() };
+	}
+	return null;
+}
+
+/**
+ * Cut text that is still being written into the pieces a voice can start on:
+ * whole sentences, and the tail when the text ends.
+ *
+ * @param options.openAtPause Also cut the first piece at its first pause
+ *   ({@link splitOpening}), for a voice that has nothing to say yet.
+ */
+export async function* streamSpokenPieces(
+	deltas: AsyncIterable<string>,
+	options: { openAtPause?: boolean; signal?: AbortSignal } = {}
+): AsyncGenerator<string> {
+	let openAtPause = options.openAtPause === true;
+	let buffer = '';
+	for await (const delta of deltas) {
+		if (options.signal?.aborted) return;
+		buffer += delta;
+		if (openAtPause) {
+			const cut = splitOpening(buffer);
+			if (cut) {
+				openAtPause = false;
+				buffer = cut.rest;
+				yield cut.opening;
+			}
+		}
+		const { sentences, rest } = splitCompleteSentences(buffer);
+		buffer = rest;
+		if (sentences.length > 0) openAtPause = false;
+		yield* sentences;
+	}
+
+	// The tail has no punctuation coming after it, so it is a sentence now.
+	const tail = buffer.trim();
+	if (tail && !options.signal?.aborted) yield* splitIntoSpokenSentences(tail);
+}
+
+/**
+ * True for a piece cut at a pause: the rest of its sentence follows, so it does
+ * not count as a sentence against a spoken budget.
+ */
+export function endsAtPause(piece: string): boolean {
+	return /[,;:]$/.test(piece.trimEnd());
+}
+
 /** How many `speak-sentence` events a given text will produce. */
 export function countSpokenSentences(text: string): number {
 	return splitIntoSpokenSentences(text).length;

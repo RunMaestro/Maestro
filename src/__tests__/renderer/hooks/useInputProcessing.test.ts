@@ -89,6 +89,7 @@ import { steerHostedSentMessage } from '../../../renderer/services/chatSteering'
 import * as runtimeContext from '../../../renderer/utils/runtimeContext';
 import { requestAiCommand } from '../../../renderer/services/aiCommand';
 import { useAiCommandStore } from '../../../renderer/stores/aiCommandStore';
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	cancelRetry,
@@ -110,6 +111,7 @@ import {
 import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteeringStore';
 import { useCrewStore } from '../../../renderer/stores/crewStore';
 import {
+	crewComposerDraftScopeKey,
 	clearCrewWorkspaceHashCache,
 	computeCrewWorkspaceHashSync,
 } from '../../../renderer/utils/crewWorkspaceHash';
@@ -3480,6 +3482,38 @@ describe('useInputProcessing', () => {
 		});
 	});
 
+	describe('while a pending quit holds the queues', () => {
+		beforeEach(() => useQuitWhenIdleStore.setState({ queueHeld: true }));
+		afterEach(() => {
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+			useSettingsStore.setState({ forcedParallelExecution: false } as any);
+		});
+
+		it('queues a message to an idle agent, and restores an archived conversation', async () => {
+			const session = createMockSession({
+				state: 'idle',
+				sessionKind: 'conversation',
+				archivedAt: 1,
+			});
+			await runInput({ activeSession: session, inputValue: 'later' });
+
+			expect(window.maestro.process.spawn).not.toHaveBeenCalled();
+			const updated = getFirstUpdatedSession(session);
+			expect(updated.executionQueue.map((item) => item.text)).toEqual(['later']);
+			expect(updated.archivedAt).toBeUndefined();
+		});
+
+		it('still runs an explicit Force Send', async () => {
+			useSettingsStore.setState({ forcedParallelExecution: true } as any);
+			await runInput(
+				{ activeSession: createMockSession({ state: 'idle' }), inputValue: 'now' },
+				undefined,
+				{ forceParallel: true }
+			);
+			expect(window.maestro.process.spawn).toHaveBeenCalled();
+		});
+	});
+
 	describe('forced parallel execution', () => {
 		afterEach(() => {
 			useSettingsStore.setState({ forcedParallelExecution: false } as any);
@@ -4186,6 +4220,25 @@ describe('useInputProcessing', () => {
 			return { onPlanCrossAgentMentions, onDispatchCrossAgentMentions };
 		};
 
+		it('restores an archived conversation when a pending quit queues its mention', async () => {
+			useQuitWhenIdleStore.setState({ queueHeld: true });
+			const session = createMockSession({
+				state: 'idle',
+				sessionKind: 'conversation',
+				archivedAt: 1,
+			});
+			const { onDispatchCrossAgentMentions } = await runMention(session, '@Backend check this', {
+				targetSessionIds: ['backend'],
+				suppressLocal: true,
+			});
+			useQuitWhenIdleStore.setState({ queueHeld: false });
+
+			expect(onDispatchCrossAgentMentions).not.toHaveBeenCalled();
+			const updated = getFirstUpdatedSession(session);
+			expect(updated.executionQueue).toHaveLength(1);
+			expect(updated.archivedAt).toBeUndefined();
+		});
+
 		// Parity M7: a hosted agent's `@mention` plans and consults on this machine, as a local
 		// agent's does (the mentioned agent is in this machine's roster); only its turn goes to the
 		// host, through this machine's queue (`sendTakenItemToHost()`, hostedQueuedTurn.test.ts).
@@ -4856,6 +4909,7 @@ describe('useInputProcessing', () => {
 				encoreFeatures: { ...originalEncore, crew: true },
 			});
 			useCrewStore.setState({
+				activeDraftScopeKey: crewComposerDraftScopeKey(createMockSession()),
 				activeDraft: {
 					preamble: crewPreamble,
 				} as never,
@@ -4865,7 +4919,11 @@ describe('useInputProcessing', () => {
 		afterEach(() => {
 			vi.useRealTimers();
 			useSettingsStore.setState({ encoreFeatures: originalEncore });
-			useCrewStore.setState({ activeDraft: null });
+			useCrewStore.setState({
+				activeDraft: null,
+				activeDraftScopeKey: null,
+				inactiveComposerDrafts: new Map(),
+			});
 		});
 
 		it('attaches Crew agentContext to prompt-backed custom slash commands on idle sends', async () => {
@@ -5032,6 +5090,25 @@ describe('useInputProcessing', () => {
 			expect(updatedB?.executionQueue[0].agentContext).toBeUndefined();
 		});
 
+		it('does not attach another agent’s Crew draft in the same working directory', async () => {
+			const tab = createMockTab({ state: 'busy' });
+			const session = createMockSession({
+				id: 'other-agent',
+				state: 'busy',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+
+			const deps = createDeps({ inputValue: 'Send from the other agent', activeSession: session });
+			const { result } = renderHook(() => useInputProcessing(deps));
+			await act(async () => {
+				await result.current.processInput();
+			});
+			const queuedItem = useSessionStore.getState().sessions[0].executionQueue[0];
+			expect(queuedItem).toBeDefined();
+			expect(queuedItem.agentContext).toBeUndefined();
+		});
+
 		it('uses explicit options.crewContext for non-composer sends without reading activeDraft and rejects mismatched workspace drafts on composer submits', async () => {
 			clearCrewWorkspaceHashCache();
 			const tabB = createMockTab({ id: 'tab-b-explicit', state: 'busy' });
@@ -5046,6 +5123,7 @@ describe('useInputProcessing', () => {
 
 			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a-other')!;
 			useCrewStore.setState({
+				activeDraftScopeKey: crewComposerDraftScopeKey(sessionB),
 				activeDraft: {
 					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWrong workspace draft.',
 					workspaceHash: hashA,

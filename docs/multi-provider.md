@@ -99,10 +99,14 @@ without editing its variables by hand. Select the agent, press `Cmd+K` /
 `Ctrl+K`, and run **Switch Provider Account**. It acts on the active agent and
 has no menu entry: Command K is the way in.
 
-Two other ways reach the same dialog:
+Three other ways reach the same dialog:
 
 - **Switch account** on the quota outage card, shown when a tab stops because
   the account's plan window ran out.
+- **Switch account** on the re-authentication dialog, shown when a login
+  expires. When several agents are blocked, click an agent's name to switch that
+  one. The switched agent re-runs the turn it lost on the new account, and the
+  dialog stays open for the agents that still need the login.
 - A shortcut of your own. **Switch Provider Account** ships unbound; give it a
   chord in **Settings** → **Shortcuts**.
 
@@ -157,14 +161,26 @@ maestro-cli account switch --agent <agent-id> --to <dir> # run the agent as that
 
 A provider login is good on one computer. If your agents also run on SSH hosts,
 each account needs a login on each host. **Sign in Everywhere** shows which
-ones have it and runs the logins that are missing. Open it from the main menu,
-from `Cmd+K` / `Ctrl+K`, or with a shortcut of your own (it ships unbound).
+ones have it and runs the logins that are missing. Open it from `Cmd+K` /
+`Ctrl+K`, or with a shortcut of your own (it ships unbound).
 
-The grid has a row per SSH host and a column per Claude Code, Codex or
-Antigravity account on this computer (Antigravity keeps one per computer). Every pair starts off, because a host may be shared: click
-**+** to turn an account on for a host. Maestro connects only to hosts where
-you turned something on, when you open the window, click **Check Again**, or
-run `maestro-cli account hosts --check`.
+When the window opens, Maestro asks every enabled SSH host which of this
+computer's Claude Code, Codex and Antigravity accounts are set up there
+(Antigravity keeps one per computer). Each host joins a group as it answers:
+
+- **Needs a login**: an account there is signed out or not set up, or none of
+  its accounts has a login
+- **Signed in**: nothing to do
+- **No answer**: Maestro could not ask the host, with the reason
+- **No accounts**: none of this computer's accounts is set up there
+
+A host lists its own account folders first, so a shared host never learns the
+name of an account it does not have.
+
+Every account found on a host turns on, signed in or not. Click **+** on a host
+to turn on another, or **x** on an account to turn it off. An account you turn
+off stays off. **Check Again**, or `maestro-cli account hosts --find`, asks every
+host again.
 
 | Status              | Means                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------- |
@@ -179,12 +195,12 @@ run `maestro-cli account hosts --check`.
 | **No CLI**          | The provider's CLI is not installed on the host                                     |
 | **Unreachable**     | SSH could not connect                                                               |
 
-**Sign In** takes every **Signed out** and **Not set up** pair in turn. It runs
+**Sign In** at the top takes every **Signed out** and **Not set up** account in turn. It runs
 the provider's own login on the host and opens the sign-in page in your
 browser. Approve it as the account named in the window. Codex also asks for the
 code shown in the terminal, and Antigravity shows a code to paste into it. When the host confirms the login, the next one
-starts. Click a status to sign in only that pair, which is also how you replace
-an **Other account** login.
+starts. **Sign In** on a host takes only that host's accounts. Click an account to
+sign in only that one, which is also how you replace an **Other account** login.
 
 Each host keeps its own login. Maestro never copies, reads, or stores a
 credential: a login shared by two computers signs both of them out when it
@@ -516,21 +532,21 @@ blocked by preflight.
 
 OpenCode conversations are read and written with OpenCode's own
 `session export` and `session import`. Over SSH, OpenCode and Antigravity are not
-converted yet: such a tab asks how it continues.
+converted yet: such a tab carries its transcript as text.
 
 Every direction is **unverified**. Each plan carries an
 `unverified-native-resume` warning. Live checks between Claude Code 2.1.358 and
 Codex 0.180.0 verified native conversation recall and carried project memory;
 execution continuity and repeated incremental synchronization are not certified. Tested versions describe schema coverage, not
 native certification. Blocking history or resource limitations prevent
-conversion on any version.
+conversion on any version; a send then carries the transcript as text.
 
 Each limitation in a plan has one of three severities:
 
 | Severity    | What it means                                                        |
 | ----------- | -------------------------------------------------------------------- |
-| **block**   | Conversion cannot run. A block cannot be accepted.                   |
-| **warning** | Conversion runs only after you accept it.                            |
+| **block**   | Conversion cannot run. A send carries the transcript as text.        |
+| **warning** | Recorded. Only a switch that converts in Edit Agent asks you first.  |
 | **info**    | Advisory only. It never needs consent. The CLI prints it as `Notes:` |
 
 ### Switching in Edit Agent
@@ -538,10 +554,10 @@ Each limitation in a plan has one of three severities:
 Open **Edit Agent -> Provider** (`Opt+Cmd+,` / `Alt+Ctrl+,`) and pick a
 provider. Changing it is a plain switch by default: tabs, transcripts, drafts,
 queue and file previews are kept, and switching back resumes the old conversation.
-What a tab does with its earlier conversation is settled at its next message. A
+Each tab brings its earlier conversation along at its next message, by itself. A
 provider with a converter gets the conversation translated
-([Conversion on next use](#conversion-on-next-use)). For any other provider,
-Maestro asks how the tab continues ([No converter](#no-converter)).
+([Conversion on next use](#conversion-on-next-use)). Any other provider gets it as
+plain text ([No converter](#no-converter)).
 
 Destinations with a converter from the current provider show a **Carry Over**
 pill in the list. They also offer **Convert memory and session history**, which
@@ -587,59 +603,51 @@ provider has an older copy of the conversation. A problem in a closed
 conversation is checked then and does not block the initial switch.
 
 During conversion, the Thinking pill reads **Translating context from
-&lt;provider&gt;**. A running source turn is allowed to finish first. Info passes
-without review. A new warning holds the message and raises a yellow **Context
-translation needs review** toast, and the queued card shows **Needs Translation
-Review**. Click the toast or the card's **Review Translation** button to open
-the tab's review: it says which tab and messages are held and why, and lists
-the plan with every warning. Check **Allow experimental carry-over** to accept
-the warnings, then **Translate and Send** translates that tab and sends the
-held messages. The review saves no other agent setting. Blocking limitations
-must be resolved before sending, except when the two providers have
-[no converter](#no-converter). Previously accepted warnings carry forward only when
-the direction, both provider versions and the warnings themselves match. Held
-messages stay in the draft or queue, and queued messages keep the provider,
-model and effort selected when queued.
+&lt;provider&gt;**. A running source turn is allowed to finish first, then
+the message sends. You are never asked to review or choose anything here:
+warnings are recorded, and a conversation that cannot be converted, or whose
+conversion fails, is undone and goes [as plain text](#no-converter) instead.
+Queued messages keep the provider, model and effort selected when queued.
 
-When a translation commits, the transcript shows a **Context translated from
-&lt;provider&gt;** card. Expand it for the source and destination versions, the
+When a translation commits, the transcript shows one quiet **Context translated
+from &lt;provider&gt;** line. Expand it for the source and destination versions, the
 verification state, the record and resource counts, the plan ID, the
-**Accepted warnings** and any info notes.
+**Warnings** and any info notes.
 
-The headless runtime (`maestro-cli host`) uses the same conversion checks on
-send and keeps held messages. It cannot switch an agent's provider: it refuses
-with "Provider translation requires the desktop app; the headless host cannot
-migrate native conversations."
+The headless runtime (`maestro-cli host`) does the same on send. It cannot switch
+an agent's provider: it refuses with "Provider translation requires the desktop
+app; the headless host cannot migrate native conversations."
+
+A message still waits, with the reason in the chat, when Maestro cannot read the
+tab's transcript, or when a conversion that already took effect can be neither
+finished nor undone. A provider that is not installed or not logged in shows its
+own error.
 
 ### No converter
 
 Nothing converts a conversation into Antigravity, or to and from a provider
-outside the table above, such as Copilot. The tab's next message is held once, and its
-queued card shows **Choose How to Continue**. Click it, or the toast, and pick:
+outside the table above, such as Copilot. The tab's next message then carries the
+conversation ahead of it as plain text, word for word, and the transcript says so
+in one line: "Conversation carried over from Claude Code as plain text". The same
+happens when a conversion is blocked or fails, and when a tab has conversations
+parked on several providers.
 
-- **Carry the transcript**: the conversation in the tab goes ahead of your next
-  message as plain text, word for word. When it is longer than half of the new
-  provider's context window, the earliest entries are left out and the text says
-  so. Images are not carried.
-- **Start fresh**: the new provider sees only your next message.
+When the conversation is longer than half of the new provider's context window,
+the earliest entries are left out, and both that line and the text say how many.
+Images are not carried. The new provider is still told where the project's
+instructions, memory and skills are, when it does not load them itself.
 
-Either way, the new provider is still told where the project's instructions,
-memory and skills are, when it does not load them itself.
+The original conversation is kept, so switching the agent back resumes it.
 
-**Continue and Send** then sends the held messages, and the tab does not ask again
-on that provider. The original conversation is kept, so switching the agent back
-resumes it. A tab with conversations parked on several providers offers the same
-choice.
-
-From the CLI:
+To see the plan a tab would convert with, or to choose yourself before you send:
 
 ```bash
-maestro-cli tab translate <tab-id> --continue transcript
-maestro-cli tab translate <tab-id> --continue fresh
+maestro-cli tab translate <tab-id>
+maestro-cli tab translate <tab-id> --continue transcript   # text instead of a conversion
+maestro-cli tab translate <tab-id> --continue fresh        # drop the earlier conversation
 ```
 
-The headless runtime holds the message with the same reason, but the choice needs
-the desktop app.
+Maestro never starts fresh by itself.
 
 ### Tabs that keep their own provider
 
@@ -721,6 +729,9 @@ and supported subagents under `.codex/agents` or `.claude/agents`. Grok reads
 both `CLAUDE.md` and `AGENTS.md`, so a converted instruction file keeps its own
 name, and Grok skills go under `.agents/skills`, which Grok shares with Codex.
 Unsupported definitions remain listed as limitations.
+
+If you edited an installed skill or subagent, Maestro does not overwrite it: a later
+switch that would replace your edit stops and names the file.
 
 Maestro adds each installed path to a marked block in Git's repository-local
 `info/exclude`, using the shared Git directory for worktrees. For SSH agents,

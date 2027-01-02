@@ -850,6 +850,64 @@ describe('hostedQueuedTurn: @mentions (M7)', () => {
 		expect(sendCrossAgentRequest).not.toHaveBeenCalled();
 	});
 
+	it('hosted: a waiting dispatch keeps its consult chain on the way to the host', async () => {
+		seedWithBackend('hosted');
+		const consultChain = { chainId: 'chain-a', depth: 2 };
+		const item = queuedMessage({ text: 'hello', consultChain });
+		await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+		await flush();
+		expect(sends()[0][2]).toMatchObject({ text: 'hello', consultChain });
+	});
+
+	it.each([
+		['parallel', { mentionRouting: 'parallel' }],
+		['consult-first', { mentionRouting: 'consult-first' }],
+		['mention-only', { crossAgentOnly: true }],
+	] as const)(
+		'hosted: a %s mention of a dispatched message stays in its consult chain',
+		async (_route, fields) => {
+			seedWithBackend('hosted');
+			const consultChain = { chainId: 'chain-a', depth: 2 };
+			const item = queuedMessage({
+				text: '@Backend check the cache',
+				crossAgentMention: true,
+				consultChain,
+				...fields,
+			});
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+			expect(sendCrossAgentRequest).toHaveBeenCalledWith(
+				expect.objectContaining({ sourceConsultChain: consultChain })
+			);
+		}
+	);
+
+	it('hosted: a hand-off of a dispatched message stays in its consult chain', async () => {
+		seedWithBackend('hosted');
+		const consultChain = { chainId: 'chain-a', depth: 2 };
+		const item = queuedMessage({
+			text: 'look into the cache, then tell @Backend',
+			crossAgentMention: true,
+			mentionRouting: 'handoff',
+			consultChain,
+		});
+		await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+		await flush();
+		expect(row().aiTabs[0].pendingMentionHandoff).toMatchObject({
+			sourceConsultChain: consultChain,
+		});
+	});
+
+	it('hosted: only a message no person typed reaches the host as automated', async () => {
+		seedWithBackend('hosted');
+		for (const automated of [undefined, true]) {
+			const item = queuedMessage({ text: 'hello', automated });
+			await useAgentStore.getState().processQueuedItem('row', item, drainDeps);
+			await flush();
+		}
+		expect(sends().map(([, , action]) => action.automated)).toEqual([undefined, true]);
+	});
+
 	it("hosted: a hand-off goes out when the host's turn ends, with its answer", async () => {
 		seedWithBackend('hosted');
 		const item = queuedMessage({

@@ -245,6 +245,19 @@ describe('ExtensionDetails sub-tabs - configurable first-party tile', () => {
 	});
 });
 
+describe('ExtensionDetails sub-tabs - Maestro-owned settings of a plugin', () => {
+	it('stay editable while the plugin is off', () => {
+		renderDetails({
+			ext: { ...pluginTile('plugin-a'), state: 'installed' },
+			settingsBody: SETTINGS_BODY,
+		});
+
+		fireEvent.click(screen.getByTestId('extension-subtab-settings'));
+		expect(screen.getByTestId('first-party-body')).toBeInTheDocument();
+		expect(screen.queryByTestId('extension-settings-disabled-hint')).not.toBeInTheDocument();
+	});
+});
+
 describe('ExtensionDetails sub-tabs - non-configurable tile', () => {
 	it('opens on Help when there is nothing to configure, enabled or not', () => {
 		// directorNotes with NO settingsBody: not configurable, so the Settings

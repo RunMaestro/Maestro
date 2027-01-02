@@ -174,6 +174,8 @@ export type MemoryRecallIntent =
 export interface MemoryRecall {
 	query: string;
 	projectPath?: string;
+	/** Opt in to searching across all projects (used by the Memory Bank UI); defaults to global-only when projectPath is omitted. */
+	allProjects?: boolean;
 	/** Explicit opt-in to slower model review. Evidence retrieval never calls a judge. */
 	qualify?: boolean;
 	/** Opt into hosted ordering of the existing shortlist; never widens retrieval or admission. */

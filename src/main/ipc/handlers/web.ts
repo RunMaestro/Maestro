@@ -42,6 +42,7 @@ import {
 	parseCliServerInfo,
 } from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
+import { getWebUserStore } from '../../web-server/auth/web-user-store';
 import {
 	createLiveModeController,
 	enablePersistentWebLink,
@@ -50,6 +51,7 @@ import {
 } from '../../web-server/live-mode';
 import { createSafeSend, isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
+import { registerRemoteAccessHandlers } from './remote-access';
 
 /**
  * Tell every window (and web-desktop client) a setting main wrote itself: the
@@ -562,6 +564,11 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		// userData, never the synced Storage Location: Remote Control's restart
 		// memory must stay on the machine that turned it on.
 		machineLocalStore: deps.machineLocalStore,
+		accessRevokers: [
+			() => getWebUserStore().logoutAll(),
+			// Loaded on demand: A Cappella is off by default and must cost nothing then.
+			async () => (await import('../../acappella')).getACappellaTransport()?.revokeAllDevices(),
+		],
 		onStateChanged: (state) => {
 			// Each window draws its own Left Bar with its own LIVE pill.
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -589,8 +596,12 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			)
 	);
 
-	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	// The Remote Control modal's HTTPS row; `maestro-cli live https` reaches the same call.
 	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
+
+	// The Remote Control modal's "Disconnect Everyone"; `maestro-cli live disconnect-all`
+	// reaches the same call. Not on the web bridge, like every other switch here.
+	ipcMain.handle('live:disconnectAll', async () => liveMode.disconnectAll());
 
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.
@@ -641,14 +652,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Web server management
-	ipcMain.handle('webserver:openLitePairing', async (event) => {
-		const parent = BrowserWindow.fromWebContents(event.sender);
-		if (!parent || event.senderFrame !== event.sender.mainFrame)
-			throw new Error('Host-local window required');
-		const server = getWebServer();
-		if (!server?.isActive()) throw new Error('Existing Maestro server is not running');
-		await server.openLitePairing(parent);
-	});
+	registerRemoteAccessHandlers(getWebServer);
 	ipcMain.handle('webserver:getUrl', async () => {
 		return getWebServer()?.getSecureUrl();
 	});

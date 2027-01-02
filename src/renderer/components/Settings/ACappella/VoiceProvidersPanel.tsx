@@ -62,6 +62,8 @@ import {
 	useVoiceProviderSelection,
 	type VoiceSetupMode,
 } from './useVoiceProviderSelection';
+import { LiveModeSection } from './LiveModeSection';
+import { useVoiceControls } from './useVoiceControls';
 import { useVoiceModels } from './useVoiceModels';
 
 export interface VoiceProvidersPanelProps {
@@ -88,6 +90,7 @@ export function VoiceProvidersPanel({
 	onSelectionChanged,
 }: VoiceProvidersPanelProps) {
 	const selection = useVoiceProviderSelection(enabled);
+	const controls = useVoiceControls(enabled);
 	const models = useVoiceModels(enabled);
 	// The user's own model servers, for the Conductor Brain's endpoint rows.
 	// Mounting lists the models of each ENABLED endpoint and calls nothing else.
@@ -123,8 +126,15 @@ export function VoiceProvidersPanel({
 		});
 		return summariseVoiceEgress([active.stt, active.tts, active.brain], {
 			endpointName: selection.brainSource?.endpointName,
+			liveMode: controls.liveMode,
 		});
-	}, [selection.pipeline, selection.realtimeId, selection.providerIds, selection.brainSource]);
+	}, [
+		selection.pipeline,
+		selection.realtimeId,
+		selection.providerIds,
+		selection.brainSource,
+		controls.liveMode,
+	]);
 	const realtimeUsesOwnVoice = selection.realtimeId === OPENAI_REALTIME_TEXT_PROVIDER_ID;
 
 	const poolModels = usePoolModels();
@@ -346,6 +356,17 @@ export function VoiceProvidersPanel({
 					/>
 				</SectionCard>
 			)}
+
+			<LiveModeSection theme={theme} enabled={enabled} controls={controls}>
+				{!credentials.some((state) => state.service === 'openai' && state.configured) && (
+					<CredentialSection
+						theme={theme}
+						service="openai"
+						credentials={credentials}
+						onChanged={refreshCredentials}
+					/>
+				)}
+			</LiveModeSection>
 
 			<div
 				data-setting-id="encore-a-cappella-audio-destination"

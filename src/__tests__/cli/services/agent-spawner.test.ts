@@ -24,6 +24,9 @@ import { CODEX_STARTUP_TIMEOUT_MS } from '../../../shared/plugins/headless-agent
 
 // Create mock spawn function at module level
 const mockSpawnNativeSdkAgent = vi.hoisted(() => vi.fn());
+const mockCheckReplyInApp = vi.hoisted(() => vi.fn());
+vi.mock('../../../cli/services/refusal-check', () => ({ checkReplyInApp: mockCheckReplyInApp }));
+
 vi.mock('../../../cli/services/native-sdk-agent', () => ({
 	spawnNativeSdkAgent: mockSpawnNativeSdkAgent,
 }));
@@ -172,6 +175,15 @@ const mockPrepareCliRunOn = vi.fn();
 vi.mock('../../../cli/services/run-on', () => ({
 	prepareCliRunOn: (...args: unknown[]) => mockPrepareCliRunOn(...args),
 	reportedCliModelWindow: async () => undefined,
+}));
+
+// Mock the OpenCode version and level lookup, which would run the real binary
+const mockWithEffortSupport = vi.fn(
+	async (_agentId: unknown, _target: unknown, overrides: object) => overrides
+);
+vi.mock('../../../shared/maestro-lib/launch/opencode-effort', () => ({
+	withEffortSupport: (agentId: unknown, target: unknown, overrides: object) =>
+		mockWithEffortSupport(agentId, target, overrides),
 }));
 
 // Mock SSH wrapper so SSH tests don't need real ssh/bash on the test machine
@@ -2135,13 +2147,19 @@ describe('agent-spawner', () => {
 			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 
-		const codexTokenCount = (input: number, output: number, modelContextWindow?: number) =>
+		const codexTokenCount = (
+			input: number,
+			output: number,
+			modelContextWindow?: number,
+			lastCall?: { input_tokens: number; output_tokens: number }
+		) =>
 			jsonl({
 				type: 'event_msg',
 				payload: {
 					type: 'token_count',
 					info: {
 						total_token_usage: { input_tokens: input, output_tokens: output },
+						...(lastCall ? { last_token_usage: lastCall } : {}),
 						...(modelContextWindow !== undefined
 							? { model_context_window: modelContextWindow }
 							: {}),
@@ -2167,15 +2185,18 @@ describe('agent-spawner', () => {
 			const result = await driveSpawnToCompletion(
 				spawnAgent('codex', '/project', 'prompt'),
 				0,
-				codexTokenCount(100, 10, 272_000) + codexTokenCount(300, 30, 272_000) + codexAssistantOk(),
+				codexTokenCount(100, 10, 272_000, { input_tokens: 100, output_tokens: 10 }) +
+					codexTokenCount(300, 30, 272_000, { input_tokens: 200, output_tokens: 20 }) +
+					codexAssistantOk(),
 				null
 			);
 			expect(result.usageStats).toMatchObject({
 				inputTokens: 300,
 				outputTokens: 30,
+				// The last call fills the window; the running total above is spend.
 				absoluteUsage: {
-					inputTokens: 300,
-					outputTokens: 30,
+					inputTokens: 200,
+					outputTokens: 20,
 					cacheReadInputTokens: 0,
 					cacheCreationInputTokens: 0,
 					reasoningTokens: 0,
@@ -3251,6 +3272,33 @@ describe('agent-spawner', () => {
 				agent === 'claude-code' ? CLAUDE_OK() : ''
 			);
 			assertWrap(mockWrapSpawnWithSsh.mock.calls[0][0]);
+		});
+
+		it('sends an OpenCode effort locally, and marks an SSH turn as remote', async () => {
+			mockWithEffortSupport.mockImplementationOnce(async (_agentId, _target, overrides) => ({
+				...overrides,
+				effortSupport: { form: 'flag', levelsFor: () => ['high'] },
+			}));
+			const options = { customModel: 'synthetic/ergo', customEffort: 'high' };
+			await driveSpawnToCompletion(spawnAgent('opencode', '/p', 'hi', undefined, options), 0);
+
+			const [command, args] = mockSpawn.mock.calls[0] as [string, string[]];
+			expect(args.join(' ')).toContain('--model synthetic/ergo --variant high');
+			// The lookup asks the binary the turn runs, not some other install.
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toEqual({ command, remote: false });
+
+			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult({ args: ['remotehost'] }));
+			// The drive helper waits for any recorded spawn, so the local one must not count.
+			mockSpawn.mockClear();
+			const remote = spawnAgent('opencode', '/p', 'hi', undefined, {
+				...options,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			});
+			await driveSpawnToCompletion(remote, 0);
+			expect(mockWithEffortSupport.mock.calls.at(-1)?.[1]).toMatchObject({ remote: true });
+			const [wrapConfig] = mockWrapSpawnWithSsh.mock.calls[0] as [{ args: string[] }];
+			expect(wrapConfig.args.join(' ')).toContain('--model synthetic/ergo');
+			expect(wrapConfig.args).not.toContain('--variant');
 		});
 	});
 
@@ -5130,6 +5178,44 @@ describe('agent-spawner', () => {
 			expect((await pending).success).toBe(false);
 			expect(mockSpawn).toHaveBeenCalledOnce();
 			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		describe('that declined one step in words', () => {
+			const declining = answer.replace('Done.', "Cart ready. I don't enter card numbers.");
+			const run = (askDeclinedStep: boolean) =>
+				spawnAgent('claude-code', '/proj', 'buy it', undefined, {
+					customModel: 'claude-opus-5-6',
+					askDeclinedStep,
+				});
+			beforeEach(() => {
+				mockSettings.refusalDeclinedStep = 'ask';
+				mockCheckReplyInApp.mockReset().mockResolvedValue({
+					status: 'declined',
+					step: 'Enter the card number.',
+					quote: "I don't enter card numbers",
+					asked: 'buy it',
+				});
+			});
+
+			it('asks the Refusal model for it, and returns both replies on its own session', async () => {
+				const pending = run(true);
+				await finish(1, declining);
+				await finish(2, answer.replace('sess-2', 'sess-3'));
+
+				const result = await pending;
+				expect(result).toMatchObject({ success: true, agentSessionId: 'sess-2' });
+				expect(result.response).toMatch(/^Cart ready\.[\s\S]*Done\.$/);
+				expect(call(2)[1].join(' ')).toContain('--model claude-sonnet-5-6');
+				expect(call(2)[1].join(' ')).not.toContain('--resume');
+			});
+
+			it('leaves the turns of a caller that did not ask for it alone', async () => {
+				const pending = run(false);
+				await finish(1, declining);
+				expect((await pending).response).toBe("Cart ready. I don't enter card numbers.");
+				expect(mockCheckReplyInApp).not.toHaveBeenCalled();
+				expect(mockSpawn).toHaveBeenCalledOnce();
+			});
 		});
 	});
 });

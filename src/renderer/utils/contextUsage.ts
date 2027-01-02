@@ -8,6 +8,7 @@
 import type { AITab, Session, ToolType } from '../types';
 import { COMBINED_CONTEXT_AGENTS, getContextWindowForAgent } from '../../shared/agentConstants';
 import { resolveGaugeTokenStats, type GaugeTokenStats } from '../../shared/contextOccupancy';
+import { reportedInputTokens } from '../../shared/modelUsage';
 import {
 	effectiveAgentCustomEnvVars,
 	REMOTE_ACCOUNT_HOME_DIR,
@@ -139,9 +140,10 @@ const MIN_PREV_CONTEXT_FRACTION = 0.05;
  *   `cacheReadInputTokens`, leaving `inputTokens` at single-digit values that
  *   look absurd to users (see issue #844).
  *
- * - **OpenAI/Codex models** report `inputTokens` inclusive of cached input.
+ * - **Codex and Copilot** report `inputTokens` inclusive of cached input.
  *   `cacheReadInputTokens` is reported separately for display only and must
- *   NOT be double-counted (see codex-output-parser.ts).
+ *   NOT be double-counted (see codex-output-parser.ts). The cache writes split
+ *   out of `inputTokens` are added back (`reportedInputTokens`).
  *
  * Use this for per-entry / per-tab "input tokens" displays. For the context
  * window percentage gauge, use `calculateContextTokens` / `calculateContextDisplay`
@@ -156,12 +158,13 @@ export function calculateDisplayInputTokens(
 		inputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	agentId?: ToolType | string
 ): number {
-	// OpenAI/Codex: inputTokens already includes cached input, do not add cache fields.
+	// inputTokens already includes the cache reads.
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType)) {
-		return stats.inputTokens || 0;
+		return reportedInputTokens(stats);
 	}
 
 	// Claude (and unknown agents, as a safe default): inputTokens is uncached only,
@@ -198,14 +201,13 @@ export function calculateContextTokens(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	agentId?: ToolType | string
 ): number {
 	// OpenAI models have combined input+output context limits
 	if (agentId && COMBINED_CONTEXT_AGENTS.has(agentId as ToolType)) {
-		return (
-			(stats.inputTokens || 0) + (stats.cacheCreationInputTokens || 0) + (stats.outputTokens || 0)
-		);
+		return reportedInputTokens(stats) + (stats.outputTokens || 0);
 	}
 
 	// Claude models: total input = uncached + cache-hit + newly-cached
@@ -241,6 +243,7 @@ export function estimateContextUsage(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 		contextWindow?: number;
 	},
 	agentId?: ToolType | string,
@@ -334,6 +337,7 @@ export function calculateContextDisplay(
 		outputTokens?: number;
 		cacheReadInputTokens?: number;
 		cacheCreationInputTokens?: number;
+		inputCacheWriteTokens?: number;
 	},
 	contextWindow: number,
 	agentId?: ToolType | string,
@@ -423,11 +427,7 @@ export function readTabContextUsage(
 ): TabContextReading | null {
 	const window = usageStats?.contextWindow;
 	if (!usageStats || !window) return null;
-	const result = calculateContextDisplay(
-		resolveGaugeTokenStats(usageStats, agentId),
-		window,
-		agentId
-	);
+	const result = calculateContextDisplay(resolveGaugeTokenStats(usageStats), window, agentId);
 	return result.trustworthy
 		? { tokens: result.tokens, window: result.contextWindow, percent: result.percentage }
 		: null;

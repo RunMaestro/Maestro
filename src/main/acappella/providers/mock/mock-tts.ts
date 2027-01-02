@@ -43,9 +43,9 @@ export class MockTtsProvider implements TtsProvider {
 	private readonly minSentenceMs: number;
 	private readonly maxSentenceMs: number;
 
-	/** Bumped by `cancel()` and by every new run, so a stale iterator returns. */
+	/** Bumped by `cancel()`, so a stale iterator returns. Runs may overlap. */
 	private run = 0;
-	private pending: PendingSleep | null = null;
+	private readonly pending = new Set<PendingSleep>();
 
 	constructor(options: MockTtsOptions = {}) {
 		this.msPerCharacter = options.msPerCharacter ?? DEFAULT_MS_PER_CHARACTER;
@@ -54,18 +54,16 @@ export class MockTtsProvider implements TtsProvider {
 	}
 
 	speak(text: string, options: TtsSpeakOptions): AsyncIterable<TtsChunk> {
-		// The run is claimed here, not inside the generator: a generator body does
-		// not run until the first `next()`, and a second `speak()` has to supersede
-		// the first one immediately.
-		return this.stream(splitIntoSpokenSentences(text), ++this.run, options);
+		// Read here, not inside the generator: a generator body does not run until
+		// the first `next()`, and a `cancel()` before that still ends this run.
+		return this.stream(splitIntoSpokenSentences(text), this.run, options);
 	}
 
-	/** Barge-in. Wakes the in-flight sentence delay so the iterator ends now. */
+	/** Barge-in. Wakes every sentence delay so the iterators end now. */
 	cancel(): void {
 		this.run += 1;
-		const pending = this.pending;
-		this.pending = null;
-		pending?.wake();
+		for (const sleep of this.pending) sleep.wake();
+		this.pending.clear();
 	}
 
 	// -- Internals -----------------------------------------------------------
@@ -109,17 +107,17 @@ export class MockTtsProvider implements TtsProvider {
 		if (ms <= 0) return Promise.resolve();
 
 		return new Promise<void>((resolve) => {
-			const timer = setTimeout(() => {
-				this.pending = null;
-				resolve();
-			}, ms);
-
-			this.pending = {
+			const sleep: PendingSleep = {
 				wake: () => {
 					clearTimeout(timer);
 					resolve();
 				},
 			};
+			const timer = setTimeout(() => {
+				this.pending.delete(sleep);
+				resolve();
+			}, ms);
+			this.pending.add(sleep);
 		});
 	}
 }

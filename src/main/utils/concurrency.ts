@@ -82,3 +82,19 @@ export { ConcurrencyLimiter } from '../../shared/concurrencyLimiter';
 export function yieldToEventLoop(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
 }
+
+/**
+ * Let callers that ask for the same thing at the same time share one run.
+ * Nothing is cached: the entry goes when the run settles, and the next caller
+ * starts a new one.
+ */
+export function createSingleFlight<T>(): (key: string, start: () => Promise<T>) => Promise<T> {
+	const running = new Map<string, Promise<T>>();
+	return (key, start) => {
+		const current = running.get(key);
+		if (current) return current;
+		const run = start().finally(() => running.delete(key));
+		running.set(key, run);
+		return run;
+	};
+}

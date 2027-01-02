@@ -9,6 +9,8 @@ import type { CallUsage } from '../../shared/types';
 import type { SteeringResultFrame } from '../../shared/chatSteering';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { ModelRefusal } from '../../shared/modelRefusal';
+import { isGroomerSessionId } from '../../shared/groomerSession';
+import { turnScopedCallId } from '../../shared/toolCallIds';
 
 /** Coalesce thinking chunks for this long before flushing to the renderer. */
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
@@ -33,6 +35,24 @@ function extractToolPhase(state: unknown): string | undefined {
 }
 
 /**
+ * A tool event with its call ids unique to the run that sent them. A process is one run, and its
+ * start time is the same for every event of it, in every window.
+ */
+function withTurnScopedCallIds(
+	toolEvent: ToolExecution,
+	processManager: ProcessManager,
+	sessionId: string
+): ToolExecution {
+	const scope = () => processManager.get(sessionId)?.startTime.toString(36);
+	const { toolCallId, parentToolUseId } = toolEvent;
+	return {
+		...toolEvent,
+		...(toolCallId ? { toolCallId: turnScopedCallId(toolCallId, scope) } : {}),
+		...(parentToolUseId ? { parentToolUseId: turnScopedCallId(parentToolUseId, scope) } : {}),
+	};
+}
+
+/**
  * Sets up simple forwarding listeners that pass events directly to renderer.
  * These are lightweight handlers that don't require any processing logic.
  * Also broadcasts thinking chunks and tool-execution events to typed (non-bridge)
@@ -49,8 +69,12 @@ export function setupForwardingListeners(
 	const { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID, REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } =
 		patterns;
 
-	/** The web server when a typed (non-bridge) client may be listening, else null. */
-	const getTypedClientServer = () => {
+	/**
+	 * The web server when a typed (non-bridge) client may be listening, else null.
+	 * Null for a background turn too: what it reads and says is its asker's alone.
+	 */
+	const getTypedClientServer = (sessionId: string) => {
+		if (isGroomerSessionId(sessionId)) return null;
 		const webServer = getWebServer();
 		if (!webServer) return null;
 		const hasListeners =
@@ -118,7 +142,7 @@ export function setupForwardingListeners(
 			// only push deliverable frames out of the replay.
 			const background =
 				REGEX_BATCH_SESSION.test(sessionId) || REGEX_SYNOPSIS_SESSION.test(sessionId);
-			const webServer = background ? null : getTypedClientServer();
+			const webServer = background ? null : getTypedClientServer(sessionId);
 			if (webServer) {
 				const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 				webServer.broadcastThinkingChunk(baseSessionId, tabId, content, entry.answer);
@@ -183,7 +207,11 @@ export function setupForwardingListeners(
 
 	// Handle tool execution events (OpenCode, Codex)
 	processManager.on('tool-execution', (sessionId: string, toolEvent: ToolExecution) => {
-		safeSend('process:tool-execution', sessionId, toolEvent);
+		safeSend(
+			'process:tool-execution',
+			sessionId,
+			withTurnScopedCallIds(toolEvent, processManager, sessionId)
+		);
 
 		// Metadata-only mirror for subscribed plugins: tool NAME and timing only.
 		// `toolEvent.state` carries arguments/results and must never be forwarded;
@@ -204,7 +232,7 @@ export function setupForwardingListeners(
 		}
 
 		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
-		const webServer = getTypedClientServer();
+		const webServer = getTypedClientServer(sessionId);
 		if (webServer) {
 			const { baseSessionId, tabId } = toTypedFrameIds(sessionId);
 

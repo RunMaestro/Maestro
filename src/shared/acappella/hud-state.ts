@@ -139,6 +139,11 @@ export function voiceHudStateLabel(
 	return VOICE_HUD_STATE_LABELS[visual];
 }
 
+/** The label with live mode on it, so it is never a guess who will answer. */
+export function withLiveMark(label: string, liveMode: boolean): string {
+	return liveMode ? `${label} · Live` : label;
+}
+
 /**
  * One sentence saying what is happening, for the live region and the tooltip.
  *
@@ -261,10 +266,14 @@ export interface VoiceSessionProjection {
 	 * broken microphone that was never opened.
 	 */
 	sttHearsAudio: boolean | null;
+	/** Live mode answers what is said now, so the HUD says that it does. */
+	liveMode: boolean;
 	/** Roles running on the mock tier against the user's wishes. Never hidden. */
 	substitutions: VoiceProviderSubstitution[];
 	/** Live STT hypothesis. Cleared when the utterance settles. */
 	partialTranscript: string;
+	/** Where those words go, when the user has left the tab they were said to. */
+	partialScope: VoiceScope | null;
 	/**
 	 * Set while a finished sentence is held before dispatch (hold-until-send, or
 	 * the settle window). `settlesAt` is epoch ms; the HUD counts down to it and
@@ -281,6 +290,8 @@ export interface VoiceSessionProjection {
 	 * (`agentSessionId` + `tabId`).
 	 */
 	lastDispatch: DispatchEvent | null;
+	/** The last message sent. A move right after it replaces `lastDispatch`, not this. */
+	lastSent: DispatchEvent | null;
 	/**
 	 * The agent the current turn is waiting on. Beside `lastDispatch`, which
 	 * outlives its turn as a reply address, so it cannot say who works NOW. Read

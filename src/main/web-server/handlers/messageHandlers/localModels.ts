@@ -5,7 +5,7 @@
  * local_models_cancel, local_models_verify, local_models_remove,
  * local_models_hf_add, local_models_hf_remove,
  * local_models_endpoints_detect, local_models_endpoint_models,
- * local_models_endpoint_test, local_models_run_task, local_models_score_injection, local_models_task_readiness, local_models_git_draft,
+ * local_models_endpoint_test, local_models_run_task, local_models_refusal_check, local_models_score_injection, local_models_task_readiness, local_models_git_draft,
  * local_models_semantic_index_status, _storage, _browse, _clear, local_models_search,
  * local_models_tab_cleanup, local_models_transcribe, local_models_proxy_status,
  * local_models_proxy_block, local_models_proxy_cache, local_models_runtimes_list,
@@ -59,6 +59,7 @@ import { speakNoticeRequest } from '../../../local-models/spoken-notices';
 import { draftPullRequestRequest } from '../../../local-models/git-drafts';
 import { scoreInjectionRequest } from '../../../local-models/injection-screen';
 import { runLocalTaskRequest } from '../../../local-models/task-router';
+import { checkReplyForRefusal } from '../../../refusal-check/evaluate';
 import { resolveTaskReadinessRequest } from '../../../local-models/task-readiness';
 import {
 	clearSemanticIndex,
@@ -357,6 +358,24 @@ export function handleLocalModelsRunTask(
 	return respond(ctx, client, message, 'local_models_run_task_result', async () => ({
 		result: await runLocalTaskRequest(message.taskId, message.input),
 	}));
+}
+
+/**
+ * Handle local_models_refusal_check - whether the reply of a turn that ran in the CLI
+ * declined a step, judged as a chat tab's reply is. The verdict rides in `result`.
+ */
+export function handleLocalModelsRefusalCheck(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	return respond(ctx, client, message, 'local_models_refusal_check_result', async () => {
+		const { agentId, request, reply } = message;
+		if (typeof agentId !== 'string' || !agentId) throw new Error('Missing agentId');
+		if (typeof reply !== 'string' || !reply) throw new Error('Missing reply');
+		const turn = { ...(typeof request === 'string' ? { request } : {}), reply };
+		return { result: await checkReplyForRefusal({ agentId, turn }) };
+	});
 }
 
 /**

@@ -138,6 +138,29 @@ describe('buildCueDailyRollup', () => {
 		});
 	});
 
+	const split = { inputTokens: 700, inputCacheWriteTokens: 300 };
+	it.each([
+		['codex', split, 1000],
+		['copilot-cli', split, 1000],
+		// Saved before Copilot's writes were taken out of its input.
+		['copilot-cli', { inputTokens: 1000 }, 1000],
+		['claude-code', { inputTokens: 700 }, 700],
+	])('keeps the input a %s run reported in every figure of the day', (agentType, usage, input) => {
+		const streamUsageJson = JSON.stringify({
+			...usage,
+			outputTokens: 50,
+			cacheCreationInputTokens: 300,
+		});
+		const { stats, profiles } = buildCueDailyRollup(
+			[makeEvent({ id: 'run', streamUsageJson, completedAt: NOW + 1_000 })],
+			{ ...noAttribution, agentTypeBySession: new Map([['agent-1', agentType]]) }
+		);
+
+		expect(stats[0].totals.totalInputTokens).toBe(input);
+		expect(Array.from(profiles[0].hours.values())[0].inputTokens).toBe(input);
+		expect(profiles[0].slowest[0].tokens).toBe(input + 50);
+	});
+
 	it('keeps the shortest and longest duration exact and buckets the rest', () => {
 		const durations = [1_234, 45_678, 45_712, 98_765];
 		const [profile] = buildCueDailyRollup(

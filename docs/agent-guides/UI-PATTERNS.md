@@ -23,8 +23,8 @@ tablet or a remote desktop. Ship them together, in the same change.
 
 The menu holds the everyday destinations only. An occasional surface (Tab Cleanup
 Suggestions, the Delegation Graph, Federation Settings Conflicts, Add Hosted
-Agent, Voice Setup) skips it on purpose and is reached from the palette, a
-context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
+Agent, Voice Setup, Agent Modals, Sign in Everywhere) skips it on purpose and is
+reached from the palette, a context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
 name the menu in `click`: that hint is what `maestro-cli open` tells people.
 
 Register the surface in `UI_SURFACES` (`src/shared/uiSurfaces.ts`) at the same
@@ -504,7 +504,7 @@ Two rules go with it. **Let a focused control keep its own keys**: bail out when
 
 ### Segmented Toolbars (`<SegmentedControl>`)
 
-A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by: [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
+A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
 
 ```tsx
 <SegmentedControl
@@ -527,6 +527,16 @@ For a bar that must shrink, give an option a `shortLabel`. Both forms render, th
 **A bar wider than its row scrolls sideways; it does not clip.** The container was `overflow-hidden` (which is what rounds the corners), so a five-segment bar on a phone simply lost its last two options - invisible AND unclickable, with no scrollbar to hint they were there. It is now `overflow-x-auto overflow-y-hidden no-scrollbar` with `shrink-0` segments. Two things are load-bearing: `overflow-y-hidden` must accompany `overflow-x: auto` (alone, `overflow-y` computes to `auto` and adds a vertical bar), and the segments do NOT shrink, because a squeezed segment reads as a different label rather than a narrower one. So the host still owns the shrink decision via `shortLabel` - this is only the floor that stops an option disappearing.
 
 **This is not `<RadioGroup>`.** That primitive renders the same semantics as stacked, description-carrying list rows for settings panes. `SegmentedControl` is the compact toolbar form for short labels where vertical space is scarce. Pick by layout, and do not add a `variant` prop to either one to cover the other.
+
+### Toolbar Order: Filter First
+
+In a row that holds a text filter and other list controls, `<FilterInput>` comes first. It decides which rows exist and is what gets reached for most. The order is:
+
+1. **Text filter** (`<FilterInput>`).
+2. **Other narrowing controls:** category pills, dropdowns, toggles.
+3. **Controls that re-shape the list** (sort, group, layout), pushed right when the row has room.
+
+Label a sort or group bar `Sort by` or `Group by`, with no colon. View tabs that replace the whole pane are navigation, not filters, so they may hold the left side with the filter on the right (`ComputerHistoryViewer`). References: `ProcessMonitor` and `MemoryViewer`.
 
 ### Sortable Table Headers (`<SortableTh>` + `useTableSort`)
 
@@ -635,7 +645,7 @@ Four details that are easy to miss:
 
 **A host-owned popup claims keys by returning `true` from `onKeyDown`.** That handler is installed at `Prec.highest`, so it sees the key before CodeMirror's own keymap; returning anything else leaves the key to the editor. Without the precedence the arrow keys would have already moved the caret by the time a popup was offered them, which is what makes a `{{`-autocomplete over CM6 possible at all (see `useEditorTemplateAutocomplete`). Returning nothing is the safe default and matches the pre-existing behaviour.
 
-`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: it opens on `edit` rather than `preview` (a prompt is opened here to be changed), and its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
+`MemoryViewer` is the reference implementation. Settings -> Maestro Prompts (`MaestroPromptsTab`) is the second rider and shows the variations: its Preview resolves `{{TEMPLATE}}` variables against the active agent first, because what matters about a prompt is what the agent finally receives.
 
 ### Keyboard Navigation in a `<DualPaneFileEditor>` List
 
@@ -2198,10 +2208,14 @@ push the text clear of the digits with `lineNumberGutterMetrics(value)`:
 ```tsx
 const metrics = lineNumberGutterMetrics(value);
 <div className="relative w-full h-full">
-	<TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
 	<textarea ref={ref} value={value} style={{ paddingLeft: metrics.textPaddingLeft }} />
+	<TextareaLineNumbers textareaRef={ref} value={value} theme={theme} />
 </div>;
 ```
+
+**Render the gutter after the textarea.** It measures the textarea in a layout
+effect, which runs before React attaches a later sibling's ref. Rendered first, it
+draws at the wrong size and offset until the first edit (#2604).
 
 The metrics are in `ch` units and reserve a minimum of two digits, so the editor
 does not reflow the first time the document reaches line 10, and the gutter
@@ -2378,8 +2392,9 @@ Gate any touch-only wiring behind `isCoarsePointer()` from `src/renderer/utils/t
 
 On phones the on-screen keyboard covers the bottom of the layout viewport, hiding the AI input and send controls. `useKeyboardVisibility` (`src/renderer/hooks/utils/useKeyboardVisibility.ts`) is the canonical detector - do NOT re-derive `window.visualViewport` math or listen for `focusin`/`resize` yourself. It is pure Visual Viewport API with zero app coupling, so it is a no-op on the Electron desktop app and anywhere the API is unavailable (both return `{ keyboardOffset: 0, isKeyboardVisible: false }`).
 
-- Compares `window.innerHeight` to `visualViewport.height` (minus `offsetTop`); a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`.
-- Recomputes on the viewport's `resize` (and, while the keyboard is up, `scroll`) events; cleans up its listeners on unmount.
+- Compares the `#root` height (100dvh) to `visualViewport.height`; a shrink past a 50px threshold reads as a keyboard and reports the eaten pixel height as `keyboardOffset`. Never use `window.innerHeight` for this: iOS WebKit shrinks it when it pans the page to a focused field.
+- Recomputes on the viewport's `resize` and `scroll` events; cleans up its listeners on unmount.
+- While the keyboard is up it scrolls the page back to 0. The shell padding already lifts the input, so the iOS focus pan would move it a second time, off the top of the screen. A pinch-zoomed page is left alone, and so is a focused field inside a `position: fixed` layer (dialog, sheet, drawer): the padding does not lift those, so the pan is what reveals the field.
 
 The app shell in `App.tsx` publishes the offset as a CSS custom property, and `.maestro-app-shell` consumes it as bottom padding (scoped to `html[data-runtime='web-desktop']`, so the native app is untouched):
 
@@ -2392,7 +2407,7 @@ const keyboardShellOffset = isWebDesktop() && isKeyboardVisible ? keyboardOffset
 
 ```css
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: max(env(safe-area-inset-bottom), var(--keyboard-offset, 0px));
 }
 ```
 
@@ -2474,9 +2489,9 @@ Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIf
 
 ## Left Bar Status Strip
 
-Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+Achievements, the web interface switch, agent modals, and the Cue decision shield are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, and words go in the tooltip. Achievements and the web interface are always drawn, dimmed when idle. The robot and the shield are drawn only while something waits for the user. Lucide art fills its box unevenly, so each icon has its own box size and `strokeWidth` that draw all of them about 12px tall with one line weight: match that when you add one, do not default to `w-4 h-4`. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of them in its header.
 
-**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the other two. The hamburger menu still opens About. The rail never drops one: its icons stop growing at the width of their cell.
+**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the others. The hamburger menu still opens About. The rail has room for three icons, so achievements yield there too while the web interface, robot, and shield are all drawn. Its icons stop growing at the width of their cell.
 
 ## Left Bar Header Width Gates
 
@@ -2503,7 +2518,7 @@ Three rules for adding a control here:
 
 - **Nothing in the row shrinks.** The band has no `min-w-0` and each control keeps its full width. Too much content must overflow the measured element, because that overflow is the signal.
 - **Add what changes its width to the content key** in `SessionList` (shown or hidden, its count, its text). The remembered widths are stale without it.
-- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason; the LIVE panel is `fixed`, and the notification list is portalled.
+- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason, and the notification list is portalled.
 
 jsdom has no layout, so the test (`useSidebarHeaderForm.test.tsx`) supplies the row's widths and asserts the order.
 
@@ -2835,6 +2850,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Formatting, IDs, and pricing
 
+- **One-time announcement of major news:** `ACTIVE_ANNOUNCEMENT` in `src/renderer/constants/oneTimeAnnouncement.ts` (null = dormant), drawn by `<OneTimeAnnouncementModal>`.
 - **The text of a group's pill:** `groupBadgeLabel(group)`, `GROUP_SHORT_LABEL_MAX_LENGTH` in `src/shared/formatters.ts`; `<GroupPill>` in `src/renderer/components/ui/GroupPill.tsx`; `withGroupShortLabel()` in `src/shared/groupAgentDefaults.ts` (never `abbreviateGroupName(group.name)` directly)
 
 #### Composer, queue, and transcript
@@ -2890,7 +2906,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
 - **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
 - **A free-text setting in a Settings card:** `<FieldSettingRow>` in `src/renderer/components/Settings/primitives/FieldSettingRow.tsx`; `density="compact"` on `<FormInput>` in `src/renderer/components/ui/FormInput.tsx`
-- **A Settings card of several settings (dividers, facts, disclosure, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardDisclosure>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
+- **A Settings card of several settings (dividers, facts, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
 - **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
 - **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
 - **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`
@@ -2921,6 +2937,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
 - **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`
 - **A status dot that shows live activity (busy, connecting, retrying):** `activeStatusHalo()` in `src/renderer/utils/theme.tsx`
+- **A title that opens a body, closed by default:** `<Disclosure>` in `src/renderer/components/ui/Disclosure.tsx`
 - **A labeled action button in a panel header:** `<HeaderActionButton>` (`iconOnlyOnPhone`) in `src/renderer/components/ui/HeaderActionButton.tsx`
 - **Where text sits inside a `<textarea>` / `<input>` (mirror measurement):** `measureFieldRanges()`, `copyMirroredStyles()`, `MIRRORED_STYLE_PROPS` in `src/renderer/utils/textFieldMirror.ts`.
 - **Cmd+D / Cmd+Shift+D multi-occurrence editing:** `findOccurrence()`, `planMultiRangeEdit()`, `wordRangeAt()` in `src/renderer/utils/occurrenceSelection.ts`; `installTextFieldMultiSelection()` in `src/renderer/services/textFieldMultiSelection.ts`; `matchesModChord()` in `src/renderer/utils/modChord.ts`
@@ -3024,6 +3041,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Keeping a scrolling strip's active item on screen:** `useRevealActiveItem()`, `revealActiveProps()`, `computeRevealScroll()` in `src/renderer/hooks/ui/useRevealActiveItem.ts`
 - **Showing that a scrolling strip has more past its edge:** `<ScrollPositionRail>` + `computeScrollRail()` in `src/renderer/components/ui/ScrollPositionRail.tsx` over `useScrollMeasure()` in `src/renderer/hooks/ui/useScrollMeasure.ts`.
 - **Find hits on the scrollbar (every find bar and highlighting filter):** `<SearchScrollMarkers>` in `src/renderer/components/ui/SearchScrollMarkers.tsx`, fractions in `src/renderer/utils/searchScrollMarkers.ts`, `useFilterScrollMarkers()` in `src/renderer/hooks/ui/useFilterScrollMarkers.ts`
+- **Reordering a short list by dragging its rows:** `useDragReorder()` in `src/renderer/hooks/ui/useDragReorder.ts`; `<DropIndicator>` in `src/renderer/components/ui/DropIndicator.tsx`; `moveItem()` in `src/shared/moveItem.ts`
 - **Reaching an off-screen item while dragging:** `useDragAutoScroll(ref, { active })` in `src/renderer/hooks/ui/useDragAutoScroll.ts`
 - **Keeping a virtualized list on its selection:** the virtualizer's own `scrollToIndex` from an effect, never a `ref` on the row; a plain list uses `useScrollIntoView` in `src/renderer/hooks/ui/useScrollIntoView.ts`
 - **Sizing a virtualized row the user's font decides:** `virtualizer.measureElement` + `data-index` and NO inline `height` (see `HistoryPanel`, `FileSearchModal`)

@@ -4,7 +4,7 @@ import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConf
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
-	ContextTranslationRecord,
+	ContextMarkerRecord,
 	ProjectKnowledge,
 } from '../../shared/maestro-lib/translation/types';
 import type { ParkedTranscript } from '../../shared/parkedTranscript';
@@ -45,6 +45,7 @@ import type { ConsultChain } from '../../shared/consultBudget';
 import type { AutoDriveSettings } from '../../shared/autoDrive';
 import type { BackgroundRequests } from '../../shared/local-models/background-requests';
 import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/run-on';
+import type { RefusalChain } from '../../shared/refusalSideStep';
 import type { TierRouting, TierTargets } from '../../shared/modelTiers';
 import type { CommandLevels } from '../../shared/customCommandLevels';
 import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
@@ -139,6 +140,8 @@ export type UsageDashboardViewMode =
 export type SettingsTab =
 	| 'about'
 	| 'general'
+	| 'conversations'
+	| 'automation'
 	| 'display'
 	| 'shortcuts'
 	| 'theme'
@@ -438,7 +441,7 @@ export interface LogEntry {
 	turnModel?: string;
 	turnProvider?: ToolType;
 	/** A committed native import, rendered as a standalone transcript marker. */
-	contextTranslation?: ContextTranslationRecord;
+	contextTranslation?: ContextMarkerRecord;
 	turnEffort?: string;
 	// Where this turn ran when the agent's model source was a source, copied
 	// from `AITab.turnRunOn`. Shown in place of the model pill.
@@ -562,20 +565,24 @@ export interface LogEntry {
 	// components/RefusalSideStepCard.tsx.
 	refusalSideStep?: RefusalSideStepPill;
 	// A step the model above declined in prose, inside a turn that ended normally,
-	// with an offer to ask the Refusal model for that step alone. Nothing is sent
-	// until the user has seen what goes. Written by services/declinedStep.ts. See
+	// with an offer to ask the Refusal model for that step alone. It is sent when the
+	// user sends it, or at once with `refusalDeclinedStep: 'ask'`. Written by services/declinedStep.ts. See
 	// components/DeclinedStepCard.tsx.
 	declinedStep?: {
 		/** The step, as a short instruction. */
 		step: string;
 		/** The reply's own words that declined it. */
 		quote: string;
+		/** The request's own words that ask for it. Absent: never sent without a click. */
+		asked?: string;
 		status: 'offered' | 'sent' | 'dismissed';
 		/** The model that declined, and once sent, the one asked instead. In words. */
 		fromModel?: string;
 		toModel?: string;
 		/** The declining turn was read-only, so the follow-up is too. */
 		readOnly?: boolean;
+		/** The declining turn was a Refusal model's own, so the step goes to the next one. */
+		chain?: RefusalChain;
 	};
 }
 
@@ -700,16 +707,6 @@ export interface MentionHandoff {
 	};
 }
 
-/** A queued message waiting on a context translation review (`QueuedItem.translationHold`). */
-export interface QueuedTranslationHold {
-	/** The provider the message runs on, which the tab's context must be translated to. */
-	provider: ToolType;
-	/** The refusal `prepareTabForSend` gave, shown on the card and printed by the CLI. */
-	reason: string;
-	/** Nothing converts the context: the user picks a fallback (`continueWithoutTranslation()`). */
-	unsupported?: true;
-}
-
 export interface QueuedItem {
 	id: string; // Unique item ID
 	/** Increases only when a failed dispatch restores this ID. Older removals must not erase it. */
@@ -751,21 +748,13 @@ export interface QueuedItem {
 	turnReadOnly?: boolean;
 	turnSaveToHistory?: boolean;
 	// The message arrived over the Federation client protocol: the turn is a hosted agent's and
-	// runs with `MAESTRO_HOSTED_TURN`, so its `ask` and `dispatch` stay on this host.
+	// runs with `MAESTRO_HOSTED_TURN`, so its `ask` and `dispatch` reach only this host and its peers.
 	hostedTurn?: boolean;
 	// Force parallel: dispatches immediately when this tab finishes, skipping cross-tab wait
 	forceParallel?: boolean;
 	// Held/paused: kept in the queue (preserving order) but skipped by every
 	// dispatch path until the user resumes it. See utils/executionQueue.ts.
 	paused?: boolean;
-	/**
-	 * Why this item is held: its tab's context must be translated to `provider` and that
-	 * translation needs the user's review first (`prepareTabForSend`). The card draws a Review
-	 * Translation button and `maestro-cli queue list` reports it, so the hold never depends on a
-	 * toast. Set and cleared only by `applyQueuedItemDispatchFailure`; a committed translation for
-	 * the tab releases it (`releaseTranslationHolds`).
-	 */
-	translationHold?: QueuedTranslationHold;
 	/**
 	 * Waits in a hosted agent's HOST queue (`projectHostedSession()`): drawn as a queued card here,
 	 * never run here. Remove and Hold / Resume act on the host.
@@ -859,11 +848,14 @@ export interface QueuedItem {
 	// with - the configuration it was queued with, not whatever is selected by
 	// the time the queue drains. Undefined only on items queued by older builds.
 	turnSettings?: QueuedTurnSettings;
-	// This item is a refused message being asked again on the Model Map's Refusal
-	// model (services/refusalSideStep.ts). `turnSettings` then names that model and
-	// stays as it is through any retry, and a second refusal is shown, not
-	// side-stepped again.
+	// This item is a refused message being asked again on a Refusal model
+	// (services/refusalSideStep.ts). `turnSettings` then names that model and stays as
+	// it is through any retry.
 	refusalReask?: boolean;
+	// What was refused first and which Refusal models were asked since, this item's
+	// included. A refusal of this item goes to the next model of the list; without a
+	// chain it is shown.
+	refusalChain?: RefusalChain;
 	// Run this turn in a provider session of its own, and leave the tab's session
 	// as it is: the turn carries what it needs in `agentContext`, for a model that
 	// cannot hold (or should not be sent) the whole conversation. The answer is
@@ -986,6 +978,9 @@ export interface BatchRunState {
 	// failure lands. `null` means the run opted out. Resolved once at run start
 	// rather than per error so a run keeps the terms it was launched under.
 	autoResumePolicy?: import('../../shared/autorunAutoResume').AutoResumePolicy | null;
+	// The model and effort the latest turn was sent with. A hint, the Auto model or
+	// an agent edit can change them at any task. Unset until the first turn starts.
+	currentTurn?: import('../../shared/autoRunTurn').AutoRunTurn;
 	sessionIds: string[]; // Claude session IDs from each iteration
 	startTime?: number; // Timestamp when batch run started
 	cumulativeTaskTimeMs?: number; // Sum of actual task durations (most accurate work time measure)
@@ -1292,8 +1287,8 @@ export interface AITab {
 	/** Latest native owner awaiting lazy translation, even if the destination has an older slot. */
 	pendingTranslation?: ToolType;
 	/**
-	 * The provider the user chose to continue this tab on without a conversion, because nothing
-	 * converts its context (`continueWithoutTranslation()`). A provider switch clears it.
+	 * The provider the user chose to continue this tab on without a conversion
+	 * (`continueWithoutTranslation()`). A provider switch clears it.
 	 */
 	translationDeclinedFor?: ToolType;
 	/**
@@ -1314,6 +1309,13 @@ export interface AITab {
 	 * usage and context reading are that session's and never become the tab's.
 	 */
 	turnDetached?: { agentSessionId?: string };
+	/** The latest turn asked a refused message again (`QueuedItem.refusalChain`). */
+	turnRefusalChain?: RefusalChain;
+	/**
+	 * That turn ran a tool. Kept here because the tool rows leave the transcript when the
+	 * turn ends: a message is only handed on by itself when nothing was done for it yet.
+	 */
+	turnUsedTools?: boolean;
 	/** Actual running Codex transport from main, including per-turn exec fallbacks. */
 	turnCodexTransport?: CodexTransport;
 	turnRunOnTarget?: RunOnTarget;
@@ -1813,6 +1815,8 @@ export interface Session {
 	 * and can be promoted to a long-lasting agent at any time.
 	 */
 	sessionKind?: 'agent' | 'conversation';
+	/** Browser tabs load through the machine the agent runs on. Unset means on; only `false` is stored. */
+	remoteBrowserTunnel?: boolean;
 	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
 	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
@@ -2405,6 +2409,14 @@ export interface DirectorNotesSettings {
 	 * `progress` narrative section measuring distance to the target.
 	 */
 	idealEndState?: string;
+	/**
+	 * Let the synopsis provider read the Computer History digests of the window,
+	 * so every section draws on them. Undefined counts as off, and it has
+	 * no effect while Computer History itself is off. Only the desktop app or the
+	 * CLI can change it or get such a synopsis: screen history never reaches a
+	 * browser.
+	 */
+	includeComputerHistory?: boolean;
 	/** Custom path to the agent binary */
 	customPath?: string;
 	/** Custom arguments for the agent */

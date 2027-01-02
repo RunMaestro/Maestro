@@ -44,7 +44,7 @@ import {
 	recoverQueuedItem,
 	type ReplayBlockedReason,
 } from '../utils/executionQueue';
-import { settleTabThinkingState } from '../utils/tabHelpers';
+import { findChatTab, settleTabThinkingState } from '../utils/tabHelpers';
 import {
 	canCompactTabContext,
 	compactTabContext,
@@ -76,6 +76,7 @@ import { notifyToast } from './notificationStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from './agentStore';
 import type {
 	AgentError,
+	AITab,
 	LogEntry,
 	QueuedItem,
 	QueuedTurnSettings,
@@ -86,6 +87,7 @@ import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
+import { isQueueHeldForQuit } from './quitWhenIdleStore';
 
 export {
 	CUT_REPLY_STOPPED_TEXT,
@@ -236,13 +238,22 @@ function markRetryCardStopped(sessionId: string, tabId: string, outageId: string
 
 /** Drop the tab's `agentError` after a retry succeeds, if it still matches `retriedMessage`. */
 function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: string): void {
-	const tab = getSessionAiTab(sessionId, tabId);
+	const session = getSessionById(sessionId);
+	const tab = session && findChatTab(session, tabId);
 	if (!tab?.agentError || tab.agentError.message !== retriedMessage) return;
 
+	const withoutError = (t: AITab): AITab => (t.id === tabId ? { ...t, agentError: undefined } : t);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
-		...(s.state === 'error' ? { state: 'idle' as const, agentError: undefined } : {}),
-		aiTabs: mapSessionTab(s.aiTabs, tabId, { agentError: undefined }),
+		// Only when this tab owns the agent-level error: a parked tab's recovery must
+		// not clear another tab's error.
+		...(s.state === 'error' && s.agentErrorTabId === tabId
+			? { state: 'idle' as const, agentError: undefined }
+			: {}),
+		aiTabs: s.aiTabs.map(withoutError),
+		...(s.orphanedThinkingTabs && {
+			orphanedThinkingTabs: s.orphanedThinkingTabs.map(withoutError),
+		}),
 	}));
 }
 
@@ -260,7 +271,8 @@ function clearTabAgentError(sessionId: string, tabId: string, retriedMessage: st
 function onCurrentModel(sessionId: string, tabId: string, item: QueuedItem): QueuedItem {
 	const session = getSessionById(sessionId);
 	if (!session) return item;
-	const tab = session.aiTabs?.find((t) => t.id === tabId);
+	// A tab closed mid-turn is parked and keeps its own model and effort there.
+	const tab = findChatTab(session, tabId);
 	const projected = projectTabProvider(
 		session,
 		tab,
@@ -293,6 +305,18 @@ function surfaceTabError(sessionId: string, tabId: string, linkLost: boolean): v
 	}));
 }
 
+/** How long a retry held by a deferred quit waits before it looks again. */
+const QUIT_HOLD_RECHECK_MS = 1000;
+
+/**
+ * Whether "Quit after active agents finish" holds an automatic retry of `session`. The prompt then
+ * stays in the saved queue for the next launch, and a cancelled quit lets the retry go on. A hosted
+ * agent's turn runs on its host, where it outlives the quit, so its retry still goes.
+ */
+function isRetryHeldForQuit(session: Session | undefined): boolean {
+	return isQueueHeldForQuit() && !hostedTargetOf(session);
+}
+
 // Every import is read inside a call, never while this object is built: this module sits in import
 // cycles, and a value read early is still uninitialized and throws at boot.
 const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
@@ -313,10 +337,12 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 			typeof useSessionStore.subscribe === 'function'
 				? useSessionStore.subscribe(listener)
 				: undefined,
-		resendHold: (sessionId) => {
-			if (isArchivedConversation(getSessionById(sessionId))) return 'closed';
+		resendHold: (sessionId, byUser) => {
+			const session = getSessionById(sessionId);
+			if (isArchivedConversation(session)) return 'closed';
 			// An in-flight account switch is still copying transcripts.
-			return isAccountSwitchInFlight(sessionId) ? { waitMs: ACCOUNT_SWITCH_HOLD_MS } : null;
+			if (isAccountSwitchInFlight(sessionId)) return { waitMs: ACCOUNT_SWITCH_HOLD_MS };
+			return !byUser && isRetryHeldForQuit(session) ? { waitMs: QUIT_HOLD_RECHECK_MS } : null;
 		},
 	},
 	queue: {
@@ -433,6 +459,7 @@ export const {
 	noteOutageCutReply,
 	isAwaitingContextCompaction,
 	retryNow,
+	retryEarly,
 	retryConnectionOutagesNow,
 	retryStartupOutagesNow,
 	cancelRecoveryForTab,

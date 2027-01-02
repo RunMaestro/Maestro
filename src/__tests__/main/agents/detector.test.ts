@@ -92,6 +92,7 @@ vi.mock('fs', async () => {
 
 // Get mocked modules
 import { execFileNoThrow } from '../../../main/utils/execFile';
+import { clearOpenCodeEffortCache } from '../../../main/agents/opencode-effort';
 import { logger } from '../../../main/utils/logger';
 import { primeOmpModelCatalog, computeOmpCatalogKey } from '../../../main/agents/omp-model-catalog';
 import * as fs from 'fs';
@@ -1557,6 +1558,48 @@ describe('agent-detector', () => {
 			expect(models.filter((m) => m === 'claude-opus-5-5')).toHaveLength(1);
 		});
 
+		it('should not offer a model source model from the usage history as a Claude model', async () => {
+			const bedrockArn = 'arn:aws:bedrock:us-east-1:1234:application-inference-profile/abc';
+			mockReadFiles([
+				[
+					'.claude.json',
+					JSON.stringify({
+						projects: {
+							'/w': {
+								lastModelUsage: {
+									'adverserial/cyberkimi': {},
+									'qwen3:8b': {},
+									'anthropic/claude-opus-5.5': {},
+									'claude-preview-9': {},
+									'us.anthropic.claude-opus-5-5-v1:0': {},
+									[bedrockArn]: {},
+								},
+							},
+						},
+					}),
+				],
+				['stats-cache.json', JSON.stringify({ modelUsage: { 'kimi-k3.1-pro': {} } })],
+			]);
+			await detectClaude();
+
+			const models = await detector.discoverModels('claude-code');
+			expect(models).toEqual(
+				expect.arrayContaining([
+					'claude-preview-9',
+					'us.anthropic.claude-opus-5-5-v1:0',
+					bedrockArn,
+				])
+			);
+			for (const id of [
+				'adverserial/cyberkimi',
+				'qwen3:8b',
+				'anthropic/claude-opus-5.5',
+				'kimi-k3.1-pro',
+			]) {
+				expect(models).not.toContain(id);
+			}
+		});
+
 		it('should surface used models when there is no catalog at all', async () => {
 			_readdirSync.mockImplementation(() => {
 				throw new Error('ENOENT');
@@ -2373,6 +2416,108 @@ describe('agent-detector', () => {
 	});
 
 	describe('discoverConfigOptions', () => {
+		describe('OpenCode effort levels', () => {
+			beforeEach(() => clearOpenCodeEffortCache());
+
+			const catalogue = JSON.stringify({
+				data: [
+					{ providerID: 'synthetic', id: 'ergo', variants: [{ id: 'low' }, { id: 'max' }] },
+					{ providerID: 'ollama', id: 'gemma4:latest', variants: [] },
+				],
+			});
+
+			const mockOpenCode = (version: string, readCatalogue: () => string) =>
+				mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+					if (args[0] === 'opencode') {
+						return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
+					}
+					if (cmd === '/usr/bin/opencode' && args[0] === '--version') {
+						return { stdout: version, stderr: '', exitCode: 0 };
+					}
+					if (cmd === '/usr/bin/opencode' && (args[0] === 'api' || args[1] === '--verbose')) {
+						return { stdout: readCatalogue(), stderr: '', exitCode: 0 };
+					}
+					return { stdout: '', stderr: 'not found', exitCode: 1 };
+				});
+
+			it('offers the variants of the chosen model only', async () => {
+				mockOpenCode('opencode v2.5.1\n', () => catalogue);
+				const levels = (model?: string) =>
+					detector.discoverConfigOptions('opencode', 'reasoningEffort', false, undefined, model);
+
+				expect(await levels('synthetic/ergo')).toEqual(['', 'low', 'max']);
+				expect(await levels('synthetic/ergo#max')).toEqual(['', 'low', 'max']);
+				expect(await levels('ollama/gemma4:latest')).toEqual([]);
+				expect(await levels(undefined)).toEqual([]);
+			});
+
+			it('asks again when the catalogue did not list the model yet', async () => {
+				let answer = '{"data":[]}';
+				mockOpenCode('opencode v2.5.1\n', () => answer);
+				const levels = () =>
+					detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						undefined,
+						'synthetic/ergo'
+					);
+
+				expect(await levels()).toEqual([]);
+				answer = catalogue;
+				expect(await levels()).toEqual(['', 'low', 'max']);
+			});
+
+			it('offers the variants a 1.x install lists', async () => {
+				mockOpenCode(
+					'1.17.13\n',
+					() => `synthetic/ergo\n${JSON.stringify({ variants: { low: {}, max: {} } }, null, 2)}\n`
+				);
+				expect(
+					await detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						undefined,
+						'synthetic/ergo'
+					)
+				).toEqual(['', 'low', 'max']);
+			});
+
+			it('offers nothing before 1.1.1, which has no way to take a level', async () => {
+				mockOpenCode('1.1.0\n', () => catalogue);
+				expect(
+					await detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						undefined,
+						'synthetic/ergo'
+					)
+				).toEqual([]);
+			});
+
+			it('re-reads the levels after a forced model discovery', async () => {
+				let answer = catalogue;
+				mockOpenCode('opencode v2.5.1\n', () => answer);
+				const levels = () =>
+					detector.discoverConfigOptions(
+						'opencode',
+						'reasoningEffort',
+						false,
+						undefined,
+						'synthetic/ergo'
+					);
+
+				expect(await levels()).toEqual(['', 'low', 'max']);
+				answer = catalogue.replace('"max"', '"high"');
+				await detector.discoverModels('opencode');
+				expect(await levels()).toEqual(['', 'low', 'max']);
+				await detector.discoverModels('opencode', true);
+				expect(await levels()).toEqual(['', 'low', 'high']);
+			});
+		});
+
 		it.each([
 			[
 				'from --help output',

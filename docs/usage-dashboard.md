@@ -102,7 +102,8 @@ Interactive, Auto Run, and Auto Drive records are never deleted, so they go back
 **Query Source:** A donut that splits the range's work by source:
 
 - **Interactive** - prompts you typed
-- **Auto Run/Drive** - Auto Run document work, and turns that [Auto Drive](/general-usage#auto-drive) started for you
+- **Auto Run** - Auto Run document work
+- **Auto Drive** - turns that [Auto Drive](/general-usage#auto-drive) started for you
 - **Cue** - Maestro Cue runs (only when Maestro Cue is enabled)
 
 Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range starts before the first day that has Cue statistics, the chart says that the Cue slice covers only part of the range.
@@ -152,7 +153,7 @@ The **N agents** chip on each row of the Providers tab opens this tab, filtered 
 - **Tokens & Cost**: total tokens, input and output, cache reads, and cost. A note shows when some queries have no token data. A separate line shows the agent's lifetime tokens and cost since it was created.
 - **Daily Activity** for every day of the range.
 - **Time per Query**: minimum, median, p95, and maximum.
-- **Query Source**: the split between your prompts and the turns that Auto Run and Auto Drive started.
+- **Query Source**: the split between your prompts, Auto Run turns, and the turns that Auto Drive started.
 - **Auto Run**: **Runs**, **Tasks completed**, **Longest run**, and **Total run time** for the agent's Auto Runs in the range.
 - The worktree relationship (the parent of a worktree, or the number of worktrees of a parent).
 - The tab breakdown, described below.
@@ -315,7 +316,7 @@ To open it from a terminal, run `maestro-cli open usage-dashboard --tab models`.
 | **Tasks**               | One sortable row per task: housekeeping tasks, System One tasks, and `agent:<verb>` for requests agents sent with `maestro-cli s1`. Columns are **Runs**, **Errors**, **Tokens**, **p50**, **p95** and **Where it ran**                                                                                                                                                                                            |
 | **Model Source Agents** | One tile per agent whose turns ran on a model source: the model and source, the harness, **Turns**, **Tokens in**, **Tokens out** and **p50 turn**                                                                                                                                                                                                                                                                 |
 | **System One**          | **How decisions ended** (**Answered**, **Failed open**, **Failed closed**, **No answer**, **Cancelled**), with how many were answered from the cache, timed out, and the spend. **Auto routing, by tier** (**Low**, **Medium**, **High**). A per-task table with a **Timed out** column, and a line per engine                                                                                                     |
-| **Token Proxy Savings** | Three headline figures, a daily chart, splits by mode, provider route and algorithm, the provider's own usage, then a row for **All agents** and one per agent. Marked **Estimate**. See **Token Proxy Savings, top to bottom** below                                                                                                                                                                              |
+| **Token Proxy Savings** | Four headline figures, a daily chart, splits by mode, provider route and algorithm, the provider's own usage, then a row for **All agents** and one per agent. Marked **Estimate**. See **Token Proxy Savings, top to bottom** below                                                                                                                                                                               |
 
 A few things to know when reading it:
 
@@ -324,17 +325,19 @@ A few things to know when reading it:
 - **Unknown is not remote.** A source that was removed from Settings, or an OpenJev engine with no address, cannot be placed, so it says Unknown and is left out of the On This Machine share.
 - **A timeout is not its own outcome.** It is why a decision failed, so it is counted in the failed slices and also shown on its own.
 - **System One reads a 30-day ledger.** On a quarter, year or all-time range the tab says the decision outcomes reach back only that far. The Auto routing split and the request counts in Sources go back the whole range.
-- **Token savings are estimates.** The proxy counts at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings. **Tokens saved** reads `-` for an agent whose requests only passed through.
+- **Token savings are estimates.** The proxy counts at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings: **Net savings** is the figure in money, and it is an estimate too. **Tokens saved** reads `-` for an agent whose requests only passed through.
 - **Cue runs and headless `maestro-cli send` are not in Model Source Agents.** They write no turn record, so a model source used there does not appear.
 
 **Token Proxy Savings, top to bottom:**
 
 - **Loaded** is when the last read of the range finished. It is not when the range starts. **Refresh** reads the range again. The tab also refreshes a moment after new usage is recorded, and it does not poll while it is open. **Settings > Models > Gateway** opens the proxy settings: each agent's mode, the exclusions and the original and replacement view stay there.
+- **Net savings (est.)** is the first card: what the text left out was worth, less the extra cost of the prompt cache writes that shortening caused. It is in dollars at API list price, and a share of what the measured requests would have cost without shortening. A loss has a minus sign and is red. `unknown` means that no request could be measured, and the line under the figure says how many shortened requests are not measured. An older desktop sends no net savings, so the card is absent. The **Net savings** block under the cards shows both sides of the figure. See [how it is computed](./local-models#the-maestro-proxy).
+- **Net savings is not proof that shortening pays.** It does not count extra requests or longer answers that shortening led to. In our December 2026 test, which did count them, neither compress mode had a measured cost saving with Claude Code, so this card can show a gain where whole tasks cost no less. A subscription is not billed per token: there the figure is a price on the API, not money back.
 - **Payload reduction (est.)** is the estimated tokens the proxy removed, as a share of the estimated tokens that arrived in the requests it read (the line under it says how many). **Request coverage** is how many of the requests carried were read. A request that passed through unread is counted, and nothing about its size is estimated. **Processing time (mean)** is the mean time the proxy held a request, with the distribution and the number of timed requests under it. `unknown` means no read request carried a time, and a range with too few timed requests shows no percentiles.
 - **Provider-bound text estimates, by day** draws the estimated tokens as they arrived (solid) and as they were sent (dashed), one slot for each local calendar day from the start of the range. A gap is a day on which the proxy read nothing: its figures are unknown, not zero. The first day of a rolling range holds only the requests after the range started.
 - **Request mode** and **Provider route** split the requests carried, each request in one slice. A request recorded before the mode was tracked is **not recorded**. **Algorithm contributions** count the blocks each algorithm helped shorten. A block can be counted under more than one algorithm, so the bars do not add up, and the note under them says how many requests recorded their algorithms.
 - **Provider usage** is what the provider counted, class by class, with the number of requests each class covers. It is separate from the estimates above and from Maestro's own cache: the verdicts reused under **How the proxy handled these requests** come from Maestro's compression cache, not the provider's prompt cache.
-- Net dollar savings and answer quality are not evaluated, and no grade is given.
+- Answer quality, and any extra requests or longer answers that shortening led to, are not evaluated, and no grade is given.
 
 **Inspect start context, opportunities, inventory and continuity** opens a read-only detail view.
 Its proxy observations cover the app's lifetime across agents, independently of the dashboard
@@ -459,7 +462,7 @@ The Activity tab shows when and how you work over time.
 
 Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
 
-**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run/Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
+**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, Auto Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
 
 **Auto Drive:** How often [Auto Drive](./general-usage#auto-drive) answered a finished turn for you. The cards show:
 
@@ -632,7 +635,7 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats`                 | The dashboard totals for a range, including the Prompts figures                                               |
 | `maestro-cli stats-tokens`          | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
 | `maestro-cli stats-lifetime`        | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
-| `maestro-cli stats-delegation`      | The interactive, Auto Run/Drive, and Cue split for a range and for each day                                   |
+| `maestro-cli stats-delegation`      | The interactive, Auto Run, Auto Drive, and Cue split for a range and for each day                             |
 | `maestro-cli stats-cue`             | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
 | `maestro-cli stats-plan-usage`      | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
 | `maestro-cli stats-agents`          | Agents Over Time: agents for each day, with created and deleted counts                                        |
@@ -642,6 +645,30 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | `maestro-cli stats-export`          | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
 | `maestro-cli stats-indexing`        | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
 | `maestro-cli stats-query`           | A read-only SQL query against the stats database                                                              |
+
+## Season in Review
+
+From December 1 to January 15, Maestro turns your year into a film of about 100 seconds: you, the
+conductor, and the agents who played for you. The rest of the year it is not offered.
+
+Open it with `Opt+Cmd+Shift+R` (`Alt+Ctrl+Shift+R` on Windows and Linux), from the command palette
+("Season in Review"), or from the hamburger menu. The film covers the calendar year, so in January
+you still see the whole year before.
+
+- **It is made on your computer.** The film is drawn live from the same local statistics as the Usage
+  Dashboard. Nothing is uploaded, no video file is made, and it shows no cost figures.
+- **It is yours.** The cast, the acts and the title you are given at the end depend on your numbers.
+- **It needs a little of the year.** At least 25 turns on 3 different days. Until then it tells you how
+  far along you are.
+- **Reduced motion.** With your system's reduced motion setting on, the film waits for you to press
+  Play, the camera stays steady, and the flashes are dimmed.
+
+`maestro-cli open season-review` opens the film, and `maestro-cli stats-season` prints the stats and
+the figures it shows (`--json` for all of them).
+
+Music: Beethoven, Symphony No. 5, first movement (excerpt). (O) Fulda Symphonic Orchestra,
+"Symphonie Nr. 5 c-moll", 2002, V.1.0, http://www-plan.cs.colorado.edu/henkel/fso/, under the
+[EFF Open Audio License 1.0](https://web.archive.org/web/20041204014314/http://www.eff.org/IP/Open_licenses/eff_oal.php).
 
 ## Reopening the Dashboard
 

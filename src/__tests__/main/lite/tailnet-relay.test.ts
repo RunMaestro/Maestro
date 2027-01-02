@@ -129,25 +129,28 @@ describe.each(['tailscale', 'lan'] as const)(
 			).toBe(502);
 			expect(requests).toBe(1);
 		});
-		it('uses real WebSocket upgrade, sends a command only once and closes its sockets on cancellation', async () => {
-			const url = new URL(relay.url);
-			url.protocol = 'ws:';
-			url.pathname = CONNECT_PATH + '/ws';
-			const socket = new WebSocket(url, {
-				origin: relay.url.origin,
-				headers: { [ADMISSION_HEADER]: credential },
-			});
-			await once(socket, 'open');
-			const reply = once(socket, 'message');
-			socket.send('one command');
-			await reply;
-			expect(commands).toBe(1);
-			const closed = once(socket, 'close');
-			abort.abort();
-			await closed;
-			expect(socket.readyState).toBe(WebSocket.CLOSED);
-			expect(commands).toBe(1);
-		});
+		it.each(['/ws', '/tcp'])(
+			'uses real WebSocket upgrade on %s, sends a command only once and closes its sockets on cancellation',
+			async (route) => {
+				const url = new URL(relay.url);
+				url.protocol = 'ws:';
+				url.pathname = CONNECT_PATH + route;
+				const socket = new WebSocket(url, {
+					origin: relay.url.origin,
+					headers: { [ADMISSION_HEADER]: credential },
+				});
+				await once(socket, 'open');
+				const reply = once(socket, 'message');
+				socket.send('one command');
+				await reply;
+				expect(commands).toBe(1);
+				const closed = once(socket, 'close');
+				abort.abort();
+				await closed;
+				expect(socket.readyState).toBe(WebSocket.CLOSED);
+				expect(commands).toBe(1);
+			}
+		);
 		it('reuses the recovery port and refuses an origin-changing fallback', async () => {
 			const origin = relay.url.origin;
 			const port = Number(new URL(origin).port);

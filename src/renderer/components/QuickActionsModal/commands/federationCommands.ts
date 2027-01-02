@@ -1,5 +1,7 @@
 import type { MirroredPeer } from '../../../../shared/maestro-lib/client/peer-mirror';
 import type { QuickAction } from '../types';
+import { isLocalHostStationId } from '../../../../shared/hostAttach';
+import { TAKE_OVER_FROM_HOST_LABEL } from '../../../services/attachedHost';
 
 interface LinkedStationCommandTarget {
 	remoteId: string;
@@ -35,6 +37,8 @@ interface BuildFederationCommandsArgs {
 	linkStationShortcut?: QuickAction['shortcut'];
 	linkedStations?: LinkedStationCommandTarget[];
 	requestUnlinkStation?: (remoteId: string, name: string) => void;
+	/** Set while this window runs beside a headless host on this computer. */
+	takeOverFromHost?: () => void;
 	setQuickActionOpen: (open: boolean) => void;
 }
 
@@ -60,9 +64,21 @@ export function buildFederationCommands({
 	linkStationShortcut,
 	linkedStations = [],
 	requestUnlinkStation,
+	takeOverFromHost,
 	setQuickActionOpen,
 }: BuildFederationCommandsArgs): QuickAction[] {
 	const actions: QuickAction[] = [];
+	if (takeOverFromHost) {
+		actions.push({
+			id: 'federation-take-over-from-host',
+			label: TAKE_OVER_FROM_HOST_LABEL,
+			subtext: 'Restart and run the agents of the host on this computer here',
+			action: () => {
+				takeOverFromHost();
+				setQuickActionOpen(false);
+			},
+		});
+	}
 	if (openLinkStation) {
 		actions.push({
 			id: 'federation-link-station',
@@ -77,6 +93,7 @@ export function buildFederationCommands({
 	}
 	if (requestUnlinkStation) {
 		for (const station of linkedStations) {
+			if (isLocalHostStationId(station.remoteId)) continue;
 			actions.push({
 				id: `federation-unlink-station-${station.remoteId}`,
 				label: `Unlink Station: ${station.name}`,

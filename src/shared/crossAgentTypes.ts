@@ -267,6 +267,11 @@ export interface CrossAgentRequest {
 	 * the id captured from the first consult, so the target keeps continuity.
 	 */
 	resumeAgentSessionId?: string;
+	/**
+	 * The consult tab's earlier conversation as plain text, when the target changed provider and
+	 * nothing converts it (`pendingProviderHandoff`). It goes ahead of the whole prompt.
+	 */
+	carriedContext?: string;
 	/** The user's message (still contains the `@target` token verbatim). */
 	userPrompt: string;
 	/** The (already windowed by Phase 02) source transcript to forward. */
@@ -311,6 +316,15 @@ export interface CrossAgentRequest {
 	 * was admitted already.
 	 */
 	sourceConsultChain?: ConsultChain;
+	/**
+	 * Latest time (epoch ms) this request may start after waiting behind an earlier
+	 * consult on the same consult tab. Past it, the request is dropped unasked. Set
+	 * by a caller that stops listening at a known time (`maestro-cli ask --timeout`),
+	 * so no provider process is started for an answer nobody will read. An absolute
+	 * time, so the steps between that caller and the router cannot extend it.
+	 * Absent: it waits until its turn comes.
+	 */
+	startBefore?: number;
 	/** When the request was created (epoch ms). */
 	createdAt: number;
 }

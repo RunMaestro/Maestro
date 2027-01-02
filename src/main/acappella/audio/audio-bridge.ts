@@ -69,6 +69,10 @@ export interface AudioBridgeSession {
 	noteSpeechEnd(ending: SpeechEnding): void;
 	/** The recogniser is done with an ended utterance. Once for every {@link noteSpeechEnd}. */
 	noteUtteranceSettled(): void;
+	/** Whether the recogniser is fed during a turn too. Absent reads as no. */
+	keepsListening?(): boolean;
+	/** Whether live mode answers. Absent reads as no. */
+	isLiveNow?(): boolean;
 	/** The early look at a pause: true ends the utterance now. See `AudioPipelineOptions.onSpeechPause`. */
 	endsAtPause(peek: () => Promise<string | null>): Promise<boolean>;
 }
@@ -252,7 +256,16 @@ export class VoiceAudioBridge {
 		return this.pipeline.isPlaybackActive;
 	}
 
+	/** Speech in the host that has not sounded yet, or null when it never reported. */
+	getPlaybackQueuedMs(): number | null {
+		return this.pipeline.playbackQueuedMs;
+	}
+
 	/** Discard audio already queued in the host. Audio the user talked over. */
+	expectEcho(): void {
+		this.pipeline.expectEcho();
+	}
+
 	flushPlayback(): void {
 		this.send({ kind: 'flush' });
 	}

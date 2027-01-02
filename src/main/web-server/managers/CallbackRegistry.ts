@@ -34,6 +34,7 @@ import type {
 	AutoDriveFilterCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
+	AgentErrorClearCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
@@ -213,6 +214,7 @@ export interface WebServerCallbacks {
 	autoDriveFilterCommand: AutoDriveFilterCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
 	refreshSession: SessionRefreshCallback | null;
+	clearAgentErrors: AgentErrorClearCallback | null;
 	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	chatShellCommand: ChatShellCommandCallback | null;
@@ -339,6 +341,9 @@ export interface WebServerCallbacks {
 
 /** Message handler callbacks supplied directly by WebServer rather than CallbackRegistry. */
 type WebServerLocalCallbackKey =
+	| 'getFederationDevices'
+	| 'getFederationDevice'
+	| 'setFederationDeviceNetworkAccess'
 	| 'getAutoRunState'
 	| 'getLiveSessionInfo'
 	| 'isSessionLive'
@@ -470,6 +475,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	refreshSession: () => notConfigured('Refreshing sessions is not configured'),
+	clearAgentErrors: () => notConfigured('Clearing agent errors is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
 	achievementCardCommand: () => notConfigured('The achievement card is not configured'),
@@ -744,6 +750,7 @@ export class CallbackRegistry {
 		agentText?: Parameters<EnqueueCommandCallback>[12],
 		entryId?: string,
 		originHost?: string,
+		automated?: boolean,
 		hostedTurn?: boolean
 	): Promise<EnqueueCommandResult> {
 		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
@@ -764,6 +771,9 @@ export class CallbackRegistry {
 		if (agentText || entryId || originHost || hostedTurn) args.push(agentText);
 		if (entryId || originHost || hostedTurn) args.push(entryId);
 		if (originHost || hostedTurn) args.push(originHost);
+		if ((originHost && automated) || hostedTurn) {
+			args.push(originHost && automated ? true : undefined);
+		}
 		if (hostedTurn) args.push(true);
 		return this.callbacks.enqueueCommand(...args);
 	}

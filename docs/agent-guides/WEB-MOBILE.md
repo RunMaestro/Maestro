@@ -145,6 +145,37 @@ remote input/capture lease without destroying the page; actual owner-window
 destruction ends its workload. Live bootstrap includes incognito tabs without
 persisting their browsing state to disk.
 
+**Live dev sites.** `WebBrowserTabView` shows a dev site on the host as a real page
+(`LiveSiteView`, an iframe) and streams everything else (`RemoteBrowserTabView`).
+`useLiveSite` chooses. The client still loads no workload URL itself: it loads the
+proxy in `src/main/live-site/`, which listens on a port of its own. Keep these rules:
+
+- **Never serve a dev page from the web server's origin**, under any path. A page there
+  could read the URL token, call the API and open the WebSocket. Another port is another
+  origin, and `originPolicy.ts` refuses its requests.
+- **Cookies ignore the port.** The proxy drops every `maestro_*` cookie in both directions
+  and removes `Clear-Site-Data`. Name any new cookie of ours `maestro_...`.
+- **The host decides what opens.** The client names a tab, never an address. The host reads
+  the tab's URL, and the name must resolve to loopback. The checked addresses are pinned.
+- **A tab of an agent on another machine is never live.** With a browser tunnel its
+  `localhost` is that machine, and the proxy reaches only the host. The host refuses it
+  (`isOnOtherMachine`).
+- **A page can move its own tab.** Only the first site of a tab goes live by itself; for any
+  other local address the user chooses Live.
+- **The web server refuses `x-maestro-live-site`**, so the proxy cannot show Maestro itself.
+- **A public address needs the user's click.** Behind a tunnel or a proxy, the client asks
+  for one only after the user chose Live (`publicAddressFor` names that site, and the host
+  opens it for no other). `public-address.ts` starts a quick tunnel to a loopback-only
+  listener. It is never restarted: a new tunnel is a new address.
+- **Another tunnel is another site, not only another origin.** `trycloudflare.com` is on the
+  Public Suffix List, so every cookie in that frame must be
+  `SameSite=None; Secure; Partitioned` (`CROSS_SITE_COOKIE`), the dev site's own included.
+  `/ready` checks that the browser kept the access cookie. Keep `cdn-cache-control: no-store`
+  there, or Cloudflare could serve a script to someone without the cookie.
+- **Trust nothing the page posts.** Read it with `parseLiveSiteMessage()`, and do not give
+  the iframe more sandbox flags or permissions: a microphone grant to Maestro would be the
+  page's too.
+
 `RemoteBrowserTabView` draws the page as frames and sends input back through one
 serial queue per lease, which frames, input and scripts share. A script that does
 not answer stops the picture, so Design Mode does not run the Space watch over the
@@ -153,6 +184,17 @@ relay and does not probe while the main document loads (`frame.page.loading`).
 finger scrolling need, and the count of finished loads. A host that does not send
 it gets no Design Mode. The Design Mode layer sits beside the input surface, not
 inside it, or its keys would reach the page.
+
+A frame's `width` and `height` are the space that input, crops and Design Mode count
+in; the picture in `dataUrl` can hold more pixels. An offscreen page is always
+painted at `MAX_BROWSER_FRAME_PIXEL_RATIO`, because Electron fixes the ratio when it
+creates the window, and `browser-pages.ts` scales each picture down to the
+`devicePixelRatio` the view sent. A view that sends none gets one light pixel per CSS
+pixel, which is what an older client and the agent screenshots use. While large paints
+follow each other the picture is light, and the sharp one follows when they stop. The
+client sends back the `frameRevision` it shows, so a still page costs no picture.
+Nothing may call `invalidate()` on each poll: that makes every frame a new one. A
+native `<webview>` guest keeps the pixels of the host's own display.
 
 The bridge has explicit remote method/event inventories in
 `src/main/web-server/handlers/bridgeDenyList.ts`; registering an IPC handler does
@@ -353,6 +395,14 @@ These rules keep the clients in sync:
   `tabs_changed`, which is an inventory snapshot and never a navigation request.
   With several operators connected, the desktop user switching agents used to
   yank every phone along with it.
+- **A client can open the page on one tab.** Before the page loads, set
+  `maestro:web-desktop:activeSessionId` to the agent id and
+  `maestro:web-desktop:activeTabId` to the AI tab id, both in the same storage
+  (`sessionStorage` wins over `localStorage`). This is how a
+  `maestro://session/<agent>/tab/<tab>` link reaches its tab on a phone. The
+  tab key is used once: `takeRequestedActiveTabId()` clears it on load, so a
+  later reload does not pull the user back. A tab id that is not one of the
+  agent's AI tabs is ignored.
 - **One-shot turn side effects and queue consumption belong to the host.**
   `useOwnedSideEffectGate()`
   (`src/renderer/hooks/agent/internal/useOwnedSessionGate.ts`) is false on
@@ -421,6 +471,25 @@ These rules keep the clients in sync:
   is the whole reason for focusing it. `useTabHandlers(inputRef)` threads the
   composer ref down for exactly this, and the textarea is not keyed on the tab,
   so it keeps focus through the switch that follows.
+- **A tap that opens a surface with a text field goes through
+  `openWithSoftKeyboard(open)`.** The same iOS rule, for a field that does not
+  exist yet: the tap focuses a stand-in, the surface opens when the keyboard is
+  up, and its own mount focus takes over. Moving focus before the keyboard is up
+  cancels it, and jsdom cannot show that: check a change here in iOS Safari. The
+  command palette does this, so open it with `openCommandPalette()`, never with
+  `openModal('quickAction')` from a button.
+- **A full-screen phone modal follows the iOS pan.** iOS pans the page to where a
+  field was and only then shrinks the viewport, so a modal that stayed at the top
+  of the page would take a field near its bottom off the screen.
+  `--maestro-viewport-top` (in `standaloneStatusBar.ts`) carries the pan, and
+  every `[data-modal-resize-key]` modal is padded by it. Do not key such a rule on
+  `data-keyboard-open`: while panned, iOS shrinks `innerHeight` too and that flag
+  drops.
+- **Quick Chat in a browser is the desktop's chat, not a second one.**
+  `openQuickChat()` opens the window in Electron and `<QuickChatModal>` in a
+  browser. Both draw `<QuickChatView>`, and what differs is a `QuickChatChrome`.
+  The desktop pushes only `quickChat:snapshotChanged`; the open modal reads the
+  snapshot itself, one read at a time.
 
 ### Server-Injected Config
 
@@ -861,7 +930,8 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **HTTPS on the web interface (its setting, address, and certificate):** `WebHttpsStatus`, `readWebHttpsConfig()`, `toHttpsUrl()` in `src/shared/webHttps.ts`; `loadWebCertificate()` in `src/main/web-server/https-certificate.ts`; `createSelfSignedCertificate()` in `src/main/utils/self-signed-cert.ts`
 - **A second port, address or TLS on a Fastify server that already runs:** `openForwardingListener()` in `src/main/utils/forwarding-listener.ts`
-- **A port number the user types in the LIVE panel:** `<PortField>` in `src/renderer/components/SessionList/PortField.tsx`
+- **An HTTP(S) listener with handlers of its own:** `openHttpListener()` in `src/main/utils/forwarding-listener.ts`
+- **A port number the user types in Remote Control:** `<PortField>` in `src/renderer/components/RemoteControl/PortField.tsx`
 - **A desktop wizard on the web interface (whose it is, and acting on it):** `isMirroredWizard()`, `ownWizardState()` in `src/renderer/utils/wizardMirror.ts`; `controlMirroredWizard()`, `toggleWizardThinking()` in `src/renderer/services/wizardControl.ts`; `WizardRemoteAction` in `src/shared/wizardRemote.ts`
 - **The typed WebSocket protocol's version and push frames (`host_capabilities`):** `TYPED_PROTOCOL_VERSION`, `PUSH_FRAME_TYPES`, `PushFrame` in `src/shared/typedProtocol.ts`; `pushFramesFor(client)` in `src/main/web-server/services/broadcastService.ts`
 - **Answering a web request that holds no token (one redirect to the website for every path):** `tokenlessPathHook()`, `redirectToWebsite()`, `TOKENLESS_REDIRECT_URL`, `pathOfUrl()`, `isUnderPathPrefix()` in `src/main/web-server/tokenless.ts`.
@@ -872,11 +942,14 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Bringing the Left Bar back from a top row:** `<SidebarOpenerButton>`, `useShowSidebarOpener()` in `src/renderer/components/ui/SidebarOpenerButton.tsx`
 - **Jumping to the next or previous unread / draft tab from anywhere in the tree:** `goToUnread()` in `src/renderer/services/unreadNavigation.ts`
 - **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Opening a surface with its text field focused and the iOS keyboard up:** `openWithSoftKeyboard(open)`, `softKeyboardHeight()` in `src/renderer/utils/softKeyboard.ts`; the command palette through `openCommandPalette()` in `src/renderer/services/commandPalette.ts`
+- **Opening Quick Chat (window or browser), and showing a tab that may be hidden:** `openQuickChat()` in `src/renderer/services/openQuickChat.ts`, `showAgentTab(agentId, tabId)` in `src/renderer/services/showAgentTab.ts`
 - **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
 - **A finger on a surface the browser cannot scroll (tap or pan):** `createTouchPan()` in `src/renderer/utils/touchPan.ts`
 - **Whether a browser tab is in Design Mode (toggle, arming, hand-off of a pick):** `useBrowserDesignMode()` in `src/renderer/hooks/ui/useBrowserDesignMode.ts`
 - **Placing a streamed frame in a tab of another shape:** `computeStreamedFrameBox()` in `src/renderer/utils/browserViewport.ts`
 - **Scroll steps over a slow link (added up while one is in flight):** `createScrollBatcher()` in `src/renderer/utils/scrollBatcher.ts`
+- **Double and triple clicks from pointer events:** `createClickCounter()` in `src/renderer/utils/clickCounter.ts`
 - **Editing an agent's env vars from a browser:** `listAgentEnvVars()`, `diffAgentEnvVarDraft()`, `applyAgentEnvVarChanges()` in `src/shared/agentEnvVarEdit.ts`
 - **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
 - **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow`, `PhoneSheetButtonRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`

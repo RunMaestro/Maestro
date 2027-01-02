@@ -30,6 +30,7 @@ import { setNamedGlobalHotkey, summonMainWindow } from '../global-hotkey-manager
 import { logger } from '../utils/logger';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { requestFromRenderer } from '../web-server/callbacks/remoteRequest';
+import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
 import {
 	createQuickChatRecents,
 	createQuickChatRecentsDiskStore,
@@ -125,15 +126,18 @@ export function createQuickChatController(deps: QuickChatControllerDeps): QuickC
 
 	const snapshotListeners = new Set<(snapshot: QuickChatSnapshot) => void>();
 
-	const pushSnapshotToWindow = () => {
+	const publishSnapshot = () => {
 		const win = getQuickChatWindow();
 		if (win && isWebContentsAvailable(win)) win.webContents.send('quickChat:snapshot', snapshot);
+		// A browser is only told that there is something new. It reads the snapshot
+		// while it shows Quick Chat, so a long thread is not streamed to every phone.
+		broadcastBridgeEvent('quickChat:snapshotChanged', [], undefined, 'browser');
 	};
 
 	/** Take a new snapshot: remember it, show it, and tell whoever is following it. */
 	const setSnapshot = (next: QuickChatSnapshot) => {
 		snapshot = next;
-		pushSnapshotToWindow();
+		publishSnapshot();
 		// A copy: a listener may stop listening from inside its own call.
 		for (const listener of [...snapshotListeners]) listener(next);
 	};
@@ -178,7 +182,7 @@ export function createQuickChatController(deps: QuickChatControllerDeps): QuickC
 		setSnapshot(result.snapshot);
 		// "Open in Maestro" is a deliberate trip to the main window: put the
 		// floating window away and bring the window showing the tab forward.
-		if (command.type === 'reveal' && result.ok) summonMainWindow(win);
+		if (command.type === 'reveal' && !command.background && result.ok) summonMainWindow(win);
 		return result;
 	};
 

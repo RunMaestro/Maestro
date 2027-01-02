@@ -36,6 +36,11 @@ declare module '*?worker&url' {
 	export default src;
 }
 
+declare module '*.woff2' {
+	const src: string;
+	export default src;
+}
+
 declare module '*.mp3' {
 	const src: string;
 	export default src;

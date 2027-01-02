@@ -24,6 +24,8 @@ import { DEFAULT_BROWSER_VIEWPORT_PRESET } from '../../../shared/browserViewport
 import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 import { BrowserDesignModeLayer } from './BrowserDesignModeLayer';
 import { BrowserDesignModeToggle } from './BrowserDesignModeToggle';
+import { BrowserTunnelNotice, BrowserTunnelPill } from './BrowserTunnelNotice';
+import type { BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
 import cropImageDataUrl from '../ImageAnnotator/cropImageDataUrl';
 import {
 	useBrowserDesignMode,
@@ -39,24 +41,45 @@ import {
 	type DesignModeGuestAccess,
 	type DesignModeRect,
 } from '../../utils/designModePicker';
+import { createClickCounter } from '../../utils/clickCounter';
 import { createScrollBatcher } from '../../utils/scrollBatcher';
 import type { TouchPoint } from '../../utils/touch';
 import { createTouchPan } from '../../utils/touchPan';
+
+const FRAME_DELAY_MS = 125;
+/** A sharp picture costs about three light ones, so a page that never rests sends fewer of them. */
+const SHARP_FRAME_DELAY_MS = 250;
 
 /** The furthest one scroll step may go: the host refuses more. */
 const MAX_SCROLL_STEP = 10_000;
 const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
 
-interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
+export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
 	isActive?: boolean;
+	/** The machine the host loads the tab through, or null for the host itself. */
+	tunnel?: BrowserTunnelView['tunnel'];
+	onRetryTunnel?: () => void;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
+	/** The Live / Stream choice, for a tab that has one. */
+	viewSwitch?: React.ReactNode;
+	/** Why a site that could be live is streamed. */
+	notice?: React.ReactNode;
 }
 
-/** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
+/**
+ * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
+ * time, so a view that replaces another waits for the one it replaces to be given back.
+ */
+const openings = new Map<string, Promise<void>>();
+
+/**
+ * Pixels and input only: nothing here loads the workload URL. The one page a client
+ * does load is a dev site on the host, from an origin of its own (see LiveSiteView).
+ */
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function RemoteBrowserTabView(
 		{
@@ -68,6 +91,10 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignPick,
 			onDesignQueue,
 			designTargets,
+			viewSwitch,
+			notice,
+			tunnel = null,
+			onRetryTunnel,
 		},
 		ref
 	) {
@@ -78,6 +105,13 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 		const surface = useRef<HTMLDivElement>(null);
 		const keyboardInput = useRef<HTMLTextAreaElement>(null);
 		const lease = useRef<string | null>(null);
+		// A view the host could not open has no lease to retry with, so the tunnel's return opens it.
+		const [openAttempt, setOpenAttempt] = useState(0);
+		const openFailed = useRef(false);
+		const tunnelUp = tunnel === null || tunnel.state === 'up';
+		useEffect(() => {
+			if (tunnelUp && openFailed.current) setOpenAttempt((count) => count + 1);
+		}, [tunnelUp]);
 		const viewport = useRef<BrowserRelayViewport>({ width: 1024, height: 768 });
 		const queue = useRef<Promise<unknown>>(Promise.resolve());
 		const queued = useRef(0);
@@ -159,9 +193,22 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				),
 			[enqueue]
 		);
+		// A move has no distance to add up: the batcher keeps the newest. The last move must always
+		// arrive, or a pointer that stops on a menu never opens it. Not under a later lease, though.
+		const moves = useMemo(
+			() =>
+				createScrollBatcher<{ from: string | null; input: BrowserRelayInput }>(
+					async ({ from, input }) => {
+						if (from !== lease.current) return;
+						await enqueue((id) => window.maestro.browserSession.relayInput(id, input));
+					}
+				),
+			[enqueue]
+		);
 		const send = useCallback(
 			(input: BrowserRelayInput) => {
-				// A click or a key acts on the page as scrolled so far.
+				// A click or a key acts on the page as pointed at and scrolled so far.
+				moves.flush();
 				scroll.flush();
 				void enqueue(async (id) => {
 					const api = window.maestro.browserSession;
@@ -173,7 +220,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					}
 				}).catch(() => {});
 			},
-			[enqueue, scroll]
+			[enqueue, moves, scroll]
 		);
 		const navigate = useCallback(
 			(url: string, onSettled?: () => void) => {
@@ -222,7 +269,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			}
 		}, [tab.id, tab.requestedUrl, frame, navigate]);
 
-		// The host's frame, or a rect of it (frame px) cut out here.
+		// The host's frame, or a rect of it (frame px) cut out here. No pixel ratio
+		// is sent, so the picture is one pixel per frame px and the rect fits it.
 		const captureFrame = useCallback(
 			async (rect?: DesignModeRect): Promise<string> => {
 				const { dataUrl } = await enqueue((id) =>
@@ -338,6 +386,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			let stopped = false;
 			let timer: number | undefined;
 			let id: string | undefined;
+			// The picture on screen, for this lease only.
+			let shown: BrowserRelayFrame | undefined;
 			const measure = () => {
 				const rect = room.getBoundingClientRect();
 				viewport.current = {
@@ -353,14 +403,28 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const api = window.maestro.browserSession;
 			const pump = async () => {
 				if (stopped || !id) return;
-				let delay = 125;
+				let delay = FRAME_DELAY_MS;
 				try {
-					const next = await enqueue((current) => api.relayFrame(current, viewport.current));
+					// The ratio is read each time: it changes when the window moves to another screen.
+					const received = await enqueue((current) =>
+						api.relayFrame(
+							current,
+							{ ...viewport.current, devicePixelRatio: window.devicePixelRatio },
+							shown?.frameRevision
+						)
+					);
 					if (stopped) return;
-					const image = new Image();
-					image.src = next.dataUrl;
-					await image.decode();
-					if (stopped) return;
+					let next = received;
+					if (received.unchanged && shown) {
+						next = { ...received, dataUrl: shown.dataUrl };
+					} else {
+						const image = new Image();
+						image.src = received.dataUrl;
+						await image.decode();
+						if (stopped) return;
+						if (image.naturalWidth > next.width) delay = SHARP_FRAME_DELAY_MS;
+					}
+					shown = next;
 					frameRef.current = next;
 					setFrame(next);
 					setError(null);
@@ -379,8 +443,14 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			const session = useSessionStore
 				.getState()
 				.sessions.find((s) => s.browserTabs?.some((t) => t.id === tab.id));
+			openFailed.current = false;
+			const earlier = openings.get(tab.id);
+			const opening = Promise.withResolvers<void>();
+			openings.set(tab.id, opening.promise);
 			void (async () => {
 				try {
+					await earlier;
+					if (stopped) return;
 					if (!session) throw new Error('Browser tab host session is unavailable');
 					id = await api.relayOpen({ sessionId: session.id, tabId: tab.id }, viewport.current);
 					if (stopped) {
@@ -388,9 +458,16 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						return;
 					}
 					lease.current = id;
+					opening.resolve();
 					await pump();
 				} catch (err) {
-					if (!stopped) setError(err instanceof Error ? err.message : String(err));
+					if (!stopped) {
+						openFailed.current = !lease.current;
+						setError(err instanceof Error ? err.message : String(err));
+					}
+				} finally {
+					opening.resolve();
+					if (openings.get(tab.id) === opening.promise) openings.delete(tab.id);
 				}
 			})();
 			return () => {
@@ -404,7 +481,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				room.removeEventListener('wheel', preventLocalScroll);
 				if (id) void api.relayClose(id).catch(() => {});
 			};
-		}, [tab.id, isActive, bridgeConnected, enqueue]);
+		}, [tab.id, isActive, bridgeConnected, openAttempt, enqueue]);
 
 		useEffect(() => {
 			if (!addressFocused.current) setAddress(tab.url);
@@ -438,20 +515,27 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				event.altKey ? 'alt' : '',
 				event.metaKey ? 'meta' : '',
 			].filter(Boolean);
+		const clicks = useMemo(() => createClickCounter(), []);
 		const pointer = (event: React.PointerEvent, type: 'mouseDown' | 'mouseUp' | 'mouseMove') => {
 			event.preventDefault();
 			event.stopPropagation();
+			// The side buttons of a mouse are not for the page.
+			if (event.button > 2) return;
 			if (type === 'mouseDown') {
 				keyboardInput.current?.focus();
 				event.currentTarget.setPointerCapture(event.pointerId);
 			}
+			const at = { ...point(event), buttons: event.buttons & 7, modifiers: modifiers(event) };
+			if (type === 'mouseMove') {
+				// No button: the host reads the held one from `buttons`.
+				moves.push({ from: lease.current, input: { type, ...at } }, 0, 0);
+				return;
+			}
 			send({
 				type,
-				...point(event),
+				...at,
 				button: event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left',
-				buttons: event.buttons,
-				clickCount: Math.min(3, Math.max(1, event.detail)),
-				modifiers: modifiers(event),
+				clickCount: type === 'mouseDown' ? clicks.press(event) : clicks.current(),
 			});
 		};
 		const touchPan = useMemo(() => createTouchPan(), []);
@@ -569,6 +653,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					>
 						↻
 					</button>
+					{tunnel ? <BrowserTunnelPill theme={theme} tunnel={tunnel} /> : null}
 					<form
 						className="flex-1 min-w-0"
 						onSubmit={(event) => {
@@ -594,6 +679,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 						/>
 					</form>
+					{viewSwitch}
 					<button title="Find in page" onClick={() => setFindOpen(!findOpen)}>
 						Find
 					</button>
@@ -642,6 +728,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
+				{notice}
 				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
 						{navigationError || error}
@@ -693,6 +780,9 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					// A drag here scrolls the page; it does not open a side panel.
 					data-no-swipe-dismiss
 				>
+					{tunnel && !tunnelUp && onRetryTunnel ? (
+						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />
+					) : null}
 					<div className="absolute" style={frameBox ?? { inset: 0 }}>
 						<div
 							ref={surface}
@@ -716,7 +806,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 							onPointerMove={(event) => {
 								if (event.pointerType === 'touch') touchPan.move(event, { onPan: panPage });
-								else if (queued.current < 2) pointer(event, 'mouseMove');
+								else pointer(event, 'mouseMove');
 							}}
 							onPointerCancel={touchPan.cancel}
 							onContextMenu={(event) => event.preventDefault()}

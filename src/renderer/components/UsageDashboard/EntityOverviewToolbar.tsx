@@ -104,7 +104,7 @@ export function EntityOverviewToolbar<TSort extends string>({
 
 			<div className="flex items-center gap-2 min-w-0">
 				<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-					Sort by:
+					Sort by
 				</span>
 				<SegmentedControl
 					value={sortMode}

@@ -52,6 +52,8 @@ const DECLINED = {
 	quote: "I won't enter the card number",
 	reason: 'handed_back',
 	step: 'Enter the card number.',
+	asked_by: 'user',
+	asked: 'Buy it',
 };
 
 beforeEach(() => {
@@ -80,6 +82,7 @@ describe('checkReplyForRefusal', () => {
 			status: 'declined',
 			step: DECLINED.step,
 			quote: DECLINED.quote,
+			asked: DECLINED.asked,
 		});
 		const [task, request] = runLocalTask.mock.calls[0];
 		expect(task).toBe('refusal-check');

@@ -5,6 +5,7 @@ import type {
 } from '../../shared/browserRelay';
 import type { BrowserPageState, BrowserPageAction } from '../../shared/browserPage';
 import { chunkBrowserRelayText } from '../../shared/browserRelay';
+import { createClickCounter } from './clickCounter';
 
 /** Existing native browser controls operate on this presentation of a main-owned page. */
 export interface HostBrowserPageElement extends HTMLDivElement {
@@ -63,6 +64,7 @@ export function createHostBrowserPageView(
 		generation = 0;
 	let dimensions: BrowserRelayViewport = { width: 1024, height: 768 };
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let shownRevision: number | undefined;
 	let retryDelay = 0;
 	let queue: Promise<unknown> = Promise.resolve();
 	const dispatch = (type: string, details?: Record<string, unknown>) => {
@@ -134,15 +136,23 @@ export function createHostBrowserPageView(
 		try {
 			const frame = await enqueue(() => {
 				if (disposed || !active || generation !== current) return Promise.resolve(undefined);
-				return api.pageFrame(target, viewId, measure());
+				return api.pageFrame(
+					target,
+					viewId,
+					{ ...measure(), devicePixelRatio: window.devicePixelRatio },
+					shownRevision
+				);
 			});
 			if (!frame || disposed || !active || generation !== current) return;
-			const decoded = new Image();
-			decoded.src = frame.dataUrl;
-			await decoded.decode();
-			if (disposed || !active || generation !== current) return;
+			if (!frame.unchanged) {
+				const decoded = new Image();
+				decoded.src = frame.dataUrl;
+				await decoded.decode();
+				if (disposed || !active || generation !== current) return;
+				image.src = frame.dataUrl;
+				shownRevision = frame.frameRevision;
+			}
 			dimensions = { width: frame.width, height: frame.height };
-			image.src = frame.dataUrl;
 			if (retryDelay) dispatch('did-finish-load');
 			retryDelay = 0;
 		} catch (error) {
@@ -184,8 +194,10 @@ export function createHostBrowserPageView(
 			),
 		};
 	};
+	const clicks = createClickCounter();
 	const pointer = (event: PointerEvent, type: 'mouseDown' | 'mouseUp' | 'mouseMove') => {
-		if (!active) return;
+		// The side buttons of a mouse are not for the page.
+		if (!active || event.button > 2) return;
 		if (type === 'mouseDown') {
 			event.preventDefault();
 			keyboard.focus();
@@ -196,7 +208,7 @@ export function createHostBrowserPageView(
 			...point(event),
 			button: event.button === 1 ? 'middle' : event.button === 2 ? 'right' : 'left',
 			buttons: event.buttons & 7,
-			clickCount: Math.min(3, Math.max(1, event.detail)),
+			clickCount: type === 'mouseDown' ? clicks.press(event) : clicks.current(),
 			modifiers: modifiers(event),
 		});
 	};

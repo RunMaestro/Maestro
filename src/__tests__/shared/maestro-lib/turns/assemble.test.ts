@@ -645,9 +645,18 @@ describe('the launch request (PA2, PA8, PA9)', () => {
 		expect(launch.maestroEnvVars).toEqual({
 			MAESTRO_CALLER_AGENT_ID: 'agent-1',
 			MAESTRO_CALLER_TAB_ID: 'tab-1',
-			// A hosted agent's `maestro-cli ask` / `dispatch` refuses targets off the host by name.
+			// A hosted agent's `maestro-cli ask` / `dispatch` refuses a target its host cannot reach.
 			MAESTRO_HOSTED_TURN: '1',
 			MAESTRO_USER_DATA: '/data/maestro',
+		});
+	});
+
+	it('puts a turn another agent delegated in the consult chain it arrived with', () => {
+		const chainId = '11111111-1111-4111-8111-111111111111';
+		const { launch } = assemble({ message: { consultChain: { chainId, depth: 2 } } });
+		expect(launch.maestroEnvVars).toMatchObject({
+			MAESTRO_CONSULT_CHAIN: chainId,
+			MAESTRO_CONSULT_DEPTH: '2',
 		});
 	});
 

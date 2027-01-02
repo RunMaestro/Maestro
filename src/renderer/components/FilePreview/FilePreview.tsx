@@ -120,6 +120,7 @@ import { findHeadingLine } from '../../../shared/markdownHeadings';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
+import { fontZoomForKey } from '../../../shared/scaleRange';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { isTextEditingKey } from '../../utils/editableTarget';
@@ -2532,7 +2533,7 @@ export const FilePreview = React.memo(
 				onShortcutUsed?.('toggleFilePreviewToc');
 			} else if (
 				canScaleFont &&
-				(e.key === '-' || e.key === '_' || e.key === '+' || e.key === '=' || e.key === '0') &&
+				fontZoomForKey(e.key) !== undefined &&
 				!e.metaKey &&
 				!e.ctrlKey &&
 				!e.altKey &&
@@ -2543,12 +2544,16 @@ export const FilePreview = React.memo(
 				// user never has to think about Shift. Guarded on canScaleFont, so
 				// views the zoom doesn't move (images, editor, CSV) still type
 				// normally, and on the event target so the find bar keeps its keys.
-				if (useUIStore.getState().activeFocus !== 'main') return;
+				// A key raised on a DataviewJS guest was pressed in it, so the preview has
+				// the focus, whatever activeFocus says: a click in a guest never reaches
+				// the handlers that set it.
+				const fromGuest = (e.target as HTMLElement).tagName === 'WEBVIEW';
+				if (!fromGuest && useUIStore.getState().activeFocus !== 'main') return;
 				e.preventDefault();
 				e.stopPropagation();
-				if (e.key === '0') fontScaleControl.resetFontScale();
-				else if (e.key === '-' || e.key === '_') fontScaleControl.adjustFontScale(-1);
-				else fontScaleControl.adjustFontScale(1);
+				const zoom = fontZoomForKey(e.key);
+				if (zoom) fontScaleControl.adjustFontScale(zoom);
+				else fontScaleControl.resetFontScale();
 			} else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
 				// In edit mode, let the editor handle arrow keys for cursor movement.
 				if (isEditableText && markdownEditMode) return;

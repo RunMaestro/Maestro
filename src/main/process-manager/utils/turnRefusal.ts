@@ -31,6 +31,10 @@ export function emitTurnRefusal(
 		);
 	}
 	emitter.emit('turn-refused', sessionId, toolType, { ...turn, refusal }, managedProcess.startTime);
+	// Ahead of `model-refusal`: a side-step takes the notice out with the refused exchange.
+	if (turn.notice && !managedProcess.interrupted) {
+		emitter.emit('stderr', sessionId, `${turn.notice}\n`);
+	}
 	if (options.turnEnded && !turn.recovered && !managedProcess.interrupted) {
 		emitter.emit('model-refusal', sessionId, refusal);
 	}

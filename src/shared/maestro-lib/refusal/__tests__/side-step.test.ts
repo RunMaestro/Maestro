@@ -3,8 +3,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ModelRefusal } from '../../../modelRefusal';
+import type { RefusalChain } from '../../../refusalSideStep';
 import {
 	decideRefusalSideStep,
+	type RefusalReaskModel,
 	type RefusalReaskPlan,
 	type RefusedTurn,
 	type SideStepEntry,
@@ -14,11 +16,17 @@ import {
 type Item = SideStepItem & { turnSettings?: object };
 
 const REFUSAL = { model: 'claude-opus' } as ModelRefusal;
+const model = (modelId: string, window = 200_000): RefusalReaskModel<object> => ({
+	slot: { type: 'provider', agentId: 'claude-code', modelId },
+	settings: { model: modelId },
+	toModel: modelId,
+	window,
+});
+const CHAIN: RefusalChain = { turn: { provider: 'claude-code', model: 'claude-opus' }, asked: [] };
 const PLAN: RefusalReaskPlan<object> = {
 	ok: true,
-	settings: { model: 'claude-sonnet' },
-	toModel: 'Sonnet',
-	window: 200_000,
+	models: [model('claude-sonnet')],
+	chain: CHAIN,
 };
 
 function turn(plan: RefusalReaskPlan<object> = PLAN, sent?: Item) {
@@ -45,12 +53,12 @@ function turn(plan: RefusalReaskPlan<object> = PLAN, sent?: Item) {
 }
 
 describe('decideRefusalSideStep', () => {
-	it('asks the refused message again on the Refusal model', () => {
+	it('asks the refused message again on a Refusal model', () => {
 		const { refused, buildItem } = turn();
 		expect(decideRefusalSideStep(refused, REFUSAL)).toMatchObject({
 			kind: 'go',
 			rebuilt: true,
-			step: { messageId: 'm1', settings: { model: 'claude-sonnet' } },
+			steps: [{ messageId: 'm1', settings: { model: 'claude-sonnet' } }],
 		});
 		expect(buildItem).toHaveBeenCalled();
 	});
@@ -99,7 +107,54 @@ describe('decideRefusalSideStep', () => {
 		expect(decideRefusalSideStep({ ...refused, logs }, REFUSAL).kind).toBe('blocked');
 	});
 
-	it('never asks the same message a third time', () => {
+	it('has a step for each model, with what fits that model', () => {
+		const { refused } = turn({
+			ok: true,
+			models: [model('big', 1_000_000), model('small', 32_000)],
+			chain: CHAIN,
+		});
+		const decision = decideRefusalSideStep(
+			{ ...refused, contextUsage: () => ({ tokens: 100_000, window: 200_000 }) },
+			REFUSAL
+		);
+		if (decision.kind !== 'go') throw new Error(decision.kind);
+		const [big, small] = decision.steps;
+		expect(big.excerpt).toBeUndefined();
+		expect(small.excerpt).toBeDefined();
+		expect(big.chain.asked).toEqual(['provider:claude-code:big']);
+		expect(small.chain.asked).toEqual(['provider:claude-code:small']);
+	});
+
+	it('asks the next model when a Refusal model refused, with the own context of the message', () => {
+		const chain = { ...CHAIN, asked: ['provider:claude-code:first'], ownContext: 'Page text' };
+		const { refused } = turn(
+			{ ok: true, models: [model('second')], chain },
+			{ id: 'm1', text: 'Explain this exploit', refusalReask: true, agentContext: 'Excerpt' }
+		);
+		expect(decideRefusalSideStep({ ...refused, chain, detached: true }, REFUSAL)).toMatchObject({
+			kind: 'go',
+			steps: [
+				{
+					detached: true,
+					chain: {
+						asked: ['provider:claude-code:first', 'provider:claude-code:second'],
+						ownContext: 'Page text',
+					},
+				},
+			],
+		});
+	});
+
+	it('leaves the last refusal as written when every model was asked', () => {
+		const chain = { ...CHAIN, asked: ['provider:claude-code:first'] };
+		const { refused } = turn(
+			{ ok: false, reason: 'all-asked', message: 'All asked.' },
+			{ id: 'm1', text: 'Explain this exploit', refusalReask: true }
+		);
+		expect(decideRefusalSideStep({ ...refused, chain }, REFUSAL).kind).toBe('ignore');
+	});
+
+	it('leaves a re-ask alone when nothing says which models it was asked on', () => {
 		const { refused } = turn(PLAN, {
 			id: 'm1',
 			text: 'Explain this exploit',

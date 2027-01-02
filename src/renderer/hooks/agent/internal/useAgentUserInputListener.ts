@@ -5,6 +5,7 @@
  */
 
 import { useEffect } from 'react';
+import { mapTabLogs } from '../../../services/chatSteering';
 import { updateSessionWith } from '../../../stores/sessionStore';
 import type { LogEntry, SessionState } from '../../../types';
 import { getInputBroadcastOriginId } from '../../../utils/ids';
@@ -57,22 +58,15 @@ export function useAgentUserInputListener(): void {
 
 				// A steered message joins the turn already running (`steerQueuedItem()`): it starts
 				// nothing, so only its bubble lands, and a second broadcast of it (the turn stamped
-				// what the agent did with it) takes its place.
+				// what the agent did with it) takes its place. A tab closed here while its turn runs
+				// takes it too, so reopening the tab shows it.
 				if (payload.entry.steered === true) {
 					const entry = payload.entry;
-					return {
-						...session,
-						aiTabs: session.aiTabs.map((tab) =>
-							tab.id !== targetTabId
-								? tab
-								: {
-										...tab,
-										logs: hasEntry(tab.logs, entry.id)
-											? tab.logs.map((log) => (log.id === entry.id ? entry : log))
-											: [...tab.logs, entry],
-									}
-						),
-					};
+					return mapTabLogs(session, targetTabId, (logs) =>
+						hasEntry(logs, entry.id)
+							? logs.map((log) => (log.id === entry.id ? entry : log))
+							: [...logs, entry]
+					);
 				}
 
 				let tabFound = false;

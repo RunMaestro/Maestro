@@ -13,13 +13,20 @@
  * Extracted from main/index.ts to improve code organization.
  */
 
-import { ipcMain, App } from 'electron';
+import { ipcMain, App, BrowserWindow, dialog } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { mediaSubtype, parseBase64DataUrl } from '../../../shared/dataUrl';
+import { parseStationAttachmentRequest } from '../../../shared/stationChatAttachments';
+import {
+	stationAttachmentTarget,
+	uploadStationChatAttachments,
+} from '../../utils/station-chat-attachments';
+import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
 
 /**
  * Dependencies required for attachments handlers
@@ -58,6 +65,40 @@ function sanitizeSessionId(sessionId: string, baseDir: string): string {
  */
 export function registerAttachmentsHandlers(deps: AttachmentsHandlerDependencies): void {
 	const { app } = deps;
+
+	ipcMain.handle('attachments:uploadToStation', async (event, raw: unknown) => {
+		if (isBridgeInvokeEvent(event)) throw new Error('Station uploads require the desktop app.');
+		const request = parseStationAttachmentRequest(raw);
+		const target = stationAttachmentTarget(request.sessionId);
+		if (request.placement) return uploadStationChatAttachments(request, request.placement, target);
+
+		const owner = BrowserWindow.fromWebContents(event.sender);
+		if (!owner) throw new Error('The conversation window is no longer available.');
+		const canCopyToProject = target.projectRoot?.startsWith('/');
+		const buttons = canCopyToProject
+			? ['Cancel', 'Attach temporarily', 'Copy to project']
+			: ['Cancel', 'Attach temporarily'];
+		const { response } = await dialog.showMessageBox(owner, {
+			type: 'question',
+			message: `Send ${request.files.length === 1 ? 'this file' : `these ${request.files.length} files`} to ${target.agentName}?`,
+			detail: canCopyToProject
+				? `Attach temporarily puts a copy in the station’s temporary directory. Copy to project saves it in ${target.projectRoot}.`
+				: 'Attach temporarily puts a copy in the station’s temporary directory.',
+			buttons,
+			cancelId: 0,
+			defaultId: 1,
+			noLink: true,
+		});
+		if (response !== 1 && response !== 2) return { paths: [], errors: [] };
+		const current = stationAttachmentTarget(request.sessionId);
+		if (
+			!isDeepStrictEqual(current.remote, target.remote) ||
+			current.projectRoot !== target.projectRoot
+		) {
+			throw new Error('The station or project folder changed. Drop the files again.');
+		}
+		return uploadStationChatAttachments(request, response === 1 ? 'temporary' : 'project', current);
+	});
 
 	// Save an attachment for a session
 	ipcMain.handle(

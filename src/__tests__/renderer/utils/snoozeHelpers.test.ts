@@ -131,6 +131,29 @@ describe('wakeSnoozedTab', () => {
 		expect(woken.session.snoozedTabs).toHaveLength(0);
 	});
 
+	it('takes the running turn back when it wakes before that turn ends', () => {
+		const session = buildSession();
+		session.aiTabs[1] = { ...session.aiTabs[1], state: 'busy', thinkingStartTime: 123 };
+		const snoozed = snoozeTab(session, 'b', Date.now() + HOUR)!;
+		const reply = { id: 'reply', timestamp: 2, source: 'stdout' as const, text: 'done' };
+		// The turn goes on writing to the parked copy while the tab sleeps.
+		const written = {
+			...snoozed.session,
+			orphanedThinkingTabs: snoozed.session.orphanedThinkingTabs!.map((tab) => ({
+				...tab,
+				logs: [...tab.logs, reply],
+			})),
+		};
+
+		const woken = wakeSnoozedTab(written, snoozed.entry.id)!.session;
+
+		expect(woken.orphanedThinkingTabs).toBeUndefined();
+		const tab = woken.aiTabs.find((t) => t.id === 'b')!;
+		expect(tab).toMatchObject({ state: 'busy', thinkingStartTime: 123 });
+		expect(tab.logs[0]).toEqual(reply);
+		expect(tab.logs).toHaveLength(2);
+	});
+
 	it('round-trips the tab contents and surfaces the note', () => {
 		const session = buildSession();
 		const snoozed = snoozeTab(session, 'b', Date.now() + HOUR, { note: 'ship it' })!;

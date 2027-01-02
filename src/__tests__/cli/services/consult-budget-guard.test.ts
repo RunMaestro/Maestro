@@ -63,6 +63,21 @@ describe('admitCliConsult', () => {
 		expect(readConsultBudgetSpent('chain-a', { dataDir })).toBe(1);
 	});
 
+	// The chain crosses a peer link with each message, and each machine keeps its own ledger.
+	it('ends two machines handing work back and forth, at the budget of each', () => {
+		vi.mocked(readSettingValue).mockReturnValue(3);
+		const machines = [path.join(dataDir, 'one'), path.join(dataDir, 'two')];
+		let chain = { chainId: 'chain-a', depth: 0 };
+		let hops = 0;
+		while (hops < 50) {
+			const admission = admitCliConsult(agentShell(chain), { dataDir: machines[hops % 2] });
+			if (!admission.allowed) break;
+			chain = admission.chain;
+			hops += 1;
+		}
+		expect(hops).toBe(6);
+	});
+
 	it('reads the budget from the setting, by its key', () => {
 		vi.mocked(readSettingValue).mockReturnValue(1);
 		const env = agentShell({ chainId: 'chain-a', depth: 0 });

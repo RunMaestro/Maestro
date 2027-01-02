@@ -102,6 +102,38 @@ describe('runPeerAgentAction', () => {
 		});
 	});
 
+	it('passes the automated mark of a send on, from the wire to the host', async () => {
+		const { client, asClient } = fakeClient();
+		const send = { kind: 'send', tabId: 't2', text: 'hi' };
+		const marked = parsePeerAgentAction({ ...send, automated: true });
+		expect(marked).toEqual({ ...send, automated: true });
+		expect(parsePeerAgentAction({ ...send, automated: 'yes' })).toEqual(send);
+		await runPeerAgentAction(asClient, agent, marked);
+		expect(client.turns.send).toHaveBeenLastCalledWith('a1', 't2', { text: 'hi', automated: true });
+	});
+
+	it('passes the consult chain of a send and of a consult on, from the wire to the host', async () => {
+		const { client, asClient } = fakeClient();
+		client.consults.ask.mockResolvedValue({ ok: true, value: { answer: 'a' } });
+		const consultChain = { chainId: 'chain-a', depth: 2 };
+		const send = { kind: 'send', tabId: 't2', text: 'hi' };
+		const consult = { kind: 'consult', question: 'q' };
+		for (const action of [send, consult]) {
+			const chained = parsePeerAgentAction({ ...action, consultChain });
+			expect(chained).toEqual({ ...action, consultChain });
+			expect(parsePeerAgentAction({ ...action, consultChain: { chainId: '../x' } })).toEqual(
+				action
+			);
+			await runPeerAgentAction(asClient, agent, chained);
+		}
+		expect(client.turns.send).toHaveBeenLastCalledWith('a1', 't2', { text: 'hi', consultChain });
+		expect(client.consults.ask).toHaveBeenLastCalledWith({
+			targetAgentId: 'a1',
+			question: 'q',
+			consultChain,
+		});
+	});
+
 	it('adds the caller origin host to a send, and to no other action', async () => {
 		const { client, asClient } = fakeClient();
 		await runPeerAgentAction(

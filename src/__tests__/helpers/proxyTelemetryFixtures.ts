@@ -34,6 +34,7 @@ import {
 	type TokenProxyRecoveryReadCounts,
 	type TokenProxySkipReason,
 } from '../../shared/local-models/token-proxy';
+import type { ProxyNetSavings } from '../../shared/local-models/token-proxy-savings';
 
 /** A row as the recorder takes it: everything but the generated id. */
 export type ProxyRow = Omit<ProxyRequest, 'id'>;
@@ -146,6 +147,47 @@ export function skippedProxyRow(
 		skipReason: reason,
 		...overrides,
 	};
+}
+
+/**
+ * A measured gain: $5.55 of text left out, less $0.60 for one cache rewrite, on 100
+ * requests that cost $1,225.05. So $4.95 of the $1,230.00 they would have cost.
+ */
+export function proxyNetSavings(overrides: Partial<ProxyNetSavings> = {}): ProxyNetSavings {
+	return {
+		netUsd: 4.95,
+		firstSendUsd: 3.1,
+		laterReadsUsd: 2.45,
+		rewriteCostUsd: 0.6,
+		rewrites: 1,
+		rewriteTokens: 160_000,
+		spendUsd: 1225.05,
+		measuredRequests: 100,
+		unpricedRequests: 8,
+		notMeasured: { requests: 12, tokensNotSent: 3_400 },
+		...overrides,
+	};
+}
+
+/** The same requests with a rewrite that cost more than the text was worth. */
+export function proxyNetLoss(): ProxyNetSavings {
+	return proxyNetSavings({ netUsd: -19.45, rewriteCostUsd: 25, rewrites: 253 });
+}
+
+/** Shortened requests, none of which can be measured. */
+export function proxyNetUnmeasured(overrides: Partial<ProxyNetSavings> = {}): ProxyNetSavings {
+	return proxyNetSavings({
+		netUsd: null,
+		firstSendUsd: 0,
+		laterReadsUsd: 0,
+		rewriteCostUsd: 0,
+		rewrites: 0,
+		rewriteTokens: 0,
+		spendUsd: 0,
+		measuredRequests: 0,
+		unpricedRequests: 0,
+		...overrides,
+	});
 }
 
 /**

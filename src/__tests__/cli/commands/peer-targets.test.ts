@@ -472,6 +472,8 @@ describe('peer:agent targets', () => {
 					type: 'cross_agent_ask',
 					sessionId: AGENT_ID,
 					question: 'Which branch?',
+					// The chain the host's own consults are counted in; a person's question is its root.
+					consultChain: { chainId: expect.any(String), depth: 0 },
 					withContext: false,
 					timeoutMs: 30_000,
 				},
@@ -955,6 +957,7 @@ describe('peer:agent targets', () => {
 			expect(peer.client.turns.send).toHaveBeenCalledWith(AGENT_ID, 'tab-new', {
 				text: 'Status?',
 				originHost: os.hostname(),
+				automated: true,
 			});
 			expect(printedJson(logSpy)[0]).toMatchObject({
 				agentId: AGENT_ID,
@@ -1032,6 +1035,7 @@ describe('peer:agent targets', () => {
 			expect(idle.client.turns.send).toHaveBeenCalledWith(AGENT_ID, 'tab-s', {
 				text: 'again',
 				originHost: os.hostname(),
+				automated: true,
 			});
 
 			logSpy.mockClear();

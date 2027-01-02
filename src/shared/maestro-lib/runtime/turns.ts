@@ -1,11 +1,14 @@
 import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
+import { parseConsultChain } from '../../consultBudget';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
-import { parseRunOnTarget, type RunOnTarget } from '../../local-models/run-on';
-import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
-import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
+import { parseRunOnTarget } from '../../local-models/run-on';
+import { withTurnOverrideSettings, withWireTurnSettings } from '../../queuedTurnSettings';
+import { prepareTabForSend, TranslationSendWaitError } from '../translation/send';
+import type { NativeTranslationService } from '../translation/service';
 import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
 import { createRuntimeTranslationService } from './translation';
+import { createRuntimeSendHost } from './translation-send';
 /**
  * The runtime's turns: send, queue, stop, and the per-tab event stream (CH-2 to CH-5, gap L10).
  *
@@ -78,7 +81,6 @@ import type {
 	TurnSendReceipt,
 	TurnsApi,
 	Unsubscribe,
-	QueuedTurnSettingsWire,
 } from '../client/types';
 import {
 	normalizeOriginHost,
@@ -89,6 +91,8 @@ import {
 } from '../client/types';
 import { logger } from '../host';
 import { fail, ok } from './result';
+import type { GoalVerifyResult, GoalVerifyRunRequest } from '../../goalDriven/types';
+import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import { admitTurnImages, turnImageBoundsError } from '../launch/image-delivery';
 import { inlineImageList, withInlineEntryImages } from '../launch/image-refs';
 import type { SessionImageStore } from '../store/session-images';
@@ -109,7 +113,6 @@ import {
 	type ExecutionQueue,
 	type HandOver,
 	type QueueEvent,
-	type QueueItem,
 	type QueuedTurnHandle,
 } from '../turns/queue';
 import {
@@ -117,8 +120,9 @@ import {
 	type AssembledTurn,
 	type TurnMessage,
 	type TurnTab,
+	turnModelEffort,
 } from '../turns/assemble';
-import { loadTurnContext } from '../turns/context';
+import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
 import { resolveSlashCommand, turnAgentNotes } from '../turns/prompt';
 import {
 	buildUserTranscriptEntry,
@@ -148,11 +152,21 @@ import { createSshRemoteStore } from './ssh-store';
 import { createRuntimeHelperModels } from './helper-models';
 import type { HelperModels } from '../helpers/models';
 import { createTurnRetries, retryEndedText, retryWaitingText } from './turn-retries';
+import { parseSavedItem, type TurnItem } from './turn-item';
 import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
 
 const LOG_CONTEXT = '[RuntimeTurns]';
 
 /** What the host passes the runtime so it can run turns. Every field is optional. */
+/** One run of a goal's verify command, with the settings of the data directory the host serves. */
+export interface RuntimeGoalVerifyRequest extends Omit<GoalVerifyRunRequest, 'id'> {
+	/** The provider's environment from its settings, used when the agent sets none. */
+	providerEnvVars?: Record<string, string>;
+	/** The user's global environment variables from Settings. */
+	globalShellEnvVars?: Record<string, string>;
+	sshStore: SshRemoteSettingsStore;
+}
+
 export interface RuntimeTurnOptions {
 	/** Host directory/endpoint observations; composed by the production runtime. */
 	grokLaunchScope?: GrokLaunchScopePorts;
@@ -169,6 +183,14 @@ export interface RuntimeTurnOptions {
 	bundledPromptsDir?: string;
 	/** The `maestro-p` script for a Claude agent whose token source is the TUI. None: `claude --print`. */
 	maestroPBinPath?: string | null;
+	/**
+	 * Runs a goal run's verify command on this machine; `null` when `signal` ended it. Absent: a
+	 * goal run that asks for a check is refused.
+	 */
+	runGoalVerify?(
+		request: RuntimeGoalVerifyRequest,
+		signal: AbortSignal
+	): Promise<GoalVerifyResult | null>;
 }
 
 /** Seams for tests: the provider launch and the probes `loadTurnContext` makes. */
@@ -195,6 +217,11 @@ export interface RuntimeTurnsOptions {
 	rules?: Partial<RuleContext>;
 	/** Does an Auto Run hold this agent's working tree? A write message then waits for the run (AE17). */
 	autoRunHolds?(agentId: string): boolean;
+	/**
+	 * The host is handing its data directory over (`MaestroRuntime.holdNewWork`): every message waits,
+	 * on disk, for whoever takes the directory.
+	 */
+	holdsAll?(): boolean;
 	/** The runtime's one History writer (it shares each entry with the project). Default: the recorder's own. */
 	historyWriter?: HistoryWriter;
 	options?: RuntimeTurnOptions;
@@ -217,6 +244,8 @@ export interface RuntimeTurns {
 	readonly api: TurnsApi;
 	/** Look at an agent's queue again, for a hold that cleared or began (an Auto Run ended or started). */
 	drain(agentId: string): void;
+	/** Look at every queue again: the hand-over hold began or cleared. */
+	drainAll(): void;
 	/** `/btw` side questions about this host's tabs, which `consults.ask` hands over (M6). */
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
 	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
@@ -233,47 +262,6 @@ export interface RuntimeTurns {
 	saved(): Promise<void>;
 	/** Stop looking at queues: nothing more starts. Running turns are left to `registry.stopAll`. */
 	dispose(): void;
-}
-
-/** One queued message, as the runtime holds it. */
-interface TurnItem extends QueueItem {
-	text: string;
-	/**
-	 * The images it carries, in attachment order: refs into the host's image store once admitted
-	 * (`admitTurnImages`) and kept (`RuntimeTurnsOptions.images`), never the bytes.
-	 */
-	images?: string[];
-	/** The decoded bytes of `images` together, recorded at admission, for a merge's bounds. */
-	imageBytes?: number;
-	queuedAt: number;
-	/** The settings at the moment it was queued (a model change before it runs must not relabel it). */
-	turnSettings: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
-	/**
-	 * The provider captured when queued. Later agent edits cannot reroute this message.
-	 */
-	settingsProvider: string;
-	/** The machine the person sent it from, for the History entry (`TurnInput.originHost`). */
-	originHost?: string;
-	/**
-	 * The sender's own tab choices for this turn (`TurnInput.overrides`). Model and effort are
-	 * already folded into `turnSettings` and read-only into `readOnly`; the item keeps the rest
-	 * (the read-only chip that stands in for the tab's, save to History) until it runs. Never
-	 * written to the tab record.
-	 */
-	overrides?: TurnOverrides;
-	/** Agent-only text ahead of `text` when it runs (`TurnInput.agentContext`). */
-	agentContext?: string;
-	/** Agent-only notes behind `text` when it runs (`TurnInput.agentNotes`). */
-	agentNotes?: string;
-	/**
-	 * The id its transcript entry takes (`TurnInput.entryId`). When the tab already holds that entry
-	 * (a resend of a message the host wrote down before its turn died), no second one is written.
-	 */
-	entryId?: string;
-	/** Decision id when Pianola sent this turn automatically (`LogEntryRecord.byPianola`). */
-	byPianola?: string;
-	/** Its turn began and failed on a provider error, and an automatic retry put it back to run again. */
-	resend?: true;
 }
 
 type Verdict = { ok: true } | { ok: false; message: string };
@@ -362,55 +350,22 @@ function turnSettingsNow(
 	const tab = toTurnTab(tabRecord);
 	const runOn = parseRunOnTarget(projected.runOn ?? { type: 'provider' });
 	if (!runOn.ok) throw new Error(runOn.error);
-	return {
-		turnSettings: {
-			runOn: structuredClone(runOn.target),
-			model: overrides?.model ?? tab.customModel ?? agent?.customModel,
-			effort: overrides?.effort ?? tab.customEffort ?? agent?.customEffort,
-			...(projected.toolType === 'codex' && {
-				cyberAccessProgram:
-					overrides?.cyberAccessProgram ??
-					tab.cyberAccessProgram ??
-					agent?.cyberAccessProgram ??
-					null,
-			}),
-		},
-		settingsProvider: projected.toolType,
+	const isCodex = projected.toolType === 'codex';
+	const own: TurnItem['turnSettings'] = {
+		runOn: structuredClone(runOn.target),
+		model: tab.customModel ?? agent?.customModel,
+		effort: tab.customEffort ?? agent?.customEffort,
+		...(isCodex && {
+			cyberAccessProgram: tab.cyberAccessProgram ?? agent?.cyberAccessProgram ?? null,
+		}),
 	};
-}
-
-/** A message read back from `waiting-turns-store.ts`, or undefined when it is not one. */
-function parseSavedItem(raw: Record<string, unknown>): TurnItem | undefined {
-	const { id, tabId, text, queuedAt } = raw;
-	if (typeof id !== 'string' || !id || typeof tabId !== 'string' || typeof text !== 'string') {
-		return undefined;
-	}
-	const images = Array.isArray(raw.images)
-		? raw.images.filter((image): image is string => typeof image === 'string')
-		: [];
-	const string = (key: 'originHost' | 'agentContext' | 'agentNotes' | 'entryId' | 'byPianola') =>
-		typeof raw[key] === 'string' && raw[key] ? { [key]: raw[key] as string } : {};
-	const overrides = normalizeTurnOverrides(raw.overrides);
 	return {
-		id,
-		tabId,
-		text,
-		queuedAt: typeof queuedAt === 'number' ? queuedAt : 0,
-		turnSettings: parseQueuedTurnSettings(raw.turnSettings) ?? {},
-		settingsProvider: typeof raw.settingsProvider === 'string' ? raw.settingsProvider : '',
-		readOnly: raw.readOnly === true,
-		...(raw.paused === true ? { paused: true } : {}),
-		...(raw.forceParallel === true ? { forceParallel: true } : {}),
-		...(images.length > 0
-			? { images, imageBytes: typeof raw.imageBytes === 'number' ? raw.imageBytes : 0 }
-			: {}),
-		...(overrides ? { overrides } : {}),
-		...string('originHost'),
-		...string('agentContext'),
-		...string('agentNotes'),
-		...string('entryId'),
-		...string('byPianola'),
-		...(raw.resend === true ? { resend: true } : {}),
+		turnSettings: withTurnOverrideSettings(own, {
+			model: overrides?.model,
+			effort: overrides?.effort,
+			cyberAccessProgram: isCodex ? overrides?.cyberAccessProgram : undefined,
+		}),
+		settingsProvider: projected.toolType,
 	};
 }
 
@@ -427,7 +382,7 @@ function codexTransportOf(agent: object): CodexTransport | undefined {
 }
 
 /**
- * Whether a turn event belongs in the cards a sticky tab keeps (`RecordedTurn.streamed`): a
+ * Whether a turn event belongs in the cards a 'sticky' tab keeps (`RecordedTurn.streamed`): a
  * thinking or tool event, or the first answer text after a thinking block, which closes that block
  * as the live tail closes it (so two blocks split by the answer stay two cards).
  */
@@ -684,7 +639,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	const verdicts = new Map<string, (verdict: Verdict) => void>();
 
 	/** Send one turn event to every client; answers it as sent, stamped. */
-	/** Whether the tab keeps its thinking and tool cards past the turn's end, read as it is now. */
+	/** Whether the tab keeps its thinking cards past the turn's end, read as it is now. */
 	const isStickyTab = (agentId: string, tabId: string): boolean =>
 		repository.getTab(agentId, tabId)?.showThinking === 'sticky';
 
@@ -765,26 +720,21 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			if (!held || isSameUserEntry(held, sent)) startedEntries.set(key, item.id);
 		}
 
-		const getTranslationSession = () => {
-			const current = repository.getAgent(agentId);
-			if (!current) throw new Error(`No agent ${agentId}.`);
-			return {
-				...current,
-				aiTabs: (current.aiTabs ?? []).map((tab) => ({
-					...tab,
-					agentSessionId: tab.agentSessionId ?? null,
-				})),
-			} as unknown as TranslationServiceSession;
-		};
 		try {
-			await prepareTabForSend(item.tabId, item.settingsProvider as ToolType, {
-				getSession: getTranslationSession,
-				translate: (request) => translation.run(request),
-				isBusy: () => registry.isBusy(agentId),
-			});
+			await prepareTabForSend(
+				item.tabId,
+				item.settingsProvider as ToolType,
+				createRuntimeSendHost({
+					repository,
+					registry,
+					translation,
+					agentId,
+					tabId: item.tabId,
+					sending: { entryId: item.entryId, queuedItemId: item.id },
+				})
+			);
 		} catch (error) {
-			if (error instanceof TranslationSendHeldError && error.deferred)
-				throw new TurnCollisionError();
+			if (error instanceof TranslationSendWaitError) throw new TurnCollisionError();
 			throw error;
 		}
 		record = repository.getAgent(agentId);
@@ -918,9 +868,16 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
+			...(item.automated ? { automated: true } : {}),
+			...(item.consultChain ? { consultChain: item.consultChain } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,
+			...(await readTurnEffortSupport(
+				agent,
+				loaded.context,
+				turnModelEffort(agent, tab, message.turnSettings)
+			)),
 			// A run that started between this message being queued and now makes it read-only instead.
 			autoRunHoldsTree: options.autoRunHolds?.(agentId) ?? false,
 		});
@@ -1087,6 +1044,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			parser: createOutputParser(provider) ?? undefined,
 			resumedSessionId: turn.resumeSessionId,
 			now: deps.now,
+			toolCallScope: ctx.newId(),
 		});
 		const receipt = provider === 'grok' ? run.nativeLaunchReceipt : undefined;
 		const scope =
@@ -1102,10 +1060,10 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		let observedSession: string | undefined;
 		let identityFailure: string | undefined;
 		let sessionWrite: Promise<void> = Promise.resolve();
-		// The cards a 'sticky' tab keeps in the transcript once the turn ends (`RecordedTurn.streamed`),
-		// folded as a client's live tail folds them from the very events sent. Only thinking and tool
-		// events are folded, and only while the tab is sticky: no other tab keeps them, and the answer
-		// is recorded from `completed`. Any other tab only notes that a tool ran (the History gate).
+		// The cards a tab keeps in the transcript once the turn ends (`RecordedTurn.streamed`), folded
+		// as a client's live tail folds them from the very events sent. Every tab keeps its tool cards
+		// (`logsKeptAtTurnEnd()`); thinking is folded only while the tab is 'sticky', since no other
+		// tab keeps it. The answer is recorded from `completed`.
 		let streamed: LiveTurn | undefined;
 		let ranTool = false;
 		const foldContext = { newId: () => ctx.newId() };
@@ -1184,7 +1142,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					}
 					const sent = emitTurn(agentId, tabId, event);
 					if (sent.kind === 'tool') ranTool = true;
-					if (keepsCards(sent, streamed) && isStickyTab(agentId, tabId)) {
+					if (sent.kind === 'tool' || (keepsCards(sent, streamed) && isStickyTab(agentId, tabId))) {
 						streamed = foldLiveTurn(streamed, sent, foldContext) ?? streamed;
 					}
 				}
@@ -1429,6 +1387,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				isRetryHeld: (tabId) => synopsisHolds.has(waiterKey(agentId, tabId)),
 				retryScope: (tabId) => retries.scope(agentId, tabId),
 				holdsTree: () => options.autoRunHolds?.(agentId) ?? false,
+				holdsAll: () => options.holdsAll?.() ?? false,
 				...(deps.recheckMs !== undefined ? { recheckMs: deps.recheckMs } : {}),
 				...(deps.schedule ? { schedule: deps.schedule } : {}),
 				now: deps.now,
@@ -1607,6 +1566,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		};
 		// Queue Held: queued paused, even on an idle tab, until someone resumes it.
 		if (input.held === true) item.paused = true;
+		if (input.automated === true) item.automated = true;
+		const consultChain = parseConsultChain(input.consultChain);
+		if (consultChain) item.consultChain = consultChain;
 		const originHost = normalizeOriginHost(input.originHost);
 		if (originHost) item.originHost = originHost;
 		if (overrides) item.overrides = overrides;
@@ -1708,6 +1670,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				// The upper message is the turn that runs first: it keeps its own settings and hold.
 				const mergedIntoId =
 					queues.get(agentId)?.merge(itemId, (upper, lower) => {
+						const consultChain = upper.consultChain ?? lower.consultChain;
 						const images = joinMergedQueueImages(upper.images, lower.images);
 						const {
 							images: _upperImages,
@@ -1717,6 +1680,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						return {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
+							...(upper.automated || lower.automated ? { automated: true as const } : {}),
+							...(consultChain ? { consultChain } : {}),
 							...(images
 								? { images, imageBytes: (upper.imageBytes ?? 0) + (lower.imageBytes ?? 0) }
 								: {}),
@@ -1772,7 +1737,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 						const next: TurnItem = {
 							...asPersonsMessage(item),
 							text: edit.text,
-							...(edit.turnSettings ? { turnSettings: { ...edit.turnSettings } } : {}),
+							...(edit.turnSettings
+								? { turnSettings: withWireTurnSettings(item.turnSettings, edit.turnSettings) }
+								: {}),
 						};
 						if (images !== undefined) {
 							if (images.length > 0) {
@@ -1816,6 +1783,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
 		helperModels: createRuntimeHelperModels({ paths, repository, registry, host, deps }),
+		drainAll: () => {
+			for (const queue of queues.values()) queue.drain();
+		},
 		retryingTabs: (agentId) => retries.tabs(agentId),
 		isTabBusy: (agentId, tabId) => {
 			const queue = queues.get(agentId);

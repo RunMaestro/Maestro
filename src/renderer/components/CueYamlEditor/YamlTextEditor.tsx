@@ -100,7 +100,6 @@ export function YamlTextEditor({
 			>
 				{/* Editor textarea with a scroll-synced line-number gutter */}
 				<div className="relative flex-1 min-w-0">
-					<TextareaLineNumbers textareaRef={textareaRef} value={yamlContent} theme={theme} />
 					<textarea
 						ref={textareaRef}
 						value={yamlContent}
@@ -115,6 +114,9 @@ export function YamlTextEditor({
 						}}
 						data-testid="yaml-editor"
 					/>
+					{/* After the textarea on purpose, or it draws unmeasured until the first
+					    edit. See TextareaLineNumbers. */}
+					<TextareaLineNumbers textareaRef={textareaRef} value={yamlContent} theme={theme} />
 				</div>
 			</div>
 

@@ -60,10 +60,11 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import {
 	studioEffortName,
 	studioModelName,
+	studioModelParts,
 	studioResolvedModelName,
 } from '../../../utils/modelFamily';
 import { goToUnread } from '../../../services/unreadNavigation';
-import { useModalStore } from '../../../stores/modalStore';
+import { openCommandPalette } from '../../../services/commandPalette';
 import { ACCESS_EXPLANATIONS, ACCESS_ICONS } from './accessExplanations';
 import type { CodexDaybreakControl } from '../../../../shared/codexCyberAccess';
 
@@ -251,7 +252,7 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							label: 'Switch Agent',
 							onSelect: () => {
 								onClose();
-								useModalStore.getState().openModal('quickAction', { initialMode: 'agents' });
+								openCommandPalette('agents');
 							},
 							testId: 'composer-options-switch-agent',
 						},
@@ -505,30 +506,31 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 							</div>
 						)}
 						{onModelChange &&
-							displayedModels.map((model) => (
-								<PhoneSheetOptionRow
-									key={model || '__default__'}
-									label={
-										studio ? studioModelName(model) : model ? modelChoiceLabel(model) : '(default)'
-									}
-									description={
-										isAutoModel(model)
-											? autoModelTitle
-											: studio && !model
-												? defaultNote(inheritedModel && studioModelName(inheritedModel))
-												: undefined
-									}
-									selected={model === currentModel && !onSource}
-									accent={theme.colors.accent}
-									onSelect={() => {
-										chooseProviderModel(model);
-										onClose();
-									}}
-									theme={theme}
-									trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
-									labelOpacity={daybreakNameOpacity(daybreak, model)}
-								/>
-							))}
+							displayedModels.map((model) => {
+								const parts = studio ? studioModelParts(model) : null;
+								return (
+									<PhoneSheetOptionRow
+										key={model || '__default__'}
+										label={parts ? parts.model : model ? modelChoiceLabel(model) : '(default)'}
+										description={
+											isAutoModel(model)
+												? autoModelTitle
+												: studio && !model
+													? defaultNote(inheritedModel && studioModelName(inheritedModel))
+													: (parts?.provider ?? undefined)
+										}
+										selected={model === currentModel && !onSource}
+										accent={theme.colors.accent}
+										onSelect={() => {
+											chooseProviderModel(model);
+											onClose();
+										}}
+										theme={theme}
+										trailing={<DaybreakModelMark theme={theme} control={daybreak} model={model} />}
+										labelOpacity={daybreakNameOpacity(daybreak, model)}
+									/>
+								);
+							})}
 						{onModelChange && filteredModels.length > displayedModels.length && (
 							<div className="px-11 py-2 text-2xs" style={{ color: theme.colors.textDim }}>
 								Showing {displayedModels.length} of {filteredModels.length} models. Type above to

@@ -20,6 +20,7 @@ import type {
 	VoiceConverseContext,
 	VoiceRouteContext,
 } from '../../../../shared/acappella/providers';
+import { VoiceProviderError } from '../../../../shared/acappella/provider-errors';
 import type { RouteDecision } from '../../../../shared/acappella/route-decision';
 import { ROUTE_DECISION_JSON_SCHEMA } from '../../../../shared/acappella/route-decision';
 import {
@@ -31,12 +32,18 @@ import {
 	routeSystemPrompt,
 } from '../brain-prompt';
 import { getCredential } from '../credentials';
-import { hostedJson, requireCredential, type HostedFetch } from './http';
+import {
+	hostedEvents,
+	hostedJson,
+	requireCredential,
+	type HostedFetch,
+	type HostedRequestOptions,
+} from './http';
 
 const CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 
-/** Cheap, fast, and good enough to pick an agent out of a list. */
-const DEFAULT_MODEL = 'gpt-4o-mini';
+/** Cheap, fast, and as good at picking an agent as the `gpt-4o-mini` it replaces (routing-evaluation.md). */
+const DEFAULT_MODEL = 'gpt-6-luna';
 
 /**
  * Routing is on the critical path between a finished sentence and any visible
@@ -48,6 +55,26 @@ const CONVERSE_TIMEOUT_MS = 12_000;
 /** A route decision is a small object; a spoken reply is two sentences. */
 const ROUTE_MAX_TOKENS = 400;
 const CONVERSE_MAX_TOKENS = 300;
+
+/**
+ * Deterministic on purpose: the same utterance against the same roster should route
+ * the same way twice, or "it went to the wrong agent" becomes unreproducible.
+ *
+ * A reasoning model refuses a temperature, and thinks before it writes unless it is
+ * told not to. That wait would be silence at the start of every turn.
+ */
+function modelSettings(model: string): Record<string, unknown> {
+	return model.startsWith('gpt-4') ? { temperature: 0 } : { reasoning_effort: 'none' };
+}
+
+interface CompletionParams {
+	system: string;
+	user: string;
+	timeoutMs: number;
+	maxTokens: number;
+	responseFormat?: unknown;
+	signal?: AbortSignal;
+}
 
 export interface OpenAiBrainOptions {
 	model?: string;
@@ -96,28 +123,50 @@ export class OpenAiBrainProvider implements BrainProvider {
 	}
 
 	async converse(agentText: string, context: VoiceConverseContext): Promise<string> {
-		const content = await this.complete({
-			system: converseSystemPrompt(),
-			user: buildConverseUserPrompt(agentText, context),
-			timeoutMs: this.converseTimeoutMs,
-			maxTokens: CONVERSE_MAX_TOKENS,
-		});
-
+		const content = await this.complete(this.converseParams(agentText, context));
 		return limitSpokenReply(content, context.maxSentences);
+	}
+
+	async *converseStream(agentText: string, context: VoiceConverseContext): AsyncIterable<string> {
+		const events = hostedEvents<ChatCompletionChunk>(
+			this.request(this.converseParams(agentText, context), { stream: true })
+		);
+		for await (const event of events) {
+			if (event.error) {
+				throw new VoiceProviderError(event.error.message ?? 'OpenAI stopped answering.', {
+					kind: 'server',
+					providerId: this.id,
+				});
+			}
+			const text = event.choices?.[0]?.delta?.content;
+			if (text) yield text;
+		}
 	}
 
 	// -- Internals -----------------------------------------------------------
 
-	private async complete(params: {
-		system: string;
-		user: string;
-		timeoutMs: number;
-		maxTokens: number;
-		responseFormat?: unknown;
-	}): Promise<string> {
+	private converseParams(agentText: string, context: VoiceConverseContext): CompletionParams {
+		return {
+			system: converseSystemPrompt(),
+			user: buildConverseUserPrompt(agentText, context),
+			timeoutMs: this.converseTimeoutMs,
+			maxTokens: CONVERSE_MAX_TOKENS,
+			signal: context.signal,
+		};
+	}
+
+	private async complete(params: CompletionParams): Promise<string> {
+		const payload = await hostedJson<ChatCompletion>(this.request(params));
+		return payload.choices?.[0]?.message?.content ?? '';
+	}
+
+	private request(
+		params: CompletionParams,
+		extra: Record<string, unknown> = {}
+	): HostedRequestOptions {
 		const key = requireCredential(this.id, 'openai', this.readCredential);
 
-		const payload = await hostedJson<ChatCompletion>({
+		return {
 			providerId: this.id,
 			service: 'openai',
 			url: CHAT_URL,
@@ -126,26 +175,29 @@ export class OpenAiBrainProvider implements BrainProvider {
 				headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
 				body: JSON.stringify({
 					model: this.model,
-					// Deterministic on purpose: the same utterance against the same
-					// roster should route the same way twice, or "it went to the wrong
-					// agent" becomes unreproducible.
-					temperature: 0,
-					max_tokens: params.maxTokens,
+					...modelSettings(this.model),
+					max_completion_tokens: params.maxTokens,
 					messages: [
 						{ role: 'system', content: params.system },
 						{ role: 'user', content: params.user },
 					],
 					...(params.responseFormat ? { response_format: params.responseFormat } : {}),
+					...extra,
 				}),
 			},
 			timeoutMs: params.timeoutMs,
+			signal: params.signal,
 			fetchImpl: this.fetchImpl,
-		});
-
-		return payload.choices?.[0]?.message?.content ?? '';
+		};
 	}
 }
 
 interface ChatCompletion {
 	choices?: Array<{ message?: { content?: string } }>;
+}
+
+interface ChatCompletionChunk {
+	choices?: Array<{ delta?: { content?: string | null } }>;
+	/** A failure after the stream opened arrives as an event, not as a status. */
+	error?: { message?: string };
 }

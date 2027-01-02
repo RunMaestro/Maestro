@@ -541,6 +541,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			const sendToHost = async (namesTab = false) => {
 				let refusal: string | undefined;
 				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
+					automated: true,
+					...(consultChain ? { consultChain } : {}),
 					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
 					onRefused: (message) => {
 						refusal = message;
@@ -1283,11 +1285,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 		await toggleGlobalLive();
 		if (isLiveMode) {
 			setSuccessFlashNotification(
-				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+				'Remote Control: OFFLINE - Turn it on again from the radio icon in the Left Bar'
 			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon in the Left Bar for the QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

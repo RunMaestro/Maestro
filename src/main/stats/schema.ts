@@ -96,6 +96,33 @@ export const ADD_QUERY_EVENT_MODEL_COLUMNS = [
 	'routed_tier',
 ] as const;
 
+/**
+ * Tell a turn Auto Drive started from an Auto Run turn (Migration v31). Both are
+ * `source = 'auto'`, whose CHECK takes no third value without a rebuild of the
+ * table. 1 for an Auto Drive turn, NULL for every other.
+ */
+export const ADD_QUERY_EVENT_AUTO_DRIVE_SQL = `
+  ALTER TABLE query_events ADD COLUMN auto_drive INTEGER
+`;
+
+/**
+ * Mark the Auto Drive turns recorded before the column. Auto Drive logs its send
+ * (`auto_drive_events`) within milliseconds of the start of the turn that send
+ * begins, in the same agent, so a send inside the first second of an automated
+ * turn names it. An Auto Run turn has no such send.
+ */
+export const BACKFILL_QUERY_EVENT_AUTO_DRIVE_SQL = `
+  UPDATE query_events
+  SET auto_drive = 1
+  WHERE source = 'auto'
+    AND EXISTS (
+      SELECT 1 FROM auto_drive_events e
+      WHERE e.session_id = query_events.session_id
+        AND e.outcome = 'sent'
+        AND e.decided_at BETWEEN query_events.start_time AND query_events.start_time + 1000
+    )
+`;
+
 // ============================================================================
 // Auto Run Sessions (Migration v1)
 // ============================================================================
@@ -457,9 +484,10 @@ export const CREATE_LOCAL_MODEL_RUNS_AGENT_INDEX_SQL = `
  * was sent to in place of the provider, and NULL for every other request. The
  * `provider_*_tokens` columns (migration v23) are what the provider counted.
  * The next fourteen columns (migration v24) are the telemetry facts of the
- * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`. The last
+ * `ProxyRequest` contract: see `ADD_PROXY_REQUEST_TELEMETRY_COLUMNS`. The next
  * three (migration v29) are the holdout test's: see
- * `ADD_PROXY_REQUEST_HOLDOUT_COLUMNS`.
+ * `ADD_PROXY_REQUEST_HOLDOUT_COLUMNS`. The last two (migration v30) are what a
+ * price needs: see `ADD_PROXY_REQUEST_PRICING_COLUMNS`.
  */
 export const CREATE_PROXY_REQUESTS_SQL = `
   CREATE TABLE IF NOT EXISTS proxy_requests (
@@ -504,7 +532,9 @@ export const CREATE_PROXY_REQUESTS_SQL = `
     provider_output_reportedness TEXT,
     conversation_key TEXT,
     holdout_arm TEXT,
-    holdout_touched INTEGER
+    holdout_touched INTEGER,
+    provider_model TEXT,
+    provider_cache_write_1h_tokens INTEGER
   )
 `;
 
@@ -588,6 +618,21 @@ export const ADD_PROXY_REQUEST_HOLDOUT_COLUMNS = [
 	{ name: 'conversation_key', type: 'TEXT' },
 	{ name: 'holdout_arm', type: 'TEXT' },
 	{ name: 'holdout_touched', type: 'INTEGER' },
+] as const;
+
+/**
+ * Migration v30: what it takes to price the `provider_*_tokens` of a request.
+ * NULL on every earlier row, and NULL means UNKNOWN: no model is guessed from an
+ * agent's setting, and no cache write is assumed to be all of one kind.
+ *
+ *   - `provider_model` is the model that answered, as the answer named it.
+ *   - `provider_cache_write_1h_tokens` is the part of
+ *     `provider_cache_write_tokens` with a 1-hour life. OpenAI has none, so its
+ *     rows hold NULL.
+ */
+export const ADD_PROXY_REQUEST_PRICING_COLUMNS = [
+	{ name: 'provider_model', type: 'TEXT' },
+	{ name: 'provider_cache_write_1h_tokens', type: 'INTEGER' },
 ] as const;
 
 /**

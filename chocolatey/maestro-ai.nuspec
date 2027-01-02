@@ -18,8 +18,8 @@
 		<projectSourceUrl>https://github.com/RunMaestro/Maestro</projectSourceUrl>
 		<docsUrl>https://docs.runmaestro.ai</docsUrl>
 		<bugTrackerUrl>https://github.com/RunMaestro/Maestro/issues</bugTrackerUrl>
-		<tags>maestro maestro-ai ai coding-assistant claude-code codex opencode electron developer-tools cross-platform admin</tags>
-		<summary>Maestro hones fractured attention into focused intent.</summary>
+		<tags>maestro maestro-ai ai coding-assistant claude-code codex opencode ade agentic-development-environment agent-orchestrator electron developer-tools cross-platform admin</tags>
+		<summary>Run Claude Code, Codex, OpenCode, and more side by side, from one keyboard-first app.</summary>
 		<description><![CDATA[
 Maestro is a keyboard-first desktop app for managing multiple AI coding assistants
 (Claude Code, OpenAI Codex, OpenCode, Factory Droid, and more) simultaneously.

@@ -1,16 +1,6 @@
-import {
-	continueWithoutTranslation,
-	notifyProviderSwitchNotices,
-	requestProviderTranslation,
-} from '../../services/providerTranslation';
-import type {
-	TranslationFallback,
-	TranslationPlan,
-} from '../../../shared/maestro-lib/translation/types';
-import {
-	limitationsNeedingAcceptance,
-	translationHasNoConverter,
-} from '../../../shared/maestro-lib/translation/limitations';
+import { requestProviderTranslation } from '../../services/providerTranslation';
+import type { TranslationPlan } from '../../../shared/maestro-lib/translation/types';
+import { limitationsNeedingAcceptance } from '../../../shared/maestro-lib/translation/limitations';
 import { getDeclaredTranslationDirection } from '../../../shared/maestro-lib/translation/support';
 import { providerOverridesFor } from '../../../shared/maestro-lib/agents/providerSwap';
 import { canonicalJson } from '../../../shared/canonicalJson';
@@ -31,7 +21,7 @@ import {
 	type PeerGrantField,
 } from '../../../shared/peerAgents';
 import { formatTokensCompact } from '../../../shared/formatters';
-import { getActiveTab, getTabDisplayName } from '../../utils/tabHelpers';
+import { getActiveTab } from '../../utils/tabHelpers';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
 import { useSettingsStore, selectACappellaEnabled } from '../../stores/settingsStore';
 import { useModalStore, selectModalData } from '../../stores/modalStore';
@@ -39,7 +29,7 @@ import { AgentWakePhraseSection } from '../Settings/ACappella/AgentWakePhraseSec
 import {
 	resolveContextWindow,
 	isStoredContextWindowOverridden,
-} from '../../utils/contextWindowPrecedence';
+} from '../../../shared/contextWindowPrecedence';
 import type {
 	AdditionalDirectory,
 	AgentConfig,
@@ -74,8 +64,6 @@ import {
 	AuditLogTab,
 	BrowseFolderButton,
 	buildAgentSettingsTabs,
-	ContextTranslationReview,
-	TranslationFallbackChoice,
 	EDIT_AGENT_TAB_IDS,
 	ProviderEnvironmentSection,
 	firstTabWithError,
@@ -111,6 +99,8 @@ import { parseTierTargetsEdit, type TierTargets } from '../../../shared/modelTie
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
 import { useAgentPianola } from '../../hooks/agent/useAgentPianola';
 import { HostedAgentSection } from './HostedAgentSection';
+import { BrowserTunnelSection } from './BrowserTunnelSection';
+import { isRemoteBrowserTunnelOn, runsOnAnotherMachine } from '../../../shared/browserTunnel';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -275,6 +265,8 @@ export function EditAgentModal({
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
 	// Codex Daybreak program. '' is Off.
 	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
+	// Browser tabs through the machine the agent runs on. Unset until the user touches the switch.
+	const [browserTunnelDraft, setBrowserTunnelDraft] = useState<boolean>();
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -303,9 +295,6 @@ export function EditAgentModal({
 	// The one piece of form state the tabs own. Reopening shows the last tab used.
 	// A caller can send the user to one tab (`openAgentSettings(session, { tab })`).
 	const requestedTab = useModalStore((state) => selectModalData('editAgent')(state)?.initialTab);
-	const translationReview = useModalStore(
-		(state) => selectModalData('editAgent')(state)?.translationReview
-	);
 	// The Audit Log tab exists only where the desktop app offers the feature.
 	const tabIds = isCotExportAvailable() ? EDIT_AGENT_TAB_IDS : AGENT_FORM_TAB_IDS;
 	const { activeTab, setActiveTab } = useModalTabs({
@@ -313,14 +302,13 @@ export function EditAgentModal({
 		initialTab: 'general',
 		rememberKey: 'edit-agent',
 		requestedTab,
-		// A review draws no tab strip: the cycling chords would switch tabs nobody sees.
-		enabled: isOpen && !translationReview,
+		enabled: isOpen,
 	});
 	useModalTabCycling({
 		tabs: tabIds,
 		activeTab,
 		onSelect: setActiveTab,
-		enabled: isOpen && !!session && !translationReview,
+		enabled: isOpen && !!session,
 		shift: false,
 	});
 
@@ -348,7 +336,6 @@ export function EditAgentModal({
 
 	// Track whether provider has been changed from the original
 	const providerChanged = session ? selectedToolType !== session.toolType : false;
-	const translationDestination = translationReview?.provider ?? selectedToolType;
 	/** Live store entry for this agent; the form's session prop is an opening snapshot. */
 	const liveSession = useSessionStore(selectSessionById(session?.id ?? ''));
 	const [migrationPlan, setMigrationPlan] = useState<TranslationPlan | null>(null);
@@ -364,7 +351,6 @@ export function EditAgentModal({
 	const canConvertProvider =
 		providerChanged && !!getDeclaredTranslationDirection(session?.toolType ?? '', selectedToolType);
 	const convertingProvider = canConvertProvider && convertProviderHistory;
-	const translationRequested = convertingProvider || !!translationReview;
 	/** What the incoming provider parked when the agent last left it; the form is seeded from it. */
 	const parkedOverrides = useMemo(
 		() => (session && providerChanged ? providerOverridesFor(session, selectedToolType) : {}),
@@ -397,18 +383,6 @@ export function EditAgentModal({
 		currentMigration?.operationId === migrationPlan?.id
 			? currentMigration?.state
 			: migrationPlan?.status;
-	const heldForReview = translationReview
-		? ((liveSession ?? session)?.executionQueue ?? []).filter(
-				(item) => item.tabId === translationReview.tabId && item.translationHold
-			)
-		: [];
-	// Nothing converts between the two providers: the review offers a choice instead of a plan.
-	const choosingFallback =
-		!!translationReview &&
-		(heldForReview.some((item) => item.translationHold?.unsupported) ||
-			(!!migrationPlan && translationHasNoConverter(migrationPlan)));
-	const [translationFallback, setTranslationFallback] = useState<TranslationFallback>('transcript');
-	const [fallbackError, setFallbackError] = useState('');
 	const needsTranslationAcceptance =
 		!!migrationPlan &&
 		!migrationLoading &&
@@ -424,7 +398,7 @@ export function EditAgentModal({
 			? 'Reading memory and session history...'
 			: null;
 	useEffect(() => {
-		if (!isOpen || !session || !translationRequested) {
+		if (!isOpen || !session || !convertingProvider) {
 			setMigrationPlan(null);
 			setMigrationError('');
 			setMigrationLoading(false);
@@ -437,8 +411,7 @@ export function EditAgentModal({
 		setMigrationError('');
 		void requestProviderTranslation({
 			agentId: session.id,
-			destination: translationDestination,
-			tabId: translationReview?.tabId,
+			destination: selectedToolType,
 			action: 'plan',
 			projectResourcesIntoRepo,
 			selectedUserResources: [],
@@ -458,14 +431,7 @@ export function EditAgentModal({
 		return () => {
 			disposed = true;
 		};
-	}, [
-		isOpen,
-		session?.id,
-		translationRequested,
-		translationDestination,
-		translationReview?.tabId,
-		projectResourcesIntoRepo,
-	]);
+	}, [isOpen, session?.id, convertingProvider, selectedToolType, projectResourcesIntoRepo]);
 
 	// Resolve the auto-detected maestro-p path so the Batch Mode toggle can show
 	// it as helper text in the path-override input.
@@ -676,6 +642,13 @@ export function EditAgentModal({
 	// own effect so that a retry keeps the rows the user typed after a failed load.
 	const sessionId = session?.id;
 	const sessionToolType = session?.toolType;
+	// From the live agent: `session` is the one the modal opened on, and every save writes the field.
+	const browserTunnel =
+		browserTunnelDraft ??
+		isRemoteBrowserTunnelOn(
+			existingSessions.find((agent) => agent.id === sessionId) ?? session ?? {}
+		);
+	useEffect(() => setBrowserTunnelDraft(undefined), [isOpen, sessionId]);
 	useEffect(() => {
 		if (!hostManagesEnv || !isOpen || !sessionId) return;
 		setCustomEnvVars({});
@@ -1019,27 +992,8 @@ export function EditAgentModal({
 
 	const handleSave = useCallback(async () => {
 		if (!session || migrationSaving) return;
-		if (translationReview && choosingFallback) {
-			setMigrationSaving(true);
-			try {
-				notifyProviderSwitchNotices(
-					await continueWithoutTranslation(
-						session.id,
-						translationReview.tabId,
-						translationReview.provider,
-						translationFallback
-					)
-				);
-				onClose();
-			} catch (error) {
-				setFallbackError(error instanceof Error ? error.message : String(error));
-			} finally {
-				setMigrationSaving(false);
-			}
-			return;
-		}
 		if (
-			(!!translationReview || conversionRunnable) &&
+			conversionRunnable &&
 			(!migrationPlan ||
 				migrationLoading ||
 				migrationPlan.status === 'blocked' ||
@@ -1047,34 +1001,7 @@ export function EditAgentModal({
 					!acceptTranslationLimitations))
 		)
 			return;
-		if (translationReview && migrationPlan) {
-			setMigrationSaving(true);
-			try {
-				const report = await requestProviderTranslation(
-					{
-						agentId: session.id,
-						tabId: translationReview.tabId,
-						destination: translationReview.provider,
-						action: 'apply',
-						planId: migrationPlan.id,
-						acceptLimitations: acceptTranslationLimitations,
-						projectResourcesIntoRepo,
-						selectedUserResources: [],
-					},
-					{ waitForDeferred: true }
-				);
-				if (!report.success)
-					throw new Error(report.error ?? report.result?.error ?? 'Context translation failed');
-				onClose();
-			} catch (error) {
-				setMigrationError(error instanceof Error ? error.message : String(error));
-			} finally {
-				setMigrationSaving(false);
-			}
-			return;
-		}
-
-		if (translationRequested && migrationLoading) return;
+		if (convertingProvider && migrationLoading) return;
 		const converting = conversionRunnable;
 		const name = instanceName.trim();
 		if (!name) return;
@@ -1274,6 +1201,7 @@ export function EditAgentModal({
 			const savedAutoDrive = parseAutoDriveSettings(autoDrive);
 			if (savedAutoDrive) saveArguments[34] = savedAutoDrive;
 			if (!codexKeepAlive) saveArguments[35] = false;
+			if (!browserTunnel) saveArguments[36] = false;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			// Last, with its own message: everything else is saved by now.
@@ -1287,10 +1215,7 @@ export function EditAgentModal({
 			setMigrationSaving(false);
 		}
 	}, [
-		translationReview,
-		choosingFallback,
-		translationFallback,
-		translationRequested,
+		convertingProvider,
 		migrationSaving,
 		convertingProvider,
 		conversionRunnable,
@@ -1330,6 +1255,7 @@ export function EditAgentModal({
 		codexTransport,
 		harnessControlMode,
 		cyberAccessProgram,
+		browserTunnel,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -1396,7 +1322,6 @@ export function EditAgentModal({
 	// Check if form is valid for submission
 	const isFormValid = useMemo(() => {
 		// The choice saves no agent setting, so nothing in the form can hold it back.
-		if (choosingFallback) return true;
 		// Path validation only blocks a NEW directory (newWorkingDirUnverified).
 		// The existing path stays informational so an agent whose remote is offline
 		// can still be edited.
@@ -1406,8 +1331,8 @@ export function EditAgentModal({
 			!workingDirError &&
 			!newWorkingDirUnverified &&
 			!migrationSaving &&
-			(!translationRequested ||
-				(!translationReview && conversionFailed) ||
+			(!convertingProvider ||
+				conversionFailed ||
 				(!!migrationPlan &&
 					!migrationLoading &&
 					migrationPlan.status !== 'blocked' &&
@@ -1415,14 +1340,12 @@ export function EditAgentModal({
 						acceptTranslationLimitations)))
 		);
 	}, [
-		choosingFallback,
 		instanceName,
 		validation.valid,
 		workingDirError,
 		newWorkingDirUnverified,
 		migrationSaving,
-		translationRequested,
-		translationReview,
+		convertingProvider,
 		conversionFailed,
 		migrationPlan,
 		migrationLoading,
@@ -1647,32 +1570,14 @@ export function EditAgentModal({
 			} satisfies AgentConfigOptionsProps)
 		: null;
 
-	// A held message's Review Translation button opens this form as the review alone: accepting
-	// it translates the tab and saves nothing else, so no settings tab is drawn beside it where an
-	// edit would be dropped unseen.
-	const modalTitle = choosingFallback
-		? 'Choose How to Continue'
-		: translationReview
-			? 'Review Context Translation'
-			: `Edit ${noun}`;
-	const shownTab = translationReview ? undefined : activeTab;
-	const reviewedAgent = liveSession ?? session;
-	const reviewedTab = translationReview
-		? [...reviewedAgent.aiTabs, ...(reviewedAgent.orphanedThinkingTabs ?? [])].find(
-				(tab) => tab.id === translationReview.tabId
-			)
-		: undefined;
+	const modalTitle = `Edit ${noun}`;
 	const translationPlanStatus = conversionFailed
 		? 'Saving switches without converting.'
 		: migrationError || migrationPlan?.status === 'blocked'
-			? translationReview
-				? 'Resolve the issue to translate this tab.'
-				: 'Resolve the issue below to switch providers.'
+			? 'Resolve the issue below to switch providers.'
 			: migrationPlan?.status === 'deferred'
-				? `Ready. The ${translationReview ? 'translation' : 'switch'} will wait for the current turn to finish.`
-				: translationReview
-					? 'Ready to translate.'
-					: 'Ready to switch providers.';
+				? 'Ready. The switch will wait for the current turn to finish.'
+				: 'Ready to switch providers.';
 	const translationPlanSummary = (
 		<TranslationPlanSummary
 			theme={theme}
@@ -1738,7 +1643,7 @@ export function EditAgentModal({
 				}
 				footer={
 					<>
-						{translationRequested && !migrationSaving && !choosingFallback && (
+						{convertingProvider && !migrationSaving && (
 							<div className="mr-auto text-xs" style={{ color: theme.colors.textDim }}>
 								{needsTranslationAcceptance ? (
 									<label className="flex items-center gap-2">
@@ -1754,11 +1659,7 @@ export function EditAgentModal({
 								) : conversionFailed ? (
 									'Saving switches without converting.'
 								) : migrationError || migrationPlan?.status === 'blocked' ? (
-									translationReview ? (
-										'Translation blocked.'
-									) : (
-										'Provider switch blocked. Review the Harness tab.'
-									)
+									'Provider switch blocked. Review the Harness tab.'
 								) : null}
 							</div>
 						)}
@@ -1771,62 +1672,24 @@ export function EditAgentModal({
 									? migrationState === 'deferred'
 										? 'Waiting for current turn'
 										: 'Translating provider'
-									: choosingFallback
-										? heldForReview.length > 0
-											? 'Continue and Send'
-											: 'Continue'
-										: translationReview
-											? heldForReview.length > 0
-												? 'Translate and Send'
-												: 'Translate Context'
-											: 'Save Changes'
+									: 'Save Changes'
 							}
 							confirmDisabled={!isFormValid}
 						/>
 					</>
 				}
 			>
-				{!translationReview && (
-					<ModalTabStrip
-						theme={theme}
-						tabs={tabs}
-						activeTab={activeTab}
-						onChange={setActiveTab}
-						label="Agent settings"
-						idPrefix="edit-agent"
-						className="px-6 pt-4"
-					/>
-				)}
+				<ModalTabStrip
+					theme={theme}
+					tabs={tabs}
+					activeTab={activeTab}
+					onChange={setActiveTab}
+					label="Agent settings"
+					idPrefix="edit-agent"
+					className="px-6 pt-4"
+				/>
 				<div className="flex-1 min-h-0 overflow-y-auto p-6" data-testid="edit-agent-tab-body">
-					{translationReview && (
-						<ContextTranslationReview
-							theme={theme}
-							tabName={reviewedTab ? getTabDisplayName(reviewedTab) : 'closed tab'}
-							heldCount={heldForReview.length}
-							reason={heldForReview[0]?.translationHold?.reason}
-							source={migrationPlan?.source.provider}
-							destination={translationReview.provider}
-							unsupported={choosingFallback}
-						>
-							{choosingFallback ? (
-								<TranslationFallbackChoice
-									theme={theme}
-									value={translationFallback}
-									onChange={setTranslationFallback}
-									source={migrationPlan?.source.provider}
-								/>
-							) : (
-								translationPlanSummary
-							)}
-							{/* The choice replaces the plan, so only its own refusal is shown over it. */}
-							{(choosingFallback ? fallbackError : migrationError) && (
-								<div role="alert" className="break-words" style={{ color: theme.colors.error }}>
-									{choosingFallback ? fallbackError : migrationError}
-								</div>
-							)}
-						</ContextTranslationReview>
-					)}
-					{shownTab === 'general' && (
+					{activeTab === 'general' && (
 						<GeneralTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -1906,7 +1769,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{shownTab === 'provider' && (
+					{activeTab === 'provider' && (
 						<ProviderTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -2068,7 +1931,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{shownTab === 'models' && (
+					{activeTab === 'models' && (
 						<ModelsTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -2179,7 +2042,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{shownTab === 'peers' && (
+					{activeTab === 'peers' && (
 						<PeersTab
 							theme={theme}
 							idPrefix="edit-agent"
@@ -2196,7 +2059,7 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{shownTab === 'ssh' &&
+					{activeTab === 'ssh' &&
 						(stationOwned ? (
 							<p className="text-sm" style={{ color: theme.colors.textDim }}>
 								This agent runs on its Federation station. Change its SSH settings there.
@@ -2224,7 +2087,20 @@ export function EditAgentModal({
 							</FederatedSetting>
 						))}
 
-					{shownTab === AUDIT_LOG_TAB_ID && (
+					{activeTab === 'ssh' &&
+						runsOnAnotherMachine({
+							...session,
+							// The draft decides, so the switch appears as a remote is picked.
+							...(stationOwned ? {} : { sessionSshRemoteConfig: sshRemoteConfig }),
+						}) && (
+							<BrowserTunnelSection
+								theme={theme}
+								enabled={browserTunnel}
+								onChange={setBrowserTunnelDraft}
+							/>
+						)}
+
+					{activeTab === AUDIT_LOG_TAB_ID && (
 						// The tab saves its own changes the moment they are made, into the
 						// feature's own store. It hands this dialog no state on purpose:
 						// nothing of it may reach `onSave`, and through that the Session

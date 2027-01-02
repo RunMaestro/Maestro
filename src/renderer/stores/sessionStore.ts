@@ -32,6 +32,7 @@ import {
 } from '../../shared/groupHierarchy';
 import { useContextTimelineStore } from './contextTimelineStore';
 import { isBridgeTransportError } from '../../shared/bridgeError';
+import { resolveTabProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import { prependMergedContext } from '../../shared/maestro-lib/turns/prompt';
 import { mapAgentAiTabs } from '../../shared/maestro-lib/translation/session';
 import { forgetContextTimelineCaptures } from '../services/contextTimelineHydration';
@@ -817,9 +818,11 @@ export function restorePendingProviderHandoff(
 		inFlightProviderHandoffs.delete(key);
 	}
 	const session = getSessionById(sessionId);
-	if (!session || session.toolType !== claimed.toProvider) return;
+	if (!session) return;
 	updateKeptAiTab(sessionId, tabId, (tab) =>
-		tab.pendingProviderHandoff ? tab : { ...tab, pendingProviderHandoff: claimed }
+		tab.pendingProviderHandoff || resolveTabProvider(tab, session) !== claimed.toProvider
+			? tab
+			: { ...tab, pendingProviderHandoff: claimed }
 	);
 }
 

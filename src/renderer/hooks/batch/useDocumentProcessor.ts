@@ -159,6 +159,13 @@ export interface TaskResult {
 	elapsedTimeMs: number;
 
 	/**
+	 * When the task ended, taken together with `elapsedTimeMs`. The document reads
+	 * that follow can be slow, and `completedAt - elapsedTimeMs` has to say when the
+	 * task started.
+	 */
+	completedAt: number;
+
+	/**
 	 * Number of tasks completed in this run (can be 0 if stalled)
 	 */
 	tasksCompletedThisRun: number;
@@ -419,6 +426,7 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 				return {
 					success: false,
 					elapsedTimeMs: 0,
+					completedAt: Date.now(),
 					tasksCompletedThisRun: 0,
 					newRemainingTasks: previousRemainingTasks,
 					shortSummary: `[${filename}] Task failed`,
@@ -650,6 +658,7 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 
 			// Capture elapsed time (machine sleep excluded)
 			const elapsedTimeMs = sleepAwareElapsedMs(taskSpan);
+			const completedAt = Date.now();
 
 			// Register agent session origin for Auto Run tracking
 			if (result.agentSessionId) {
@@ -738,6 +747,7 @@ export function useDocumentProcessor(): UseDocumentProcessorReturn {
 				usageStats: result.usageStats,
 				contextUsage: result.contextUsage,
 				elapsedTimeMs,
+				completedAt,
 				tasksCompletedThisRun,
 				newRemainingTasks,
 				shortSummary,

@@ -45,6 +45,7 @@ import {
 	emptyProxyEffectiveness,
 	legacyProxyRow,
 	passthroughProxyRow,
+	proxyNetUnmeasured,
 } from '../../helpers/proxyTelemetryFixtures';
 
 const DAY_MS = 86_400_000;
@@ -224,6 +225,7 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 			byMode: [],
 			byRoute: [],
 			effectiveness: emptyProxyEffectiveness(),
+			netSavings: proxyNetUnmeasured({ notMeasured: { requests: 0, tokensNotSent: 0 } }),
 		});
 	});
 
@@ -886,6 +888,13 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 				])
 			);
 			expect(proxy.byAgent.reduce((total, row) => total + row.requests, 0)).toBe(4);
+		});
+
+		it("carries the proxy report's own net savings", () => {
+			seed();
+			const { netSavings } = getModelUsage(db, 'week').proxy;
+			expect(netSavings).toBeDefined();
+			expect(netSavings).toEqual(getProxyRequestUsage(db, 'week').netSavings);
 		});
 
 		it('reads the days of the range the caller asked for', () => {

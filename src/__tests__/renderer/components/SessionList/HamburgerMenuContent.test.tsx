@@ -3,20 +3,18 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import {
 	HamburgerMenuContent,
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
-import { useAgentModalStore } from '../../../../renderer/stores/agentModalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { THEMES } from '../../../../renderer/constants/themes';
 import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
 import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
-import type { AgentModalRecord } from '../../../../shared/agentModal';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 
@@ -117,18 +115,6 @@ describe('HamburgerMenuContent', () => {
 		expect(setMenuOpen).toHaveBeenCalledWith(false);
 	});
 
-	it('always lists Agent Modals, and counts only the waiting ones', () => {
-		useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] });
-		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
-		expect(screen.queryByTestId('hamburger-agent-modal-count')).toBeNull();
-		act(() =>
-			useAgentModalStore.setState({ modals: [{ id: 'a' }, { id: 'b' }] as AgentModalRecord[] })
-		);
-		expect(screen.getByTestId('hamburger-agent-modal-count')).toHaveTextContent('2');
-		fireEvent.click(screen.getByText('Agent Modals'));
-		expect(useModalStore.getState().modals.get('agentModals')?.open).toBe(true);
-	});
-
 	it('shows Tasks only while the Dataview Encore Feature is on', () => {
 		const setDataview = (on: boolean) =>
 			useSettingsStore.setState((prev) => ({
@@ -141,6 +127,31 @@ describe('HamburgerMenuContent', () => {
 		setDataview(true);
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		expect(rowLabels()).toContain('Tasks');
+	});
+
+	it('opens Remote Control from the first section', () => {
+		const setMenuOpen = vi.fn();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />);
+		const labels = rowLabels();
+		expect(labels.indexOf('Remote Control')).toBeLessThan(labels.indexOf('Command Palette'));
+		fireEvent.click(screen.getByText('Remote Control'));
+		expect(useModalStore.getState().isOpen('remoteControl')).toBe(true);
+		expect(setMenuOpen).toHaveBeenCalledWith(false);
+		useModalStore.getState().closeModal('remoteControl');
+	});
+
+	it('offers Season in Review only from December 1 to January 15', () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date(2027, 0, 15) });
+		try {
+			const { unmount } = render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+			expect(rowLabels()).toContain('Season in Review');
+			unmount();
+			vi.setSystemTime(new Date(2027, 0, 16));
+			render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
+			expect(rowLabels()).not.toContain('Season in Review');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("shows Draft Messages only while this window's agents hold drafts, with their count", () => {

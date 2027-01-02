@@ -19,7 +19,7 @@ import {
 	rootFontSizePx,
 	widestLabelWidth,
 } from '../../../utils/labelWidth';
-import { studioModelName } from '../../../utils/modelFamily';
+import { studioModelName, studioModelParts } from '../../../utils/modelFamily';
 import {
 	buildModelWheelEntries,
 	parseModelWheelEntryId,
@@ -143,6 +143,32 @@ function ModelList({
 		() => (availableModels.includes('') ? availableModels : ['', ...availableModels]),
 		[availableModels]
 	);
+	// Disambiguate colliding friendly labels within the same provider (for example
+	// `anthropic/claude-haiku-4-5` vs `anthropic/claude-haiku-4-5-20251001`) across
+	// the full catalog so labels never change while filtering.
+	const duplicateDisplayKeys = useMemo(() => {
+		if (!studio) return new Set<string>();
+		const counts = new Map<string, number>();
+		for (const id of allModelOptions) {
+			if (!id) continue;
+			const parts = studioModelParts(id);
+			const key = `${parts.provider ?? ''}\0${parts.model}`;
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		const dupes = new Set<string>();
+		for (const [key, count] of counts) {
+			if (count > 1) dupes.add(key);
+		}
+		return dupes;
+	}, [allModelOptions, studio]);
+	/** A row names the model alone: Studio shows the provider beside it. */
+	const rowLabelOf = (model: string) => {
+		if (!studio || !model) return labelOf(model);
+		const parts = studioModelParts(model);
+		return duplicateDisplayKeys.has(`${parts.provider ?? ''}\0${parts.model}`)
+			? model.slice(model.lastIndexOf('/') + 1)
+			: parts.model;
+	};
 	const filteredModels = useMemo(() => {
 		const q = typedModel.trim().toLowerCase();
 		// A saved custom ID belongs in the initial list, not in discovery's
@@ -219,7 +245,7 @@ function ModelList({
 		const next = (from + step + entries.length) % entries.length;
 		setHighlightedId(entries[next].id);
 		listRef.current
-			?.querySelectorAll('[data-model-option]')
+			?.querySelectorAll('[data-model-option-idx]')
 			[next]?.scrollIntoView({ block: 'nearest' });
 	};
 
@@ -266,6 +292,10 @@ function ModelList({
 			testId?: string;
 			value?: string;
 			opacity?: number;
+			/** The provider behind a model of a CLI that serves several, in its own column (Studio). */
+			provider?: string;
+			/** The first row of its provider. */
+			startsProvider?: boolean;
 			trailing?: ReactNode;
 		} = {}
 	) => (
@@ -274,8 +304,9 @@ function ModelList({
 			type="button"
 			role="menuitemradio"
 			aria-checked={chosen}
-			data-model-option=""
+			data-model-option-idx=""
 			data-highlighted={id === highlightedId || undefined}
+			data-provider-start={extra.startsProvider || undefined}
 			data-testid={extra.testId}
 			data-value={extra.value}
 			onMouseEnter={() => setHighlightedId(id)}
@@ -294,10 +325,15 @@ function ModelList({
 			}
 			title={extra.title ?? label}
 		>
-			<span className="w-3.5 shrink-0 flex items-center justify-center">
+			<span
+				data-studio-model-check={studio || undefined}
+				className="w-3.5 shrink-0 flex items-center justify-center"
+			>
 				{chosen && <Check className="w-3 h-3" aria-hidden="true" />}
 			</span>
+			{extra.provider && <span data-studio-model-provider>{extra.provider}</span>}
 			<span
+				data-studio-model-name={studio || undefined}
 				className={
 					studio && chosen
 						? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
@@ -314,6 +350,7 @@ function ModelList({
 	return (
 		<>
 			<div
+				data-studio-model-filter={studio || undefined}
 				className="border-b px-2.5 py-1.5 flex items-center gap-1.5"
 				style={{ borderColor: theme.colors.border }}
 			>
@@ -336,20 +373,25 @@ function ModelList({
 			</div>
 			<div
 				ref={listRef}
+				data-studio-model-list={studio || undefined}
 				className={`${listClassName} overflow-y-auto scrollbar-thin flex flex-col`}
 			>
 				{sourceMenu &&
 					groups.length > 0 &&
 					displayedModels.length > 0 &&
 					header(sourceMenu.providerLabel)}
-				{displayedModels.map((model) =>
-					row(
+				{displayedModels.map((model, idx) => {
+					const parts = studio ? studioModelParts(model) : null;
+					const previous = studio && idx > 0 ? studioModelParts(displayedModels[idx - 1]) : null;
+					return row(
 						providerWheelEntryId(model),
-						labelOf(model),
+						rowLabelOf(model),
 						model === (currentModel || '') && !selectedSpec,
 						{
 							title: isAutoModel(model) ? autoModelTitle : model || '(default)',
 							opacity: daybreakNameOpacity(daybreak, model),
+							provider: parts?.provider ?? undefined,
+							startsProvider: !!parts?.provider && previous?.provider !== parts.provider,
 							trailing: (
 								<>
 									{studio && !model && <span data-studio-default-note>{defaultNote}</span>}
@@ -357,8 +399,8 @@ function ModelList({
 								</>
 							),
 						}
-					)
-				)}
+					);
+				})}
 				{filteredModels.length > displayedModels.length && (
 					<div className="px-3 py-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
 						Showing {displayedModels.length} of {filteredModels.length} models. Type to filter.

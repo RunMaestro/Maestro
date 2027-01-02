@@ -160,6 +160,54 @@ const buildModel = (overrides: Partial<Parameters<typeof buildCrewChoreographyMo
 	});
 
 describe('crewChoreography view-model & crewStore layout preference (TX-02-01)', () => {
+	it('counts the usage of each tab as its provider reported it', () => {
+		const usageStats = {
+			inputTokens: 700,
+			outputTokens: 50,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 300,
+			totalCostUsd: 0,
+			contextWindow: 0,
+		};
+		const codexUsage = { ...usageStats, inputCacheWriteTokens: 300 };
+		const session = makeSession({
+			toolType: 'claude-code',
+			aiTabs: [
+				makeTab({ id: 'tab-claude', state: 'busy', usageStats }),
+				makeTab({ id: 'tab-codex', state: 'busy', usageStats: codexUsage }),
+			],
+			activeTabId: 'tab-claude',
+		});
+
+		const { participants } = buildModel({ session, allSessions: [session] });
+
+		const tokens = Object.fromEntries(participants.map((p) => [p.id, p.tokensTotal]));
+		expect(tokens).toMatchObject({ 'tab:tab-claude': 750, 'tab:tab-codex': 1050 });
+
+		const crewTab = makeTab({
+			id: 'tab-crew',
+			state: 'busy',
+			usageStats: codexUsage,
+			logs: [
+				{
+					id: 'draft',
+					timestamp: T0,
+					source: 'user',
+					text: '[CREW-DRAFT personas=neckbeard] Fix the build',
+				},
+			],
+		});
+		const crew = makeSession({
+			toolType: 'claude-code',
+			aiTabs: [crewTab],
+			activeTabId: 'tab-crew',
+		});
+		const persona = buildModel({ session: crew, allSessions: [crew] }).participants.find(
+			(p) => p.id === 'neckbeard'
+		);
+		expect(persona?.tokensTotal).toBe(1050);
+	});
+
 	beforeEach(() => {
 		window.localStorage.clear();
 		resetStore(useCrewStore);

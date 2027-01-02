@@ -32,6 +32,7 @@ import {
 } from '../../../main/stats/migrations';
 import {
 	ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
+	ADD_PROXY_REQUEST_PRICING_COLUMNS,
 	ADD_PROXY_REQUEST_TELEMETRY_COLUMNS,
 } from '../../../main/stats/schema';
 import {
@@ -148,8 +149,11 @@ const V21_COLUMNS = [
 
 const TELEMETRY_NAMES: string[] = ADD_PROXY_REQUEST_TELEMETRY_COLUMNS.map(({ name }) => name);
 
-/** What later migrations append: v29's holdout columns. */
-const LATER_NAMES: string[] = ADD_PROXY_REQUEST_HOLDOUT_COLUMNS.map(({ name }) => name);
+/** What later migrations append: v29's holdout columns, then v30's pricing columns. */
+const LATER_NAMES: string[] = [
+	...ADD_PROXY_REQUEST_HOLDOUT_COLUMNS,
+	...ADD_PROXY_REQUEST_PRICING_COLUMNS,
+].map(({ name }) => name);
 
 function oldRow(overrides: Partial<OldRow> & Pick<OldRow, 'id'>): OldRow {
 	return {
@@ -399,8 +403,8 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 	});
 
 	it('is the target version', () => {
-		expect(getTargetVersion()).toBe(29);
-		expect(STATS_DB_VERSION).toBe(29);
+		expect(getTargetVersion()).toBe(31);
+		expect(STATS_DB_VERSION).toBe(31);
 	});
 
 	describe('the seeded fixture', () => {
@@ -422,7 +426,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});
@@ -559,7 +563,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(columnNames(db, 'proxy_requests')).toEqual([
 				...V21_COLUMNS,
 				...TELEMETRY_NAMES,
@@ -614,7 +618,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			expect(telemetryRows(db)).toEqual(rows);
 			expect(oldRows(db)).toEqual(oldOnce);
 			expect(tableSql(db, 'proxy_requests')).toBe(sqlOnce);
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(getMigrationHistory(db)).toEqual(history);
 			expect(logger.warn).not.toHaveBeenCalled();
 		});
@@ -633,7 +637,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			expect(telemetryRows(db)).toEqual(rows);
 			expect(tableSql(db, 'proxy_requests')).toBe(sqlOnce);
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});
@@ -679,7 +683,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			expect(
 				telemetryRows(db).every((row) => TELEMETRY_NAMES.every((name) => row[name] === null))
 			).toBe(true);
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(logger.warn).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(logger.warn).mock.calls[0][0]).toContain('v24');
 		});
@@ -718,7 +722,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 			runMigrations(db);
 
 			expect(telemetryRows(db)).toEqual(rows);
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(logger.warn).not.toHaveBeenCalled();
 		});
 
@@ -738,7 +742,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 
 			runMigrations(db);
 
-			// Repaired columns are appended, so they follow the ones v29 had already added.
+			// Repaired columns are appended, so they follow the ones v29 and v30 had already added.
 			expect(columnNames(db, 'proxy_requests')).toEqual([
 				...V21_COLUMNS.filter((name) => !providerColumns.includes(name)),
 				...LATER_NAMES,
@@ -811,7 +815,7 @@ describe.skipIf(!canLoadNodeSqlite())('stats migration v24', () => {
 				...TELEMETRY_NAMES,
 				...LATER_NAMES,
 			]);
-			expect(getCurrentVersion(db)).toBe(29);
+			expect(getCurrentVersion(db)).toBe(31);
 			expect(getMigrationHistory(db).find((m) => m.version === 24)).toMatchObject({
 				status: 'success',
 			});

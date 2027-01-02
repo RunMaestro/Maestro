@@ -44,7 +44,14 @@ import {
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { RemoteBrowserTabView } from './RemoteBrowserTabView';
+import { WebBrowserTabView } from './WebBrowserTabView';
+import {
+	BrowserTunnelLoadError,
+	BrowserTunnelNotice,
+	BrowserTunnelPill,
+} from './BrowserTunnelNotice';
+import { useBrowserTunnel, type BrowserTunnelView } from '../../hooks/browser/useBrowserTunnel';
+import { isLinkLocalUrl, isTunnelLoadError, loadsOverNetwork } from '../../../shared/browserTunnel';
 import { useSessionStore } from '../../stores/sessionStore';
 import { createHostBrowserPageView } from '../../utils/browserPageView';
 import { handBrowserTabBackToDesktop } from '../../services/browserTabHandBack';
@@ -73,6 +80,9 @@ import {
 	type DesignModeRect,
 	type DesignModeRegionCapture,
 } from '../../utils/designModePicker';
+
+/** Chromium's code for a load that something newer replaced, which is not a failure. */
+const ERR_ABORTED = -3;
 
 /** The agent whose tab bar holds this browser tab, if any. */
 function findBrowserTabOwnerId(tabId: string): string | undefined {
@@ -332,9 +342,17 @@ function syncWebviewLayout(webview: ElectronWebviewElement | null, box: BrowserV
 	}
 }
 
+interface NativeBrowserTabViewProps extends BrowserTabViewProps {
+	/** The machine the tab loads through, or null for this computer. */
+	tunnel: BrowserTunnelView['tunnel'];
+	onRetryTunnel: () => void;
+}
+
 const NativeBrowserTabView = React.memo(
-	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(
+	forwardRef<BrowserTabViewHandle, NativeBrowserTabViewProps>(function BrowserTabView(
 		{
+			tunnel,
+			onRetryTunnel,
 			tab,
 			theme,
 			onUpdateTab,
@@ -383,6 +401,12 @@ const NativeBrowserTabView = React.memo(
 		const [guestFind, setGuestFind] = useState<
 			(GuestFindPositions & { rulerWidth: number }) | null
 		>(null);
+		// Why a page did not open through the agent's machine, until it is tried again.
+		const [tunnelLoadError, setTunnelLoadError] = useState<{ url: string; reason: string } | null>(
+			null
+		);
+		const tunnelRef = useRef(tunnel);
+		tunnelRef.current = tunnel;
 		const findInputRef = useRef<HTMLInputElement | null>(null);
 		const findRequestIdRef = useRef(0);
 		// Two-step confirm for the destructive clear-browsing-data action: first
@@ -891,6 +915,7 @@ const NativeBrowserTabView = React.memo(
 					setAddressValue(nextUrl);
 				}
 				setAddressError(null);
+				setTunnelLoadError(null);
 				updateTabState({
 					url: nextUrl,
 					// Keep the last known page title while the navigation loads (mirrors
@@ -913,7 +938,20 @@ const NativeBrowserTabView = React.memo(
 			const handleFaviconUpdated = (event: Event) => {
 				const favicons = (event as Event & { favicons?: string[] }).favicons;
 				if (!Array.isArray(favicons)) return;
-				updateTabState({ favicon: favicons[0] || null });
+				const icon = favicons[0] || null;
+				const { partition, url: pageUrl } = latestTabRef.current;
+				if (icon && partition && tunnelRef.current && loadsOverNetwork(icon)) {
+					// The tab strip draws this in the app window, which has no tunnel: its own
+					// URL there would ask this computer for the icon.
+					void window.maestro.browserSession.tunnelIcon(partition, icon).then(
+						(data) => {
+							if (latestTabRef.current.url === pageUrl) updateTabState({ favicon: data });
+						},
+						() => {}
+					);
+					return;
+				}
+				updateTabState({ favicon: icon });
 			};
 			const handleDidFailLoad = (event: Event) => {
 				if ((event as Event & { isMainFrame?: boolean }).isMainFrame === false) return;
@@ -927,6 +965,20 @@ const NativeBrowserTabView = React.memo(
 					setAddressValue(nextUrl);
 				}
 				setAddressError(null);
+				const { errorCode, errorDescription } = event as Event & {
+					errorCode?: number;
+					errorDescription?: string;
+				};
+				if (tunnelRef.current && loadsOverNetwork(nextUrl) && errorCode !== ERR_ABORTED) {
+					setTunnelLoadError({
+						url: nextUrl,
+						reason: isLinkLocalUrl(nextUrl)
+							? 'Maestro does not open link-local addresses through a remote machine.'
+							: isTunnelLoadError(errorCode)
+								? 'Nothing answered at that address. If it is a dev server, check that it is running there.'
+								: errorDescription || 'The page did not load.',
+					});
+				}
 				updateTabState({
 					url: nextUrl,
 					title: getBrowserTabTitle(nextUrl),
@@ -1239,6 +1291,15 @@ const NativeBrowserTabView = React.memo(
 			[onUpdateTab, tab.id, tab.title]
 		);
 
+		// A page that failed while the tunnel was down gets its chance when the tunnel is back.
+		const tunnelUp = tunnel === null || tunnel.state === 'up';
+		const wasTunnelUpRef = useRef(tunnelUp);
+		useEffect(() => {
+			const cameBack = tunnelUp && !wasTunnelUpRef.current;
+			wasTunnelUpRef.current = tunnelUp;
+			if (cameBack && tunnelLoadError) webviewRef.current?.reload();
+		}, [tunnelUp, tunnelLoadError]);
+
 		const handleSubmit = useCallback(
 			(event: React.FormEvent<HTMLFormElement>) => {
 				event.preventDefault();
@@ -1343,7 +1404,7 @@ const NativeBrowserTabView = React.memo(
 					}}
 				>
 					<div
-						className="flex items-center gap-2 px-3 py-2 border-b"
+						className="flex flex-wrap items-center gap-2 px-3 py-2 border-b"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
@@ -1353,7 +1414,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleBack}
 							disabled={!tab.canGoBack}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title={`Back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
 						>
@@ -1363,7 +1424,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleForward}
 							disabled={!tab.canGoForward}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title={`Forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
 						>
@@ -1372,13 +1433,13 @@ const NativeBrowserTabView = React.memo(
 						<button
 							type="button"
 							onClick={handleReload}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors"
 							style={{ color: theme.colors.textMain }}
 							title={tab.isLoading ? 'Stop' : 'Reload'}
 						>
 							{tab.isLoading ? <Spinner size={16} /> : <RotateCw className="w-4 h-4" />}
 						</button>
-						<form className="flex-1 min-w-0" onSubmit={handleSubmit}>
+						<form className="flex-1 min-w-[min(14rem,100%)]" onSubmit={handleSubmit}>
 							<label className="sr-only" htmlFor={`browser-tab-address-${tab.id}`}>
 								Browser URL
 							</label>
@@ -1399,6 +1460,9 @@ const NativeBrowserTabView = React.memo(
 										>
 											<title>Incognito tab - browsing data is kept in memory only</title>
 										</VenetianMask>
+									) : null}
+									{tunnel && !/^file:/i.test(tab.url) ? (
+										<BrowserTunnelPill theme={theme} tunnel={tunnel} />
 									) : null}
 									{tab.favicon ? (
 										<img alt="" className="w-4 h-4 shrink-0" src={tab.favicon} />
@@ -1429,7 +1493,7 @@ const NativeBrowserTabView = React.memo(
 												webviewRef.current?.focus();
 											}
 										}}
-										className="w-full bg-transparent outline-none text-sm"
+										className="min-w-0 flex-1 bg-transparent outline-none text-sm"
 										style={{ color: theme.colors.textMain }}
 										placeholder="Enter a URL or search term"
 									/>
@@ -1460,7 +1524,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleOpenExternal}
 							disabled={tab.url === DEFAULT_BROWSER_TAB_URL}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title="Open in External Browser"
 						>
@@ -1479,7 +1543,7 @@ const NativeBrowserTabView = React.memo(
 								<button
 									type="button"
 									onClick={handleToggleHiddenFromAgent}
-									className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+									className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors"
 									style={{
 										color: tab.hiddenFromAgent ? theme.colors.warning : theme.colors.textDim,
 									}}
@@ -1503,7 +1567,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleClearSessionData}
 							disabled={!tab.partition}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{
 								color: clearArmed ? theme.colors.error : theme.colors.textDim,
 							}}
@@ -1591,6 +1655,17 @@ const NativeBrowserTabView = React.memo(
 							) : null}
 						</div>
 					)}
+					{tunnel && tunnel.state !== 'up' ? (
+						<BrowserTunnelNotice theme={theme} tunnel={tunnel} onRetry={onRetryTunnel} />
+					) : tunnel && tunnelLoadError ? (
+						<BrowserTunnelLoadError
+							theme={theme}
+							machine={tunnel.machine}
+							url={tunnelLoadError.url}
+							reason={tunnelLoadError.reason}
+							onRetry={handleReload}
+						/>
+					) : null}
 					{findOpen ? (
 						<div
 							className="absolute top-2 right-3 z-10 flex items-center gap-1 rounded-md border px-2 py-1 shadow-md"
@@ -1696,12 +1771,31 @@ const NativeBrowserTabView = React.memo(
 
 export const BrowserTabView = React.memo(
 	forwardRef<BrowserTabViewHandle, BrowserTabViewProps>(function BrowserTabView(props, ref) {
-		return isWebDesktop() ? (
-			<RemoteBrowserTabView {...props} ref={ref} />
-		) : (
+		const { canMount, routeKey, tunnel, retry } = useBrowserTunnel(props.tab);
+		if (!canMount && tunnel) {
+			return (
+				<div className="relative flex-1 min-h-0" data-testid="browser-tab-view">
+					<BrowserTunnelNotice theme={props.theme} tunnel={tunnel} onRetry={retry} />
+				</div>
+			);
+		}
+		if (isWebDesktop()) {
+			return (
+				<WebBrowserTabView
+					key={`${props.tab.id}:${routeKey}`}
+					{...props}
+					tunnel={tunnel}
+					onRetryTunnel={retry}
+					ref={ref}
+				/>
+			);
+		}
+		return (
 			<NativeBrowserTabView
-				key={`${props.tab.id}:${!!props.tab.remotePage}`}
+				key={`${props.tab.id}:${!!props.tab.remotePage}:${routeKey}`}
 				{...props}
+				tunnel={tunnel}
+				onRetryTunnel={retry}
 				ref={ref}
 			/>
 		);

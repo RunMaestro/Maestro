@@ -721,6 +721,39 @@ describe('portfolio CLI commands', () => {
 		pianolaDismiss(state.asks[1].id, { json: true });
 		expect(state.asks[1].status).toBe('dismissed');
 	});
+	it('keeps the answer options of an ask and drops them when a new question replaces it', () => {
+		const base = { title: 'Ship?', detail: 'Pick one', agent: 'agent-1', json: true };
+		pianolaEscalate({ ...base, option: ['Staging: staging', 'Hold'], recommended: 'staging' });
+		const options = [
+			{ label: 'Staging', value: 'staging', recommended: true },
+			{ label: 'Hold', value: 'Hold' },
+		];
+		expect(state.asks[0].options).toEqual(options);
+		pianolaNeedsMe({ json: true });
+		const needs = JSON.parse(vi.mocked(console.log).mock.calls.at(-1)?.[0] as string);
+		expect(needs[0].options).toEqual(options);
+		pianolaEscalate({ ...base, title: 'What date?' });
+		expect(state.asks).toHaveLength(1);
+		expect(state.asks[0].options).toBeUndefined();
+	});
+	it.each([
+		['an empty value', { option: ['Staging:'] }],
+		['a repeated value', { option: ['Yes:go', 'Sure:go'] }],
+		['a recommendation that names no option', { option: ['Yes:go'], recommended: 'stop' }],
+	])('refuses %s and records no ask', (_name, extra) => {
+		const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
+			throw new Error('exit');
+		});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(() => pianolaEscalate({ title: 'A', detail: 'B', json: true, ...extra })).toThrow(
+				'exit'
+			);
+			expect(state.asks).toEqual([]);
+		} finally {
+			exit.mockRestore();
+		}
+	});
 	it('returns the matching needs-me list and brief for a founder', () => {
 		pianolaEscalate({ title: 'Approval', detail: 'Choose one', json: true });
 		pianolaNeedsMe({ json: true });

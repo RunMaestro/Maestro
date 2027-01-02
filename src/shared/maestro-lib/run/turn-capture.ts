@@ -1,7 +1,11 @@
 // src/shared/maestro-lib/run/turn-capture.ts
 
 import type { AgentError, UsageStats } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from '../parsers/agent-output-parser';
+import {
+	isToolUseEvent,
+	type AgentOutputParser,
+	type ParsedEvent,
+} from '../parsers/agent-output-parser';
 import type { TurnRefusal } from '../../modelRefusal';
 import { UsageAccumulator, type UsageAccumulatorOptions } from '../streaming/usage-accumulator';
 import { addUsageStats, parsedUsageToStats, replaceUsageStats } from '../streaming/usage-totals';
@@ -56,6 +60,8 @@ export class TurnCapture {
 	servedModel: string | undefined;
 	/** The provider sent its terminal result event, whether or not it carried text. */
 	resultMessageSeen = false;
+	/** The turn ran a tool. */
+	usedTools = false;
 	usage: UsageStats | undefined;
 	/** The text of the first `error` event, if any. */
 	errorText: string | undefined;
@@ -87,15 +93,12 @@ export class TurnCapture {
 	) {
 		this.classifiesInBandErrors = options.classifyInBandErrors !== false;
 		this.scopedUsage = new UsageAccumulator({
-			attachesAbsoluteUsage: false,
 			identity: options.usageIdentity,
 			processSessionBaseline: options.processSessionBaseline,
 		});
 		this.usageReporting = usageReportingFor(agentId);
 		this.usageAccumulator =
-			this.usageReporting === 'running-total'
-				? new UsageAccumulator({ attachesAbsoluteUsage: true })
-				: undefined;
+			this.usageReporting === 'running-total' ? new UsageAccumulator() : undefined;
 	}
 
 	handleEvent(event: ParsedEvent): void {
@@ -107,6 +110,7 @@ export class TurnCapture {
 			if (extracted) this.sessionId = extracted;
 		}
 		if (event.servedModel) this.servedModel = event.servedModel;
+		if (isToolUseEvent(event)) this.usedTools = true;
 		this.observedRefusal ??= this.parser.extractRefusal?.(event.raw ?? event) ?? null;
 
 		// An in-turn API error notice is skipped: the provider may retry past

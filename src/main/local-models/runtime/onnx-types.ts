@@ -39,6 +39,8 @@ export interface OnnxSessionOptions {
 	intraOpNumThreads: number;
 	interOpNumThreads: number;
 	executionMode: 'sequential';
+	enableCpuMemArena?: boolean;
+	enableMemPattern?: boolean;
 }
 
 /**
@@ -52,6 +54,24 @@ export const ONNX_SESSION_OPTIONS = Object.freeze(
 		? { extra: Object.freeze({ mlas: Object.freeze({ disable_kleidiai: '1' }) }) }
 		: {}
 );
+
+/**
+ * The memory policy for a graph whose input shape changes from run to run (the
+ * text encoders). Every allocation is made at its own size and freed after use.
+ *
+ * Electron replaces malloc with PartitionAlloc, which cannot serve one block of
+ * 2 GiB and aborts the whole app instead of failing the call, so no `catch` and
+ * no worker boundary contains it. Two ONNX Runtime defaults reach that size on
+ * runs that need far less: the CPU arena doubles on every growth, and the
+ * memory pattern plans a repeated shape as one contiguous block. Both must be
+ * off: with only the arena off, the second run of a large shape still aborts.
+ * It also stops a resident encoder from holding its largest run's memory.
+ */
+export const VARIABLE_SHAPE_ONNX_SESSION_OPTIONS = Object.freeze({
+	...ONNX_SESSION_OPTIONS,
+	enableCpuMemArena: false,
+	enableMemPattern: false,
+});
 
 /** One bounded CPU policy for every local STT graph, regardless of consumer. */
 export const SPEECH_ONNX_SESSION_OPTIONS = Object.freeze({

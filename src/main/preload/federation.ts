@@ -33,6 +33,7 @@ import {
 	type FederationWindowRequest,
 } from '../../shared/federationCommands';
 import type { AutoFederationSnapshot } from '../../shared/federationAuto';
+import type { LinkedRosterAgent } from '../../shared/agentLinks';
 import type { PeerHistoryPageQuery } from '../federation/peer-history';
 import type { PaginatedResult } from '../../shared/history';
 import type { HistoryEntry, HistoryEntryType } from '../../shared/types';
@@ -257,6 +258,8 @@ export function createFederationApi() {
 			refresh?: boolean
 		): Promise<{ ok: true; models: string[] } | { ok: false; error: string }> =>
 			ipcRenderer.invoke('federation:listModels', peerId, providerId, refresh),
+		/** The agents the live agent links share with this computer, for the Peer Agents prompt block. */
+		linkedAgents: (): Promise<LinkedRosterAgent[]> => ipcRenderer.invoke('federation:linkedAgents'),
 		/** Desktop-only: list all paired (zero-SSH) Federation stations. */
 		listPairedStations: (): Promise<PairedStationConfig[]> =>
 			ipcRenderer.invoke('federation:listPairedStations'),

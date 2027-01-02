@@ -280,6 +280,10 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 | `--unless-auto-drive`            | Send only if Auto Drive is off for the agent. Otherwise nothing is sent and the code is `AUTO_DRIVE_ON`. For an answer to a finished turn, which Auto Drive would answer too. Cannot be combined with `--queue`, `--held` or `--shell`.                                                                                                                                                                                                                                                                                                    |
 | `--routing <mode>`               | How the message's `@mentions` run, the same pick as the composer's routing strip: `parallel` (both answer; this agent waits for the reply), `consult-first` (the mentioned agent answers first), `handoff` (this agent's answer is sent on), or `only` (just the mentioned agents answer). Overrides what the wording implies. Works with `--queue` and `--new-tab`. Errors with `INVALID_OPTIONS` for an unknown mode or a message that mentions no other agent. Read it back with `queue list`, which shows each item's `mentionRouting` |
 
+#### How the new tab is named
+
+When an agent runs `dispatch --new-tab` from its own shell, the new tab is named after that agent and the subject of the prompt, for example `↩ Research Checkout Bug Fix`. If [automatic tab naming](./general-usage#automatic-tab-naming) is on, a generated title replaces the subject and the `↩ <Agent>` part stays. A dispatch from your own terminal, or from an agent to itself, opens a tab that is named like any other. A dispatch into an existing tab never renames it. To choose the name yourself, run `maestro-cli tab rename` with the returned tab id.
+
 #### Answer one specific message
 
 A tool that reads a tab, asks someone, and sends the answer back must not land that answer on a newer question. Name the message you are answering:
@@ -370,14 +374,14 @@ The response echoes the armed callback:
 
 **Semantics**
 
-- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, and a predecessor turn a `--queue`d dispatch is waiting behind, never trigger it. This is why an explicit `--new-tab` or `--tab` is required.
+- **Correlated.** The callback is bound to the `(target agent, target tab)` pair established at dispatch time, and only arms once the dispatched process actually starts. Other tabs of the same agent, a predecessor turn a `--queue`d dispatch is waiting behind, and other messages queued on the same tab never trigger it. This is why an explicit `--new-tab` or `--tab` is required. One exception: a hosted agent's turns do not say which queued message they run, so there the next turn of that tab triggers the callback, even when it runs another queued message. Use `--new-tab` for a hosted agent when that matters.
 - **Fires exactly once**, on final completion. A second exit is a no-op.
 - **Auto Run aware.** If the dispatched prompt starts an Auto Run, the callback waits for the whole batch, not for task 1. A 6-task run wakes the caller once.
 - **Retry aware.** If the provider refuses the turn for quota or availability and Agent Resilience holds it for a resend, the callback waits for the resend and reports how that went. It reports `failed` only if the retry is stopped or given up, and the callback timeout still applies while it waits.
 - **Carries a handle, not just a slice.** The inlined result is capped at 5000 characters (same as Cue's `{{CUE_SOURCE_OUTPUT}}`); `{{DISPATCH_TARGET_ID}}` and `{{DISPATCH_TAB_ID}}` let the caller read the untruncated transcript with `maestro-cli session show <tabId>`.
 - **Busy-safe delivery.** The wake-up turn goes through the same execution queue `dispatch --queue` uses, so a busy caller gets it on its next idle turn instead of having it dropped or interleaved.
 - **Lands where it was asked for.** The wake-up goes to the tab that ran `dispatch` (or `--callback-tab`). When there is no such tab, because the dispatch came from a Cue or bot run, from your own shell, or the tab was closed meanwhile, it opens a new hidden tab in the caller agent: no chip in the tab strip, no unread mark, no completion toast. The turn is still saved to History and listed in the Notification Center, and opening it from either reveals the tab. An agent error in that tab still raises the agent error dialog. It never lands in whatever tab happens to be active.
-- **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. They do not survive a desktop restart.
+- **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. A `--queue`d dispatch starts its timeout when its own turn starts, so time spent waiting in line does not count. They do not survive a desktop restart.
 - **Non-blocking, and it needs the turn to end.** The callback is a new turn in the caller's tab, queued until the dispatching turn ends; no provider takes it mid-turn. A turn that waits for the result (a `sleep` loop, a poll) waits for its own queued callback and never ends. After a dispatch, finish the work that does not depend on the result and end the turn. The response's `note` field says the same, for the agent that reads it.
 - **Shown as a result card.** In the caller's transcript the wake-up is a collapsed card, not the raw prompt: the agent it came from, the exit code, the duration, and Auto Run task counts. Click it to read a short preview of the result, with a link to the source tab for the full transcript. The agent still receives the full prompt. A custom `--callback-prompt` shows as plain text.
 
@@ -909,7 +913,7 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--ssh-remote <id-or-name>`             | SSH remote (ID or name) for remote execution. Use `none` to revert to local. Agent must be stopped                                                                                              | -       |
 | `--ssh-cwd <path>`                      | Working directory override on the SSH remote. Agent must be stopped                                                                                                                             | -       |
 | `--sync-history-to-remote <bool>`       | Sync history entries to `.maestro/history/` on the remote host                                                                                                                                  | -       |
-| `--nudge <message>`                     | Nudge message appended to every message. Empty string clears                                                                                                                                    | -       |
+| `--nudge <message>`                     | Nudge message appended to every message you type (not to dispatch or automation). Empty string clears                                                                                           | -       |
 | `--auto-drive <instructions>`           | What a model answers for you when a turn ends, or "on" / "off" (empty string removes it)                                                                                                        | -       |
 | `--auto-drive-model <source>`           | Model that reads the reply for Auto Drive: a `models assign` source, or "default" for the auto-drive task's own                                                                                 | -       |
 | `--new-session-message <message>`       | Message prefixed to the first message of new sessions. Empty string clears                                                                                                                      | -       |
@@ -968,7 +972,7 @@ The flag table below covers `create-agent`:
 | `-t, --type <type>`                | Agent type: any provider id Maestro lists (`claude-code`, `codex`, `opencode`, `factory-droid`, `copilot-cli`, `antigravity`, `qwen3-coder`, `grok`, `hermes`, `pi`, `omp`); `maestro-cli create-agent --help` has the full list | `claude-code`              |
 | `-g, --group <id>`                 | Group to assign the agent to; partial IDs work. The agent starts from the group's defaults and every flag you pass overrides one                                                                                                 | -                          |
 | `--no-group-defaults`              | Create a bare agent in `--group`, ignoring the group's defaults. No effect without `--group`                                                                                                                                     | -                          |
-| `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                                                     | -                          |
+| `--nudge <message>`                | Nudge message appended to every message you type (not to dispatch or automation)                                                                                                                                                 | -                          |
 | `--auto-drive <instructions>`      | What a model answers for you when a turn ends; "on" starts from a default                                                                                                                                                        | -                          |
 | `--auto-drive-model <source>`      | Model that reads the reply for Auto Drive: a `models assign` source (default: the auto-drive task's own)                                                                                                                         | -                          |
 | `--new-session-message <message>`  | Message prefixed to first message in new sessions                                                                                                                                                                                | -                          |
@@ -1287,7 +1291,8 @@ It reads only these places: the agent's project root (the instruction files, `.m
 | Add a GGUF model from Hugging Face              | `models add-hf <repo> <file> [--dry-run]`, `models remove-hf <id>`                                                                                           |
 | Install or update an engine                     | `models runtimes list`, `models runtimes install onnx\|llama`                                                                                                |
 | Point a task at a model                         | `models assign <task> off\|agent-model\|housekeeping-model\|system-one\|local:<id>\|endpoint:<endpoint>:<model>`                                             |
-| Show or set the Model Map                       | `models map [agent\|housekeeping\|refusal <provider[:<agent>[:<model>]]\|local:<id>\|endpoint:<endpoint>:<model>>]`                                          |
+| Show or set the Model Map                       | `models map [agent\|housekeeping <provider[:<agent>[:<model>]]\|local:<id>\|endpoint:<endpoint>:<model>>]`                                                   |
+| List, add, remove or reorder the Refusal models | `models refusal list`, `models refusal add <model> [--at <n>]`, `models refusal remove <n\|model>`, `models refusal move <n\|model> <n>`                     |
 | Choose what a task does with no answer          | `s1 set fail-policy <task> open\|closed\|default`                                                                                                            |
 | Set the language a speech model dictates in     | `models assign dictation local:<id>?language=de`                                                                                                             |
 | See what each task runs on, and if it can       | `models tasks`, `models status [<task>]`                                                                                                                     |
@@ -1537,10 +1542,13 @@ maestro-cli tab pins remove <pin-id>
 maestro-cli tab pins show                             # open the pin panel (moves the view)
 
 # Steps the model declined in a reply (default: the active tab). `ask` sends what
-# `preview` shows to the Refusal model.
+# `preview` shows to a Refusal model.
 maestro-cli tab refusals                              # list, oldest first
 maestro-cli tab refusals preview [step-id]            # default: the newest open step
 maestro-cli tab refusals ask [step-id]
+maestro-cli tab refusals ask <step-id> --if-latest --note "Text me the result"
+                                                      # a yes from outside the app: sends nothing when
+                                                      # the tab has a newer message than the step
 maestro-cli tab refusals dismiss [step-id]
 
 # The tab menu's Context items. Each acts on the active tab unless you name one,
@@ -1621,9 +1629,20 @@ The verb is safe to re-run. When nothing is running it prints `Nothing to stop` 
 
 An agent cannot interrupt itself from inside its own turn: the verb refuses the caller's own agent, or `--tab` naming the caller's own tab. A sibling tab of the same agent is allowed.
 
+### Clearing an Agent's Errors (`clear-error`)
+
+Clear the error on every tab of an agent, the same as right-clicking it in the Left Bar and choosing **Clear Error**. It requires the desktop app to be running.
+
+```bash
+maestro-cli clear-error <agent-id>
+maestro-cli clear-error <agent-id> --json
+```
+
+The verb is safe to re-run. With nothing to clear it exits 0 (`cleared: false` in JSON). The JSON payload is `{ success, agentId, cleared, tabIds }`. Messages that waited behind the error are sent. An Auto Run paused on an error stays paused: use `maestro-cli resume-auto-run`, `skip-auto-run`, or `abort-auto-run`.
+
 ### Live Mode (`live`)
 
-Read or switch Live mode, the LIVE pill in the Left Bar that opens the web interface to other devices on the network, and Remote Control, the Cloudflare tunnel that opens it to the internet. It requires the desktop app to be running. See [Remote Control](./remote-control) for what the web interface can do and what [stays in the desktop app](./remote-control#what-stays-in-the-desktop-app).
+Read or switch Live mode, the On/Off switch of the Remote Control window (`maestro-cli open remote-control`) that opens the web interface to other devices on the network, and Remote Control, the Cloudflare tunnel that opens it to the internet. It requires the desktop app to be running. See [Remote Control](./remote-control) for what the web interface can do and what [stays in the desktop app](./remote-control#what-stays-in-the-desktop-app).
 
 ```bash
 # On or off, the web interface URL, and Remote Control
@@ -1640,6 +1659,9 @@ maestro-cli live on --tunnel
 # Remote Control alone (Live mode must already be on)
 maestro-cli live tunnel on
 maestro-cli live tunnel off
+
+# Someone has your link: new access token, and everyone is disconnected
+maestro-cli live disconnect-all
 
 # Also serve HTTPS on your network, with a self-signed certificate
 maestro-cli live https                                           # show the address and the certificate
@@ -1660,20 +1682,20 @@ maestro-cli live tunnel-config --hostname maestro.example.com --name maestro
 maestro-cli live tunnel-config --clear                           # back to quick tunnels
 ```
 
-`live on` and `live off` run the same main-process switch as the pill, so every open window's pill follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`. A `live on` that does start the server gives the web interface a new URL token unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart.
+`live on` and `live off` run the same main-process switch as the one in Remote Control, so every open window follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`. A `live on` that does start the server gives the web interface a new URL token unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart.
 
-Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The LIVE panel's Remote Control row follows whatever the CLI does.
+Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The Remote Control window follows whatever the CLI does.
 
-`live https` is the same setting as **HTTPS** in the LIVE panel (see [HTTPS on Your Network](./remote-control#https-on-your-network)). It adds a second address beside the HTTP one, so nothing restarts and the CLI stays connected. The choice stays on this machine; while Live is off it is saved and starts with Live. A port in use exits 1 with the reason. The JSON payload is `{ success, https: { enabled, port, url, fingerprint, certificatePath, error? } }`; `live status --json` carries `https` too.
+`live https` is the same setting as **HTTPS** in Remote Control (see [HTTPS on Your Network](./remote-control#https-on-your-network)). It adds a second address beside the HTTP one, so nothing restarts and the CLI stays connected. The choice stays on this machine; while Live is off it is saved and starts with Live. A port in use exits 1 with the reason. The JSON payload is `{ success, https: { enabled, port, url, fingerprint, certificatePath, error? } }`; `live status --json` carries `https` too.
 
-A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai, the same setting as **Stable Link** in the LIVE panel (see [A Stable Link](./remote-control#a-stable-link-free-no-account)). `off` and `rotate` first make runmaestro.ai forget the old link, and fail if it cannot be reached. The JSON payload is `{ success, stableLink: { url, slug, blocker, lastPublish } | null }`; `live status --json` carries `stableLink` too.
+A quick tunnel gets a new `*.trycloudflare.com` address each start. `live stable-link on` gives it one fixed link through runmaestro.ai, the same setting as setting **Address** to **Stable Link** in Remote Control (see [A Stable Link](./remote-control#a-stable-link-free-no-account)). `off` and `rotate` first make runmaestro.ai forget the old link, and fail if it cannot be reached. The JSON payload is `{ success, stableLink: { url, slug, blocker, lastPublish } | null }`; `live status --json` carries `stableLink` too.
 
-`live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead, the same setting as **Use your own domain** in the LIVE panel (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). Pass `--hostname` with exactly one of `--token`, `--token-file`, or `--name`; prefer `--token-file`, since a token on the command line lands in shell history. The setting stays on this machine and never syncs. A running tunnel moves onto the new setting at once. With no options the verb prints the saved tunnel; `live status` shows it too. The token is never printed: the JSON payload is `{ success, namedTunnel: { hostname, kind, name, service } | null, tunnel? }`, where `service` is the local address the hostname must point at in Cloudflare (null while Live is off) and `tunnel` is the restarted tunnel's result.
+`live tunnel-config` makes Remote Control run your own tunnel on a fixed hostname instead, the same setting as setting **Address** to **Your Domain** in Remote Control (see [A Fixed Remote Address](./remote-control#a-fixed-remote-address-your-own-domain)). Pass `--hostname` with exactly one of `--token`, `--token-file`, or `--name`; prefer `--token-file`, since a token on the command line lands in shell history. The setting stays on this machine and never syncs. A running tunnel moves onto the new setting at once. With no options the verb prints the saved tunnel; `live status` shows it too. The token is never printed: the JSON payload is `{ success, namedTunnel: { hostname, kind, name, service } | null, tunnel? }`, where `service` is the local address the hostname must point at in Cloudflare (null while Live is off) and `tunnel` is the restarted tunnel's result.
 
 Switching Live replaces the server the CLI talks to, so the desktop answers first and then switches. The CLI reconnects and polls `live status` until the switch finishes (up to 20 seconds), then prints the result. A failed switch exits 1 with the desktop's error, which `live status` also shows as `Last error` until the next success. The JSON payload is `{ success, changed, live, url, remoteControl, remoteControlUrl, remoteControlError?, revision, lastError? }`; `live status --json` has the same fields without `changed`.
 
 > [!WARNING]
-> `live on` opens the web interface to every device that can reach this machine on the network, with no confirmation, the same as clicking the pill. Anyone holding the URL (it carries the access token) can drive your agents.
+> `live on` opens the web interface to every device that can reach this machine on the network, with no confirmation, the same as the switch in Remote Control. Anyone holding the URL (it carries the access token) can drive your agents.
 
 ### Listing Resources
 
@@ -1782,9 +1804,15 @@ Spec-Driven runs (the `playbook` command above) work through a checklist of docu
 # Run until the goal is reached or a deadlock is detected (infinite iterations)
 maestro-cli goal-run <agent-id> "Migrate the settings store from Redux to Zustand and keep all tests green"
 
-# Spell out what "done" looks like (guides the agent; not matched automatically)
-maestro-cli goal-run <agent-id> "Improve test coverage" \
-  --exit-criteria "Done when coverage is above 90% and all tests pass"
+# Make Maestro check the agent's claim: only exit code 0 completes the run
+maestro-cli goal-run <agent-id> "Fix the failing auth tests" --verify "npm run lint && npm test"
+
+# Try that command first. It should fail, because the work is not done yet
+maestro-cli goal-verify <agent-id> "npm run lint && npm test"
+
+# Describe what "done" looks like (guides the agent; Maestro does not enforce it)
+maestro-cli goal-run <agent-id> "Simplify the settings docs" \
+  --exit-criteria "Done when every setting has one short paragraph and an example"
 
 # Cap the number of iterations
 maestro-cli goal-run <agent-id> "Refactor the auth module" --max-iterations 10
@@ -1813,7 +1841,8 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 
 | Option                   | Description                                                                                        | Default       |
 | ------------------------ | -------------------------------------------------------------------------------------------------- | ------------- |
-| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock                                              | _(none)_      |
+| `--exit-criteria <text>` | What "done" looks like and when to declare a deadlock (guides the agent; not enforced)             | _(none)_      |
+| `--verify <command>`     | Command Maestro runs when the agent says it is done; only exit code 0 completes the run            | _(none)_      |
 | `--max-iterations <n>`   | Cap the number of iterations                                                                       | Infinite      |
 | `--persist <window>`     | Keep the run going whatever the agent reports: `6h`, `12h`, `18h`, or `1d`-`7d` (no iteration cap) | Off           |
 | `--no-history`           | Do not write history entries                                                                       | Writes        |
@@ -1824,9 +1853,28 @@ maestro-cli goal-run <agent-id> "Migrate the settings store" --visible --wait --
 | `--model <model>`        | Model to use for this run only, overriding the agent's configured default                          | Agent default |
 | `--effort <effort>`      | Reasoning effort for this run only, overriding the agent's configured default                      | Agent default |
 
-The run writes an immediate "started" history entry (recording the goal and exit criteria), one entry per iteration, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+**Exit criteria guide the agent. The verify command is what Maestro enforces.** Without `--verify`, the run ends when the agent says it is done. With it, Maestro runs the command in the agent's working directory (on the remote host for an SSH agent) each time the agent claims completion. A nonzero exit, a timeout (30 minutes), or a command that cannot start rejects the claim, and the next iteration gets the command, how it failed, and the end of its output. The same failure twice in a row stops the run with the exit reason `verification-failed`. Chain checks with `&&`; the command must be a single line.
 
-**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `finalProgress`, `iterations`).
+**With `--persist`,** a check never ends the run while the window is open. Maestro still runs the command on every completion claim, and the next iteration gets the result: a failure as what to fix, a pass as a base to harden. The same failure twice in a row does not stop the run either. When the window closes, the last check decides: a pass ends the run as `completed`, a failure as `persisted`. If no iteration ever claimed completion, nothing was checked and the run ends as `persisted`. A check that is running when the window closes finishes first (it is bounded by the 30-minute timeout), and its result counts. **Stop** and Ctrl+C still end a running check at once. With `--verify`, a `persisted` run exits `1`, because no check passed at the end. Its `goal_complete` event still says `success: true`, because the run did what the window asked. A script must read the exit code or `exitReason`, not `success`; `exitDetail` says whether the last check failed or nothing was checked.
+
+`goal-verify <agent-id> <command>` runs a command the same way without starting a run. It exits 0 whenever the check was made, pass or fail; with `--json` it prints one `goal_verify_test` line, and `passed` holds the answer. For a hosted agent it runs on the agent's host, in the agent's directory there.
+
+The run writes an immediate "started" history entry (recording the goal, exit criteria, and verify command), one entry per iteration, one per check, and a final summary with the stop reason and final progress. Goal-Driven runs honor the same per-agent SSH remote and model/effort/args overrides as `playbook`, and refuse to start if the agent is already busy in the desktop app or another CLI instance.
+
+**Exit codes:** with `--verify`, a script or CI job can trust the exit code alone. It answers "did the check pass?", while `success` in the `goal_complete` event answers "did the run do what it was asked?", so the two differ for a `persisted` run: trust the exit code. Without it, every ending the run reaches on its own exits `0`, so read `exitReason` in the `goal_complete` event.
+
+| How the run ended                                                                    | With `--verify` | Without `--verify` |
+| ------------------------------------------------------------------------------------ | --------------- | ------------------ |
+| Completed (with `--verify`, the check passed)                                        | `0`             | `0`                |
+| Verification failed                                                                  | `1`             | Does not occur     |
+| Persisted: the `--persist` window closed and the last check failed, or none was made | `1`             | `0`                |
+| Deadlock, stalled, iteration limit, or the safety limit on an infinite run           | `1`             | `0`                |
+| Stopped with Ctrl+C                                                                  | `130`           | `130`              |
+| Could not start (unknown agent, busy agent, bad option), or broke off with an error  | `1`             | `1`                |
+
+`--visible` only starts the run in the desktop app, so there the exit code reports the launch, not how the run ended, with or without `--verify`: `0` when the run started, `3` when Maestro is not running, and `1` when it refused the run or did not answer.
+
+**JSON event stream:** `goal_start`, `goal_iteration_start`, `goal_iteration_complete` (carries `progress`, `rationale`, `complete`, `deadlock`), and `goal_complete` (carries `success`, `exitReason`, `exitDetail`, `finalProgress`, `iterations`). With `--verify`, each completion claim adds `goal_verify_start` (carries `iteration`, `command`) and `goal_verify_complete` (carries `iteration`, `command`, `passed`, `status`, `exitCode`, `durationMs`, `output`). `status` is `passed`, `failed`, `timeout`, or `spawn-error`.
 
 #### Visible runs (`--visible`)
 
@@ -1849,8 +1897,9 @@ use the headless default for CI and scripting.
 fallback is invisible in exactly the surface you were pointing at. Other stable
 failure codes: `AGENT_BUSY` (the agent already has an Auto Run going - pass
 `--wait` to queue instead), `AUTO_RUN_DISABLED`, `SESSION_NOT_FOUND`,
-`LAUNCH_TIMEOUT`, and `UNSUPPORTED_COMMAND` (the desktop app is an older build
-than the CLI - rebuild and restart it).
+`LAUNCH_TIMEOUT`, `UNSUPPORTED_COMMAND` (the desktop app is an older build
+than the CLI - rebuild and restart it), and `VERIFY_UNSUPPORTED` (that older
+build ignores `--verify`, so the CLI tries to stop the run it started; if that fails, the error gives the command to stop it).
 
 With `--json`, a successful launch emits a single `visible_launch` event:
 
@@ -3342,7 +3391,7 @@ Prints the endpoint of the host serving the data directory, for [Federation](/fe
 
 ### `host stop`
 
-Asks the host to stop and waits for its process to exit. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
+Asks the host to stop and waits for its process to exit. While `--wait` waits, the host starts nothing new: messages stay in its queue, Auto Runs are refused, and Cue pauses. If the wait ends without a stop, the host picks all of that up again within about 10 seconds. With work in flight (a chat turn, an Auto Run, a group chat round, a consult, or a Cue run) it refuses, names the work, and exits `1`, unless `--wait` or `--force` says otherwise. It does not stop the desktop app: while the app is the host, it says so and exits `1`.
 
 | Flag                | Description                                                                                                                                                        | Default                       |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
@@ -3495,7 +3544,21 @@ The desktop app runs the same steps: right-click a hosted agent and choose **Mov
 
 ### One Host Per Data Directory
 
-A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app will not open on a directory a headless host holds: it shows a dialog naming the host and quits, because loading its stores on top of the host's would overwrite the host's writes. Stop the host with `maestro-cli host stop`, then open Maestro.
+A data directory has one owner at a time: a lock file (`maestro-runtime.lock`) in the directory says who. `host start` refuses a directory the desktop app or another host already holds, and says which. The desktop app never loads on top of a headless host, because its stores would overwrite the host's writes. It takes the directory over instead:
+
+- **The host is idle:** Maestro stops it and opens. There is nothing to answer.
+- **The host is busy:** a window lists the work in flight. **Take over when finished** waits and opens Maestro by itself, the same as `host stop --wait`. **Stop work and take over** ends the work now, the same as `host stop --force`. **Open alongside** opens Maestro and leaves the host running (below). **Leave it running** closes the window and changes nothing.
+- **A TUI holds the directory:** the window says so, and Maestro opens once you quit the TUI.
+
+Messages still waiting in the host's queue move to the desktop and run there. For up to a minute while Maestro restarts, `host start` refuses the directory, so nothing takes it in between.
+
+**Open alongside** shows the host's agents in the desktop app as hosted agents, in a **Background Host** group. The host goes on running every turn, and an agent you create goes to the host. To ask for it without the window, start the app with `--attach-host`: on macOS, `open -a Maestro --args --attach-host`. The flag does nothing when no headless host is running.
+
+- **Its own profile:** the app keeps its state in `attached-desktop` inside the data directory. It copies your settings from the host each time it opens. A setting you change while it is open alongside stays in that copy and is replaced the next time.
+- **Off while alongside:** Cue, Pianola, Computer History, and the persistent web link. The host does its own work, and nothing runs twice.
+- **Not shown:** agents that the host has moved to another computer, and the host's group chats and usage statistics.
+- **`maestro-cli` talks to the host,** so commands that open something in the desktop app do not reach this window.
+- **Take over later:** choose **Take Over From Background Host** in the command palette or on the **Background Host** group. Maestro restarts and takes the directory over as described above. Messages you typed and did not send stay in the attached profile.
 
 The data directory is resolved the way the desktop app resolves it (under `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` or `~/.config` on Linux, `%APPDATA%` on Windows). `--data-dir <path>` or the `MAESTRO_USER_DATA` environment variable points the host somewhere else, and every other `maestro-cli` command honors the same variable, so set it in the environment of the commands that should reach that host. A directory that settings sync through a custom sync path is refused: the lock cannot see another machine writing there.
 
@@ -3960,6 +4023,9 @@ maestro-cli director-notes history --filter user -l 50
 
 # Search the whole lookback window (same match as the app's search box)
 maestro-cli director-notes history --search persona -d 30
+
+# Only the agents in these Left Bar groups (name or ID, or "ungrouped")
+maestro-cli director-notes history --group infra research
 
 # Markdown output for piping into a doc
 maestro-cli director-notes history -f markdown -d 1

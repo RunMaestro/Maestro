@@ -38,6 +38,7 @@ describe('fillDelegationDays', () => {
 			date: '2026-11-13',
 			interactive: { count: 1, durationMs: 10 },
 			autoRun: { count: 0, durationMs: 0 },
+			autoDrive: { count: 0, durationMs: 0 },
 			cue: { count: 2, durationMs: 20 },
 		};
 		const { window, byDay } = fillDelegationDays([day], 'week', NOW);

@@ -18,6 +18,7 @@ import {
 	buildSshForwardMasterArgs,
 	buildSshMuxArgs,
 	createForwardControlSocket,
+	createSshSocksManager,
 	ownForwardBindFailed,
 	type ForwardControlSocket,
 	type SshForwardControl,
@@ -737,6 +738,66 @@ describe('SshForwardManager on Windows (no ControlMaster)', () => {
 		const error = (await lease.ready().catch((e: unknown) => e)) as SshForwardError;
 		expect(error.code).toBe('forward-failed');
 		expect(error.message).toContain('50000');
+		await lease.release();
+	});
+});
+
+describe('createSshSocksManager', () => {
+	/** The harness's fakes under the SOCKS plan. */
+	function socks(useControlMaster: boolean) {
+		const children: FakeChild[] = [];
+		const control = vi.fn<SshForwardControl>(async () => ({ exitCode: 0, stderr: '' }));
+		const spawn = vi.fn<SshForwardSpawn>(() => {
+			const child = new FakeChild();
+			children.push(child);
+			return child as unknown as ChildProcess;
+		});
+		const manager = createSshSocksManager({
+			spawn,
+			control,
+			waitForPort: async () => true,
+			controlSocket: async () => ({ path: '/tmp/mfwd-0/ssh', dispose: async () => {} }),
+			useControlMaster,
+			sshPath: '/usr/bin/ssh',
+			allocatePort: async () => 50000,
+			backoffInitialMs: 1000,
+			stopGraceMs: 100,
+		});
+		return { manager, children, control, spawn };
+	}
+
+	it('asks the master for a SOCKS proxy on loopback, with no host to discover', async () => {
+		const h = socks(true);
+		const lease = h.manager.acquire(remote);
+		expect(await lease.ready()).toEqual({ port: 50000 });
+		const forward = h.control.mock.calls
+			.map(([, args]) => args)
+			.find((args) => args.includes('forward'))!;
+		expect(forward[forward.indexOf('-D') + 1]).toBe('127.0.0.1:50000');
+		expect(forward).not.toContain('-L');
+		await lease.release();
+	});
+
+	it('puts the proxy in the one ssh on Windows', async () => {
+		const h = socks(false);
+		const lease = h.manager.acquire(remote);
+		await lease.ready();
+		const args = h.spawn.mock.calls[0][1];
+		expect(args[args.indexOf('-D') + 1]).toBe('127.0.0.1:50000');
+		await lease.release();
+	});
+
+	it('stays up when one page asks for a port nobody listens on, and restarts when ssh exits', async () => {
+		const h = socks(true);
+		const lease = h.manager.acquire(remote);
+		await lease.ready();
+		h.children[0].writeStderr('channel 3: open failed: connect failed: Connection refused\n');
+		expect(lease.state()).toMatchObject({ status: 'up' });
+
+		h.children[0].exit(255);
+		expect(lease.state()).toMatchObject({ status: 'down' });
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await lease.ready()).toEqual({ port: 50000 });
 		await lease.release();
 	});
 });

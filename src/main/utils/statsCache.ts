@@ -313,6 +313,16 @@ export interface ObservedSessionStats {
 	byModel?: ModelTokenSplit[];
 	/** The session's own cost observation, when its provider keeps one (Grok). */
 	cost?: UsageCost;
+	/**
+	 * Copilot only: `inputTokens` holds neither cache reads nor writes. Absent on a
+	 * reading from before they were taken out (`upgradeCopilotSighting`).
+	 */
+	freshInput?: true;
+	/**
+	 * Copilot only: `costUsd` counts cache tokens twice, and no reading since has
+	 * held every token it was the cost of. The first one that does replaces it.
+	 */
+	legacyCost?: true;
 	/** The conversation's last activity (the dashboard's `timestampMs`); 0 when unknown. */
 	lastActiveMs: number;
 	/** When this computer last saw these numbers. */
@@ -452,13 +462,15 @@ export interface ClaudeCounterDay {
  *     cost is derived at today's rate table. The tokens are counted as before.
  *     main's v8 (1-hour cache writes billed at 2x input) moved only prices, so
  *     this read-time pricing covers it.
+ * v10: Codex cache writes counted in `cacheCreationTokens` and billed at their
+ *     own rate; they were counted as ordinary input.
  *
  * The optional `cost`, `usageSource`, `usageCompleteness` and `identity` entry
  * fields (and any new provider key such as `grok`) are additive, not a bump: no
  * existing entry's derivation changed, a v4-v7 cache simply has none of them,
  * and a reader that predates them ignores both the fields and the provider.
  */
-export const GLOBAL_STATS_CACHE_VERSION = 9;
+export const GLOBAL_STATS_CACHE_VERSION = 10;
 
 /**
  * The version each provider's entries were last re-derived at. An entry is stale
@@ -471,10 +483,11 @@ export const GLOBAL_STATS_CACHE_VERSION = 9;
  *     rollouts Codex compressed to `.jsonl.zst`.
  * v9: Claude and Codex keep their per-model split, priced at read time. Only the
  *     COST moved: see `GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS`.
+ * v10: Codex cache writes moved out of its input into `cacheCreationTokens`.
  */
 export const GLOBAL_STATS_DERIVATION_VERSIONS = {
 	'claude-code': 9,
-	codex: 9,
+	codex: 10,
 } as const;
 
 /**
@@ -484,6 +497,8 @@ export const GLOBAL_STATS_DERIVATION_VERSIONS = {
  * it was parsed at (no model is known to price it by), and a derivation upgrade
  * that moved only prices must never rescale it by a ratio of other sessions'
  * prices, since those ran other models.
+ * Codex stays at 8 although v10 moved its cache writes: its total did not change,
+ * and an archived entry holds no write count to move, so it is kept as it is.
  */
 export const GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS = {
 	'claude-code': 7,

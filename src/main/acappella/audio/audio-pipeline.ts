@@ -65,7 +65,7 @@ import type { SpeechEnding } from '../../../shared/acappella/voice-controls';
 import { errorText } from '../../../shared/serializeError';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { VoiceActivityDetector } from './vad';
+import { DEFAULT_VAD_CONFIG, VoiceActivityDetector } from './vad';
 import type { VadConfig, VadFrameResult } from './vad';
 
 const LOG_CONTEXT = 'ACappella';
@@ -101,6 +101,41 @@ const DEFAULT_DUCK_RAMP_MS = 60;
  */
 const MIC_SETTLE_MS = 1_000;
 
+/**
+ * In live mode the start of every reply is measured, to learn how much of it comes
+ * back into the microphone. This is for how long, and how far above the loudest moment
+ * of that a voice has to be to cut the reply off. Speech measured over six voices never
+ * rose this far above its own first second for {@link ECHO_CUT_FRAMES} frames.
+ */
+const ECHO_MEASURE_MS = 1_000;
+const ECHO_CUT_FACTOR = 1.5;
+const ECHO_CUT_FRAMES = 4;
+/** A voice that is silent for less than this is between two sentences of one reply. */
+const REPLY_GAP_MS = 2_000;
+
+interface SpeakerLevel {
+	/** It was taken for the user once. From then on nothing but loudness cuts a reply off. */
+	known: boolean;
+	framesMeasured: number;
+	/** The loudest frame of what was measured. */
+	peak: number;
+	/** The loudest frame so far. For the log. */
+	loudest: number;
+	/** Frames in a row above the level that cuts a reply off. */
+	loudFrames: number;
+}
+
+const unmeasuredSpeaker = (): SpeakerLevel => ({
+	known: false,
+	framesMeasured: 0,
+	peak: 0,
+	loudest: 0,
+	loudFrames: 0,
+});
+
+/** States in which a reply is cut off through the session, which decides if it may be. */
+const CUTTABLE_STATES: ReadonlySet<VoiceSessionState> = new Set(['speaking', 'dispatching']);
+
 /** Dropped frames between warnings: 500 frames is 10 s of audio going nowhere. */
 const DROP_LOG_INTERVAL = 500;
 
@@ -133,6 +168,12 @@ export interface AudioPipelineSession {
 	 * waiting for its phrase: the room is not talking to it. Absent means yes.
 	 */
 	acceptsVoiceBargeIn?(): boolean;
+	/** The user talks over the end of a reply that is still sounding after its turn ended. */
+	noteTalkOver?(): void;
+	/** Whether frames go to the recogniser during a turn too: Tab mode takes the next line at once. */
+	keepsListening?(): boolean;
+	/** Whether live mode answers, and so whether its voice is measured against the user's. */
+	isLiveNow?(): boolean;
 }
 
 export interface AudioPipelineOptions {
@@ -320,6 +361,16 @@ export class AudioPipeline {
 	private framesSinceOpen = 0;
 	/** The host is playing something, whatever the session is doing. */
 	private playbackActive = false;
+	/** How loud a reply is in the microphone. Live mode only. */
+	private speaker = unmeasuredSpeaker();
+	/** Live mode answers, so this reply is measured. Asked once a reply, not 50 times a second. */
+	private measuresReply = false;
+	/** Frames since something last played. */
+	private quietFrames = 0;
+	/** The user has cut off what is playing; the host has not said it is quiet yet. */
+	private playbackCut = false;
+	/** The audio the host had queued at its last report, and when that was. */
+	private playbackQueue: { ms: number; at: number } | null = null;
 	private stats = emptyStats();
 
 	constructor(options: AudioPipelineOptions) {
@@ -345,6 +396,12 @@ export class AudioPipeline {
 	/** Speech handed to the host is still being heard. */
 	get isPlaybackActive(): boolean {
 		return this.playbackActive;
+	}
+
+	/** Speech in the host that has not sounded yet, or null when it never reported. */
+	get playbackQueuedMs(): number | null {
+		if (!this.playbackQueue) return null;
+		return Math.max(0, this.playbackQueue.ms - (Date.now() - this.playbackQueue.at));
 	}
 
 	getStats(): AudioPipelineStats {
@@ -421,6 +478,7 @@ export class AudioPipeline {
 		// Speech, or any turn of the detector, leaves a pending early look stale.
 		if (result.candidate || result.event) this.lookGeneration += 1;
 
+		if (!this.playbackActive) this.quietFrames += 1;
 		this.handleDuplex(result);
 
 		const delivered = this.deliver(samples, result);
@@ -441,7 +499,8 @@ export class AudioPipeline {
 				this.resetRun();
 				break;
 			case 'playback-state':
-				this.playbackActive = status.playing;
+				this.notePlayback(status.playing);
+				this.playbackQueue = { ms: status.queuedMs, at: Date.now() };
 				break;
 			case 'capture-stop':
 			case 'mic-error':
@@ -451,6 +510,16 @@ export class AudioPipeline {
 			default:
 				break;
 		}
+	}
+
+	/**
+	 * The speaker was just taken for the user. From here on, until capture starts
+	 * again, only a voice clearly louder than the speaker cuts a reply off. How loud
+	 * the speaker is gets measured over the first second of the next reply, and
+	 * nothing cuts that second off.
+	 */
+	expectEcho(): void {
+		this.speaker = { ...unmeasuredSpeaker(), known: true };
 	}
 
 	/** Stop and drop everything held. Safe to call more than once. */
@@ -507,9 +576,16 @@ export class AudioPipeline {
 			return;
 		}
 		if (this.isMicSettling()) return;
+		if (this.playbackActive) this.measureSpeaker(result);
+		if (this.speakerIsLoud()) {
+			if (this.ducked) this.setDuck(false);
+			this.cutOverEcho(result);
+			return;
+		}
 		// The session accepts this only when Force Send is on and delivery was
 		// acknowledged. The same pre-roll replay preserves the first word.
 		if (this.lastState === 'dispatching' && result.event?.type === 'speech-start') {
+			this.noteCut(result);
 			this.bargeIn();
 			return;
 		}
@@ -518,8 +594,8 @@ export class AudioPipeline {
 		// over that end silences it; the floor is already the user's.
 		if (this.lastState === 'listening' && this.playbackActive) {
 			if (result.event?.type === 'speech-start') {
-				this.options.sendCommand({ kind: 'flush' });
-				this.ducked = false;
+				this.noteCut(result);
+				this.cutTail();
 			} else if (this.ducked) this.setDuck(false);
 			return;
 		}
@@ -531,15 +607,113 @@ export class AudioPipeline {
 		}
 
 		if (result.event?.type === 'speech-start') {
-			logger.info(
-				`Barge-in: speech detected over playback (level ${result.rms.toFixed(3)}, floor ${result.noiseFloor.toFixed(3)})`,
-				LOG_CONTEXT
-			);
+			this.noteCut(result);
 			this.bargeIn();
 			return;
 		}
 
 		if (result.candidate !== this.ducked) this.setDuck(result.candidate);
+	}
+
+	/** Learn how loud the reply is in the microphone, from its first second. */
+	private measureSpeaker(result: VadFrameResult): void {
+		const { speaker } = this;
+		if (!speaker.known && !this.measuresReply) return;
+		if (this.playbackCut || !this.isCuttable()) return;
+		speaker.loudest = Math.max(speaker.loudest, result.rms);
+		if (speaker.framesMeasured >= this.framesToMeasure()) return;
+		speaker.framesMeasured += 1;
+		speaker.peak = Math.max(speaker.peak, result.rms);
+		if (speaker.framesMeasured < this.framesToMeasure()) return;
+		logger.info(
+			`Speaker in the microphone: ${speaker.peak.toFixed(3)} in the first second of a reply; a voice above ${this.cutLevel().toFixed(3)} cuts it off`,
+			LOG_CONTEXT
+		);
+	}
+
+	private framesToMeasure(): number {
+		return Math.round(ECHO_MEASURE_MS / this.frameMs);
+	}
+
+	private isCuttable(): boolean {
+		return this.lastState === 'listening' || CUTTABLE_STATES.has(this.lastState);
+	}
+
+	private cutLevel(): number {
+		return Math.max(this.speaker.peak * ECHO_CUT_FACTOR, DEFAULT_VAD_CONFIG.enterRms);
+	}
+
+	/** The detector would hear what is playing as speech, so loudness decides instead. */
+	private speakerIsLoud(): boolean {
+		if (!this.playbackActive) return false;
+		if (this.speaker.known) return true;
+		return (
+			this.speaker.framesMeasured >= this.framesToMeasure() &&
+			this.cutLevel() > DEFAULT_VAD_CONFIG.enterRms
+		);
+	}
+
+	private cutOverEcho(result: VadFrameResult): void {
+		const { speaker } = this;
+		if (this.playbackCut || !this.isCuttable()) return;
+		if (speaker.framesMeasured < this.framesToMeasure()) return;
+		speaker.loudFrames = result.rms > this.cutLevel() ? speaker.loudFrames + 1 : 0;
+		if (speaker.loudFrames < ECHO_CUT_FRAMES) return;
+		speaker.loudFrames = 0;
+		this.noteCut(result);
+		this.playbackCut = true;
+		if (this.lastState === 'listening') this.cutTail();
+		else this.bargeIn();
+	}
+
+	/** Levels only, never words: what a room does to a reply is known from these. */
+	private noteCut(result: VadFrameResult): void {
+		const { speaker } = this;
+		const measured = speaker.framesMeasured >= this.framesToMeasure();
+		logger.info(
+			`Barge-in: speech detected over playback (level ${result.rms.toFixed(3)}, floor ${result.noiseFloor.toFixed(3)}, ` +
+				`speaker ${speaker.peak.toFixed(3)}${measured ? '' : ' so far'}, needed ${this.cutLevel().toFixed(3)}${speaker.known ? ', echo known' : ''})`,
+			LOG_CONTEXT
+		);
+		// What was measured up to here can hold the user's own voice.
+		if (!speaker.known) this.speaker = unmeasuredSpeaker();
+	}
+
+	/** Silence the end of a reply whose turn is over. The floor is already the user's. */
+	private cutTail(): void {
+		this.options.session.noteTalkOver?.();
+		this.options.sendCommand({ kind: 'flush' });
+		this.ducked = false;
+	}
+
+	private notePlayback(playing: boolean): void {
+		if (playing === this.playbackActive) return;
+		const wasLoud = this.speakerIsLoud();
+		this.playbackActive = playing;
+		if (playing) this.measuresReply = this.options.session.isLiveNow?.() === true;
+		if (playing && !this.speaker.known && this.quietFrames * this.frameMs >= REPLY_GAP_MS) {
+			this.speaker = unmeasuredSpeaker();
+		}
+		// After a cut, the loudest thing in there was the user.
+		if (!playing && !this.playbackCut) this.noteLoudest();
+		this.quietFrames = 0;
+		// The detector has been open on the speaker. Left open, it would hand the
+		// recogniser the last of the reply as something the user said.
+		if (!playing && wasLoud && !this.playbackCut) {
+			this.vad.reset();
+			this.preRoll.clear();
+		}
+		this.playbackCut = false;
+	}
+
+	/** How far a reply rose above its first second, which is what the factor is for. */
+	private noteLoudest(): void {
+		const { speaker } = this;
+		if (speaker.framesMeasured < this.framesToMeasure()) return;
+		logger.info(
+			`Speaker in the microphone: ${speaker.loudest.toFixed(3)} at its loudest, ${speaker.peak.toFixed(3)} in its first second`,
+			LOG_CONTEXT
+		);
 	}
 
 	/** True while a reply is playing into a microphone that has only just opened. */
@@ -557,15 +731,22 @@ export class AudioPipeline {
 	 *
 	 * Flush first: it is the only step the user can hear, and it costs one IPC
 	 * message. Cancelling the provider and moving the state machine is bookkeeping
-	 * that can happen while the room is already quiet.
+	 * that can happen while the room is already quiet. Except while a request is on
+	 * its way out: that may not be cut off, and then neither is the line that says so,
+	 * because nobody would be listening to what comes instead.
 	 */
 	private bargeIn(): void {
+		const asksFirst = this.lastState === 'dispatching';
+		if (asksFirst && !this.options.session.interrupt('voice')) {
+			this.playbackCut = false;
+			return;
+		}
 		this.options.sendCommand({ kind: 'flush' });
 		// The host restores gain to 1 as part of a flush, so the local flag has to
 		// follow or the next duck would be a no-op.
 		this.ducked = false;
 
-		const interrupted = this.options.session.interrupt('voice');
+		const interrupted = asksFirst || this.options.session.interrupt('voice');
 		if (!interrupted) {
 			// The session moved on between the frame and here (the speech run ended by
 			// itself). The flush was still correct, and there is nothing to report.
@@ -596,7 +777,18 @@ export class AudioPipeline {
 	 */
 	private deliver(samples: Int16Array, result: VadFrameResult): boolean {
 		const stt = this.options.getStt();
-		const canFeed = stt !== null && this.lastState === 'listening';
+		// The end of a reply still sounds after its turn is over. Until somebody talks
+		// over it, all the microphone has is that sound, and it would stand in front of
+		// the user's words in the transcript. It waits in the pre-roll, so the start of
+		// what they say is there when they do.
+		const talkedOver = this.speakerIsLoud()
+			? this.playbackCut
+			: result.active || result.event !== null;
+		const onlyReply = this.playbackActive && !talkedOver;
+		const canFeed =
+			stt !== null &&
+			!onlyReply &&
+			(this.lastState === 'listening' || this.options.session.keepsListening?.() === true);
 
 		if (!canFeed) {
 			this.feeding = false;
@@ -844,6 +1036,9 @@ export class AudioPipeline {
 		this.lookGeneration += 1;
 		this.wordCheck = null;
 		this.framesSinceOpen = 0;
+		this.speaker = unmeasuredSpeaker();
+		this.quietFrames = 0;
+		this.playbackCut = false;
 		this.stats = emptyStats();
 	}
 }

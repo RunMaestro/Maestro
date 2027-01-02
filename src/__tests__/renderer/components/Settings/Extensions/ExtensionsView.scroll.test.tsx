@@ -47,7 +47,11 @@ function tiles() {
 function view(flag: 'aCappella' | 'maestroCue') {
 	return (
 		<LayerStackProvider>
-			<ExtensionsView theme={mockTheme} tileRequest={{ flag }} settingsBodies={{}} />
+			<ExtensionsView
+				theme={mockTheme}
+				tileRequest={{ extensionKey: `builtin:${flag}` }}
+				settingsBodies={{}}
+			/>
 		</LayerStackProvider>
 	);
 }

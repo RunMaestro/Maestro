@@ -56,6 +56,7 @@ import type {
 	TabRefRecord,
 } from '../store/records';
 import { TURN_CANCELED_NOTE, type LogEntryRecord } from '../store/transcript';
+import { withoutSpentHandoff } from '../translation/plain-text';
 import { switchTabProvider } from '../translation/session';
 import {
 	matchesNativeSessionBinding,
@@ -557,7 +558,9 @@ export function recordConsultAnswerRecord(
 		logs: [...(Array.isArray(tab.logs) ? tab.logs : []), answer.entry],
 	};
 	return answer.agentSessionId
-		? recordTabSession(appended, agent, answer.provider, { agentSessionId: answer.agentSessionId })
+		? recordTabSession(withoutSpentHandoff(appended, answer.provider), agent, answer.provider, {
+				agentSessionId: answer.agentSessionId,
+			})
 		: appended;
 }
 
@@ -1665,6 +1668,7 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'sessionKind',
 	// Validated in `applyAgentConfigPatch`, against what the agent has.
 	'autoDrive',
+	'remoteBrowserTunnel',
 	// Validated by `runSettingsProblem()`.
 	...AGENT_RUN_SETTINGS,
 ]);
@@ -1721,6 +1725,9 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	}
 	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
 	if (patch.autoDrive !== undefined) put('autoDrive', 'autoDrive', patch.autoDrive);
+	if (patch.remoteBrowserTunnel !== undefined) {
+		put('remoteBrowserTunnel', 'remoteBrowserTunnel', patch.remoteBrowserTunnel);
+	}
 	for (const key of runSettingsIn(patch)) put(key, key, patch[key]);
 	return { fields, patch: out };
 }
@@ -1785,6 +1792,10 @@ export function applyAgentConfigPatch(
 	}
 	const autoDrive = parseAutoDriveEdit(patch.autoDrive, agent.autoDrive);
 	if (!autoDrive.ok) return invalid(autoDrive.error);
+	const tunnel = patch.remoteBrowserTunnel;
+	if (tunnel !== undefined && tunnel !== null && typeof tunnel !== 'boolean') {
+		return invalid("Invalid value for field 'remoteBrowserTunnel'");
+	}
 	const runProblem = runSettingsProblem(patch, agent.toolType);
 	if (runProblem) return invalid(runProblem);
 	const keepEnv = patch.customEnvVarsKeep;
@@ -1802,6 +1813,7 @@ export function applyAgentConfigPatch(
 		if (key === 'harnessControlMode' && value === 'current') value = null;
 		if (key === 'sessionKind' && value === 'agent') value = null;
 		if (key === 'autoDrive') value = autoDrive.autoDrive ?? null;
+		if (key === 'remoteBrowserTunnel' && value === true) value = null;
 		if (key === 'customEnvVars' && keepEnv) {
 			value = withKeptEnvVars(value as Record<string, string> | null, agent.customEnvVars, keepEnv);
 		}

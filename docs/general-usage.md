@@ -381,7 +381,9 @@ Where you drop decides what happens:
 | **Left bar**, or the **History / Auto Run** tabs | Nothing - those regions ignore dropped files                                                        |
 
 <Note>
-Importing into the tree copies from your local machine, so it is not available for agents running on an SSH remote. Attaching files to the chat still works on remotes.
+In desktop Maestro, dropping a document into the chat of an SSH-linked station offers **Attach temporarily** or **Copy to project**. Temporary files live in the station's system temporary directory and may be cleared by its normal cleanup. Project copies go into the agent's project root and preserve any existing file with the same name. Successful uploads add a reference to the original draft. Each drop accepts up to ten files of 25 MiB each.
+
+Dropping into the Files tab of an SSH-backed agent copies directly to the selected remote folder. Zero-SSH stations do not offer these uploads.
 </Note>
 
 ### Drag Files Out of Maestro
@@ -656,7 +658,7 @@ While the agent is working, clicking **Send** opens a small menu instead of send
 
 A row that cannot run right now is dimmed and says why in one line. Force Send while Forced Parallel Execution is off jumps to that setting when you click it. The `?` next to Steer explains how to get steering on this agent: switch a Claude Code agent to the TUI token source, or a Codex agent to the app-server transport. For any other provider, it links a pre-filled feature request.
 
-When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → General**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
+When the agent is idle, or the input is empty, a click just sends. To make every click send at once, turn off **Show this menu on click** in the menu itself, or **Send Button Menu** in **Settings → Conversations**. Your agent can also change it (`maestro-cli settings set sendButtonMenu false`). Only the click changes; the keyboard works the same either way.
 
 On a touch screen (a tablet, or a phone), a tap on **Send** always sends at once, the same as `Enter`, whatever this setting says. Long-press **Send** to open the menu.
 
@@ -667,6 +669,8 @@ Agents reach the same actions from the CLI: `maestro-cli dispatch <agent> "..." 
 ### Execution Queue view
 
 Press `Cmd+Shift+X` / `Ctrl+Shift+X` (or click the queue indicator) to open the **Execution Queue** - a single view of everything queued across all of your agents. It offers the same per-item controls (merge, edit, copy, hold/resume, reorder, remove) plus a jump-to-agent shortcut, so you can manage a busy fleet from one place. Items are processed sequentially per agent to keep concurrent file edits from colliding.
+
+Type in the **Filter queue** box at the top right to narrow the list, or press `Cmd+F` / `Ctrl+F` to jump to it. Agent and tab names match loosely, like the command palette; message text must contain what you typed. Several words must all match. One filter covers both Current Agent and All Agents, and their counts show the matches. Messages keep their run order and their number in the full queue. Drag to reorder is off until you clear the filter. `Down` moves from the box to the list, and `Esc` clears the filter before it closes the view.
 
 The view is fully keyboard-driven. `Up` / `Down` move a highlight through the queued messages, walking across agent boundaries in the All Agents view, and `Enter` opens an action menu for the highlighted message with everything that card offers - Send Now, Merge into Message Above, Edit, Delete, Hold/Resume, Copy. `Up` / `Down` pick an action in that menu, `Enter` runs it, and `Esc` closes it. Clicking a card also moves the highlight to it. The menu only lists actions the message actually supports, so a queued slash command has no Edit entry, and Merge appears only when an earlier message for the same tab is queued. Messages for different tabs of one agent sit in the same list here, so the message a card merges into can be further up than the card directly above it. The confirmation shows exactly which two messages will join.
 
@@ -973,7 +977,7 @@ Configure a command to run automatically every time a terminal tab's shell is st
 
 ## Opening Links
 
-Clicking a web link in the AI Terminal, a Command Terminal, a file preview, or a user message opens it in the browser chosen under **Settings -> General -> Default Browser**: an in-app Maestro browser tab, or your system browser.
+Clicking a web link in the AI Terminal, a Command Terminal, a file preview, or a user message opens it in the browser chosen under **Settings -> Environment -> Default Browser**: an in-app Maestro browser tab, or your system browser.
 
 | Gesture                    | Result                                                           |
 | -------------------------- | ---------------------------------------------------------------- |
@@ -1078,7 +1082,7 @@ Most turns end with a report and nothing to answer, so most replies never reach 
 - Maestro checks it before use: every pattern must be fast on any text, must pass its own test replies, and must not catch many plain reports. If it fails three times, or the provider is down, there is no filter, and **Reply filter** says why.
 - With no filter, every question and every failure goes to the model. If your instructions look like they act on finished work, every reply does.
 - A reply in a language other than English goes to the model if the check cannot read it.
-- **Edit Agent > Auto Drive > Reply filter** shows the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
+- **Edit Agent > Auto Drive > Reply filter** is closed by default and shows the filter's state beside its title. Open it to see the patterns and test replies. **Regenerate** has the agent write another. The current one stays in use until the new one passes.
 
 The System Logs show how each reply was sorted, and by which patterns, under the context `[AutoDrive]`. A pattern from the agent's own filter starts with `own:`.
 
@@ -1136,6 +1140,10 @@ Right-click any agent in the left panel and select **Edit Agent...** to modify i
 Changing the **Agent Harness** here is a plain switch by default. Tabs, transcripts, drafts, queued messages, and file previews are kept; each tab starts a new conversation on the new provider, and switching back resumes the old one. The provider's own settings (binary path, arguments, environment, model, effort) are parked per provider, so switching back restores them too.
 
 Where a converter exists (marked **Carry Over**), you can also check **Convert memory and session history** to carry conversations and project memory across. Conversion is opt-in: it opens a native translation preflight that lists any limits. When the plan has warnings, check **Allow experimental carry-over** beside **Save Changes**; the button stays disabled until you do. Native resume and round-trip conversion remain unverified until live acceptance checks pass. A running turn defers the migration until its final native events are recorded. If the conversion is blocked or fails, a notice says so and saving switches providers without converting.
+
+### Clearing Errors
+
+When an agent shows an **ERR** badge, right-click it and select **Clear Error** (**Clear Errors** when several tabs failed). The item appears only while the agent has an error. It clears the error on every tab, and messages that waited behind the error are sent. An Auto Run paused on an error stays paused until you resume, skip, or abort it.
 
 ### Deleting Agents
 
@@ -1286,6 +1294,8 @@ When you send your first message to a new tab, Maestro automatically generates a
 
 **Wizard tabs:** a tab started with `/wizard` opens as `Wizard`, because it exists before anyone knows what you are planning. It renames itself to `wizard: <topic>` as soon as you say what you want (from the `/wizard <topic>` argument, or from your first message), and to the generated playbook folder once the wizard finishes. Rename it yourself at any point and Maestro leaves your name alone.
 
+**Tabs another agent opens:** when an agent hands work to another agent in a new tab (`maestro-cli dispatch --new-tab`), the tab is named after the agent that sent it and what it asked for, such as `↩ Research Checkout Bug Fix`. With automatic tab naming off, the start of the prompt takes the place of the generated name.
+
 <Note>
 Automatic tab naming uses the same AI agent as your session, including SSH remote configurations. The naming request runs in parallel with your main prompt, so there's no delay to your workflow.
 </Note>
@@ -1327,7 +1337,7 @@ Nothing is written until you press Enter, so browsing costs nothing.
 
 **Picking up a new model.** The model list is read once and then cached. After you add a model to the provider (for example `ollama pull` for an OpenCode agent backed by Ollama), press `Cmd+R` / `Ctrl+R` in the console, click the refresh icon beside **Model**, or click **Refresh** at the top of the model pill's dropdown. A flash reports how many models were found and how many are new. A refresh from any of these places, from **Settings -> Agents**, or from `maestro-cli list models <provider> --refresh` updates every model picker on screen.
 
-**Sizing the model menu.** Drag an edge or the corner of the model pill's dropdown to make it wider or taller. Maestro remembers the size. Double-click the edge to go back to the default.
+**Sizing the model menu.** Drag the grip in the corner of the model pill's dropdown, or either free edge, to make it wider or taller. Maestro remembers the size across restarts. Double-click the grip or an edge to go back to the default.
 
 You can also reach it from Quick Actions (`Cmd+K` / `Ctrl+K`) as **Change Tabs Model and Effort**. It applies to AI tabs only.
 
@@ -1363,7 +1373,7 @@ Each one creates the tab and places it in a single step, so you never have to op
 
 If a pane needs a moment to appear (a browser starting up, a file editor loading for the first time), Maestro waits for it and puts the caret in as soon as it is ready.
 
-The same rule holds for a plain new tab, not just a tiled one. A new file tab (`Opt+N` / `Alt+N`) opens a blank Untitled file with the caret already in the editor, and a new browser tab (`Cmd+B` / `Ctrl+B`) opens blank with the caret in the address bar, so you can type where you are going straight away. If you would rather a new browser tab land on a page, set one under **Settings -> General -> Browser Home URL**.
+The same rule holds for a plain new tab, not just a tiled one. A new file tab (`Opt+N` / `Alt+N`) opens a blank Untitled file with the caret already in the editor, and a new browser tab (`Cmd+B` / `Ctrl+B`) opens blank with the caret in the address bar, so you can type where you are going straight away. If you would rather a new browser tab land on a page, set one under **Settings -> Environment -> Browser Home URL**.
 
 If a tile is already on screen, the split happens inside the pane you are working in rather than under the whole grid. That is what lets you build a layout one command at a time: tile a terminal under your chat, click into the terminal, then tile a browser under that.
 

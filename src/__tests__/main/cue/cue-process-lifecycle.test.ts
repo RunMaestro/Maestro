@@ -825,8 +825,19 @@ describe('cue-process-lifecycle', () => {
 				);
 				await vi.advanceTimersByTimeAsync(0);
 
-				// Running session totals, as Codex reports them.
-				const tokenCount = (inputTokens: number, outputTokens: number) =>
+				// Running session totals, as Codex reports them, each with its last call.
+				const occupancy = (inputTokens: number, outputTokens: number) => ({
+					inputTokens,
+					outputTokens,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					reasoningTokens: 0,
+				});
+				const tokenCount = (
+					inputTokens: number,
+					outputTokens: number,
+					absoluteUsage: ReturnType<typeof occupancy>
+				) =>
 					JSON.stringify({
 						type: 'token_count',
 						usage: {
@@ -834,12 +845,13 @@ describe('cue-process-lifecycle', () => {
 							outputTokens,
 							contextWindow: 272_000,
 							contextWindowReported: true,
+							absoluteUsage,
 						},
 					}) + '\n';
 				mockChild.stdout.emit(
 					'data',
-					tokenCount(100, 10) +
-						tokenCount(300, 30) +
+					tokenCount(100, 10, occupancy(100, 10)) +
+						tokenCount(300, 30, occupancy(200, 20)) +
 						JSON.stringify({ type: 'result', result: 'done' }) +
 						'\n'
 				);
@@ -848,13 +860,7 @@ describe('cue-process-lifecycle', () => {
 				const result = await resultPromise;
 				expect(result.usage?.inputTokens).toBe(300);
 				expect(result.usage?.outputTokens).toBe(30);
-				expect(result.usage?.absoluteUsage).toEqual({
-					inputTokens: 300,
-					outputTokens: 30,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					reasoningTokens: 0,
-				});
+				expect(result.usage?.absoluteUsage).toEqual(occupancy(200, 20));
 				expect(result.usage?.contextWindow).toBe(272_000);
 				expect(result.usage?.contextWindowResolved).toBe(true);
 			});

@@ -217,7 +217,6 @@ vi.mock('reactflow', async (importOriginal) => {
 	return {
 		...actual,
 		default: ReactFlowStandIn,
-		ReactFlowProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
 		useReactFlow: () => api,
 		Background: () => null,
 		Controls: () => null,

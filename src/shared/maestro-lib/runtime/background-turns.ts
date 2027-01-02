@@ -63,6 +63,7 @@ type GroupChatTurnStart = Awaited<ReturnType<GroupChatTurnRunner['start']>>;
 import { readSettingsStore } from '../store/read-stores';
 import type { AgentConfig } from '../providers/definitions';
 import { deliverSystemPrompt } from '../turns/args';
+import { isToolUseEvent } from '../parsers/agent-output-parser';
 import type { BinaryProbe } from '../turns/provider-binary';
 import { resolveProviderAgent } from '../turns/provider-agent';
 import {
@@ -115,6 +116,8 @@ export interface BackgroundTurnsOptions {
 interface TurnHooks {
 	/** Proof of life: output arrived. Restarts the silence budget. */
 	onActivity?(): void;
+	/** The turn used a tool. */
+	onTool?(): void;
 	/** A chunk of the provider's raw output, as it streams. */
 	onOutput?(chunk: string): void;
 	/** The provider announced its own session id. Awaited before usage and the end. */
@@ -380,7 +383,10 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 						// Any output is proof of life: a stream the parser cannot read still means it is working.
 						hooks.onActivity?.();
 					},
-					onEvent: () => hooks.onActivity?.(),
+					onEvent: (event) => {
+						hooks.onActivity?.();
+						if (isToolUseEvent(event)) hooks.onTool?.();
+					},
 					// maestro-p prints each steer's later verdict as its own stdout line.
 					...(steering.socketPath && hooks.onSteeringVerdict
 						? { onLine: (line: string) => noteSteeringLine(line, hooks.onSteeringVerdict!) }
@@ -438,7 +444,8 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 			} catch (error) {
 				logger.error(`Reporting the end of ${processId} failed: ${errorText(error)}`, LOG_CONTEXT);
 			} finally {
-				registered.delete(processId);
+				// A consult that starts over registers its next turn under the same id from `onEnd`.
+				if (registered.get(processId) === done) registered.delete(processId);
 			}
 		});
 		registered.set(processId, done);
@@ -482,9 +489,13 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 				start: (spawn: GroupChatSpawn, observer: ConsultObserver) => {
 					const processId = spawn.processId;
 					const live = (): boolean => !detached.has(processId);
+					let ranTool = false;
 					return launch(spawn, consultOwner(processId), {
 						onActivity: () => {
 							if (live()) observer.onActivity();
+						},
+						onTool: () => {
+							ranTool = true;
 						},
 						onSessionId: (sessionId) => {
 							if (live()) observer.onSessionId(sessionId);
@@ -496,6 +507,8 @@ export function createBackgroundTurns(options: BackgroundTurnsOptions): Backgrou
 							}
 							observer.onEnd({
 								exitCode: completed.exit.exitCode,
+								sessionLost: completed.error?.type === 'session_not_found',
+								repeatable: !ranTool,
 								readText: () => completed.answerText ?? '',
 							});
 						},

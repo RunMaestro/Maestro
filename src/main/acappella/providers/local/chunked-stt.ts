@@ -277,8 +277,7 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 
 		// Only silence since the last partial (an early look's peek, most often):
 		// its words are the utterance. Publishing them now ends a command at its
-		// pause for the price of ONE decode, and leaves no decode running for the
-		// next words to fall into - audio fed during a final pass is cleared with it.
+		// pause for the price of ONE decode.
 		const settled = this.settledPartial;
 		if (settled && settled.heard === this.heardSoFar()) {
 			const durationMs = this.buffer.durationMs;
@@ -394,6 +393,11 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 		const durationMs = this.buffer.durationMs;
 		const heard = this.heardSoFar();
 		if (samples.length === 0) return null;
+		// Taken now, not when the pass ends: what is fed meanwhile is the next line.
+		if (kind === 'final') {
+			this.buffer.clear();
+			this.resetUtterance();
+		}
 
 		try {
 			const maxSamples = this.sharedMaxSamples ?? this.maxSamples;
@@ -424,8 +428,6 @@ export abstract class ChunkedLocalSttProvider implements SttProvider {
 			}
 
 			if (kind === 'final') {
-				this.buffer.clear();
-				this.resetUtterance();
 				if (text) callbacks.onFinal(text, LOCAL_FINAL_CONFIDENCE, durationMs);
 				return text || null;
 			}

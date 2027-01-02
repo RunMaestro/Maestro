@@ -1,16 +1,62 @@
-/* Pianola workspace. Every color comes from the active theme; the two mixes
-   below exist because `--text-dim` alone is too faint for sentences the user
-   has to read on several built-in themes. */
+/* ============================================================================
+   Pianola Workspace v2 ("The Conductor's Deck")
+
+   Strict 3-tier depth grammar derived 100% from active Maestro theme tokens
+   (and inheriting Studio v4 tokens when Studio is active):
+     Tier 0 Canvas  (--pnl-canvas):  quiet open floor
+     Tier 1 Raised  (--pnl-surface): elevated decision cards, header pulse, composer
+     Tier 2 Well    (--pnl-well):    recessed quotes, agent output, code evidence
+   ============================================================================ */
+
+.pnl,
+.pnl-dialog {
+	--pnl-canvas: var(--studio-canvas, var(--bg-main));
+	--pnl-surface: var(--studio-raised, color-mix(in srgb, var(--text-main) 5.5%, var(--bg-main)));
+	--pnl-surface-hover: color-mix(in srgb, var(--text-main) 8.5%, var(--bg-main));
+	--pnl-well: var(--studio-well, color-mix(in srgb, #000 18%, var(--bg-main)));
+	--pnl-soft: var(--studio-muted, color-mix(in srgb, var(--text-main) 72%, var(--bg-main)));
+	--pnl-dim: color-mix(in srgb, var(--text-main) 54%, var(--bg-main));
+	--pnl-line: var(--studio-line, color-mix(in srgb, var(--border) 78%, transparent));
+	--pnl-line-strong: var(
+		--studio-line-strong,
+		color-mix(in srgb, var(--text-main) 18%, transparent)
+	);
+	--pnl-edge: color-mix(in srgb, var(--text-main) 42%, var(--bg-main));
+	--pnl-bad: color-mix(in srgb, var(--error) 68%, var(--text-main));
+	--pnl-warn: color-mix(in srgb, var(--warning) 62%, var(--text-main));
+	--pnl-good: color-mix(in srgb, var(--success) 72%, var(--text-main));
+	--pnl-accent-ink: var(
+		--studio-accent-ink,
+		color-mix(in srgb, var(--accent-color) 80%, var(--text-main))
+	);
+	--pnl-shadow: var(--studio-shadow, 0 1px 3px rgb(0 0 0 / 16%), 0 6px 20px rgb(0 0 0 / 12%));
+	--pnl-radius-card: 12px;
+	--pnl-radius-ctrl: 8px;
+	--pnl-radius-well: 8px;
+	--pnl-measure: 76rem;
+}
+
+html[data-theme-mode='light'] :is(.pnl, .pnl-dialog) {
+	--pnl-surface: var(--studio-raised, color-mix(in srgb, #fff 88%, var(--bg-main)));
+	--pnl-surface-hover: color-mix(in srgb, var(--text-main) 4%, var(--pnl-surface));
+	--pnl-well: var(--studio-well, color-mix(in srgb, var(--text-main) 4.5%, var(--bg-main)));
+	--pnl-soft: var(--studio-muted, color-mix(in srgb, var(--text-main) 68%, var(--bg-main)));
+	--pnl-dim: color-mix(in srgb, var(--text-main) 52%, var(--bg-main));
+	--pnl-bad: color-mix(in srgb, var(--error) 80%, var(--text-main));
+	--pnl-warn: color-mix(in srgb, var(--warning) 64%, var(--text-main));
+	--pnl-good: color-mix(in srgb, var(--success) 78%, var(--text-main));
+	--pnl-shadow: 0 1px 2px rgb(20 35 50 / 7%), 0 4px 14px rgb(20 35 50 / 5%);
+}
+
 .pnl {
-	--pnl-soft: color-mix(in srgb, var(--text-main) 74%, var(--bg-main));
-	--pnl-line: color-mix(in srgb, var(--border) 80%, transparent);
 	container: pnl / inline-size;
-	background: var(--bg-main);
+	background: var(--pnl-canvas);
 	color: var(--text-main);
 	display: flex;
 	flex-direction: column;
 	font-size: 0.875rem;
 	line-height: 1.5;
+	font-variant-numeric: tabular-nums;
 }
 
 .pnl-scroll {
@@ -20,7 +66,6 @@
 	scrollbar-gutter: stable;
 }
 
-/* Native boxes, selects and date fields follow the theme, not the OS. */
 html[data-theme-mode] :is(.pnl, .pnl-dialog) {
 	color-scheme: dark;
 }
@@ -29,53 +74,9 @@ html[data-theme-mode='light'] :is(.pnl, .pnl-dialog) {
 	color-scheme: light;
 }
 
-/* The theme's own status colors are tuned for dots. As text on a light theme some of
-   them are too pale to read, so words mix in the text color. */
-:is(.pnl, .pnl-dialog) {
-	--pnl-bad: color-mix(in srgb, var(--error) 62%, var(--text-main));
-	--pnl-warn: color-mix(in srgb, var(--warning) 50%, var(--text-main));
-	/* A control edge that stays visible on both page and card. */
-	--pnl-edge: color-mix(in srgb, var(--text-main) 48%, var(--bg-main));
-}
-
-/* Studio sets its chrome and its fields in one typeface; this is chrome too. */
-html[data-studio] :is(.pnl, .pnl-dialog) {
-	font-family: var(--studio-ui) !important;
-}
-
+html[data-studio] :is(.pnl, .pnl-dialog),
 html[data-studio] [role='dialog']:has(.pnl-dialog) h2 {
 	font-family: var(--studio-ui) !important;
-}
-
-/* One column on every page, so that nothing moves when the page changes. */
-.pnl-page {
-	padding: 1.25rem max(1.5rem, calc((100% - 52rem) / 2)) 3rem;
-}
-
-/* What Pianola should get done, where a chat has its composer. */
-.pnl-composer {
-	flex: none;
-	overflow: hidden;
-	scrollbar-gutter: stable;
-	padding: 0.75rem max(1.5rem, calc((100% - 52rem) / 2)) 1.125rem;
-}
-
-.pnl-composer .pnl-reply {
-	margin-top: 0;
-	padding: 0.375rem;
-	border: 1px solid var(--pnl-edge);
-	border-radius: 0.75rem;
-	background: color-mix(in srgb, var(--text-main) 4%, var(--bg-main));
-}
-
-.pnl-composer .pnl-reply:focus-within {
-	border-color: var(--accent-color);
-}
-
-.pnl .pnl-composer .pnl-field {
-	border-color: transparent;
-	background: transparent;
-	outline: none;
 }
 
 .pnl h2,
@@ -83,16 +84,17 @@ html[data-studio] [role='dialog']:has(.pnl-dialog) h2 {
 .pnl-dialog h3 {
 	margin: 0;
 	font-weight: 600;
-	line-height: 1.35;
+	line-height: 1.3;
+	letter-spacing: -0.015em;
 }
 
 .pnl-soft {
-	color: var(--pnl-soft, var(--text-main));
+	color: var(--pnl-soft);
 }
 
 .pnl-meta {
-	font-size: max(0.75rem, 11px);
-	color: var(--pnl-soft, var(--text-main));
+	font-size: max(0.75rem, 11.5px);
+	color: var(--pnl-dim);
 }
 
 .pnl :focus-visible,
@@ -101,13 +103,35 @@ html[data-studio] [role='dialog']:has(.pnl-dialog) h2 {
 	outline-offset: 2px;
 }
 
-/* --- Status and navigation ------------------------------------------------ */
+/* --- Persistent Command Header -------------------------------------------- */
+
+.pnl-header {
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	background: color-mix(in srgb, var(--pnl-canvas) 92%, transparent);
+	backdrop-filter: blur(10px);
+	border-bottom: 1px solid var(--pnl-line);
+	padding: 0.875rem max(1.5rem, calc((100% - var(--pnl-measure)) / 2)) 0;
+}
+
+.pnl-header[data-unwatched] {
+	padding-top: 0.25rem;
+}
+
+.pnl-header[data-unwatched] .pnl-tabs {
+	margin-top: 0;
+}
+
+.pnl-page-body {
+	padding: 1.375rem max(1.5rem, calc((100% - var(--pnl-measure)) / 2)) 2.5rem;
+}
 
 .pnl-status:not([hidden]) {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.75rem 1rem;
+	gap: 0.625rem 0.875rem;
 }
 
 .pnl-status-text {
@@ -115,117 +139,348 @@ html[data-studio] [role='dialog']:has(.pnl-dialog) h2 {
 	min-width: 0;
 }
 
-.pnl-status h2 {
+.pnl-status-title-row {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.625rem;
-	font-size: 1.25rem;
-	letter-spacing: -0.01em;
+	gap: 0.5rem 0.75rem;
 }
 
-/* On a phone the header keeps one line. What is rarely needed waits behind a button. */
-.pnl-btn.pnl-tools-toggle {
-	display: none;
+.pnl-status h2 {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.55rem;
+	font-size: 1.125rem;
+	font-weight: 650;
+	letter-spacing: -0.02em;
 }
 
-@container pnl (max-width: 38rem) {
-	.pnl-status {
-		align-items: flex-start;
-		gap: 0.5rem;
-	}
-
-	.pnl-status-text {
-		flex: 1 1 0;
-	}
-
-	.pnl-status h2 {
-		min-height: 44px;
-		font-size: 1.0625rem;
-	}
-
-	.pnl-btn.pnl-tools-toggle {
-		display: inline-flex;
-	}
-
-	.pnl-tools:not([data-open]) {
-		display: none;
-	}
-
-	.pnl-tools {
-		flex-basis: 100%;
-	}
+.pnl-status-sub {
+	margin: 0.2rem 0 0;
+	font-size: 0.8125rem;
+	color: var(--pnl-soft);
 }
 
-.pnl-actions {
+.pnl-status-controls {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.5rem;
 }
 
-.pnl-dot {
-	flex: none;
-	width: 0.625rem;
-	height: 0.625rem;
-	border-radius: 50%;
-	background: var(--text-dim);
+/* Live telemetry pulse strip inside the header */
+.pnl-pulse-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.5rem;
+	margin-top: 0.75rem;
+	padding: 0.375rem 0.5rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 10px;
+	background: var(--pnl-surface);
 }
 
-.pnl-dot[data-tone='on'] {
+.pnl-pulse-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-height: 1.75rem;
+	padding: 0.2rem 0.6rem;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--pnl-soft);
+	font-size: 0.78rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		color 120ms,
+		border-color 120ms;
+}
+
+.pnl-pulse-btn:hover {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-pulse-btn strong {
+	font-weight: 650;
+	color: var(--text-main);
+}
+
+.pnl-pulse-btn[data-active='true'][data-tone='warn'] {
+	background: color-mix(in srgb, var(--warning) 14%, var(--pnl-canvas));
+	border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+	color: var(--pnl-warn);
+}
+
+.pnl-pulse-btn[data-active='true'][data-tone='warn'] strong {
+	color: var(--pnl-warn);
+}
+
+.pnl-pulse-btn[data-active='true'][data-tone='on'] {
+	background: color-mix(in srgb, var(--success) 12%, var(--pnl-canvas));
+	border-color: color-mix(in srgb, var(--success) 30%, transparent);
+	color: var(--pnl-good);
+}
+
+.pnl-pulse-btn[data-active='true'][data-tone='busy'] {
+	background: color-mix(in srgb, var(--accent-color) 12%, var(--pnl-canvas));
+	border-color: color-mix(in srgb, var(--accent-color) 30%, transparent);
+	color: var(--pnl-accent-ink);
+}
+
+.pnl-pulse-btn[data-zero='true'] {
+	opacity: 0.58;
+}
+
+.pnl-pulse-spacer {
+	flex: 1 1 auto;
+}
+
+.pnl-pulse-fresh {
+	font-size: 0.75rem;
+	color: var(--pnl-dim);
+	padding: 0 0.35rem;
+}
+
+/* --- Signature Piano Roll ------------------------------------------------- */
+
+.pnl-roll-compact {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.25rem 0.55rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 999px;
+	background: var(--pnl-well);
+	color: var(--pnl-dim);
+	font-size: 0.72rem;
+	font-weight: 500;
+	transition:
+		border-color 120ms,
+		color 120ms;
+}
+
+.pnl-roll-compact:hover {
+	border-color: var(--pnl-line-strong);
+	color: var(--text-main);
+}
+
+.pnl-roll-track {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	height: 12px;
+}
+
+.pnl-roll-notch {
+	width: 3px;
+	height: 10px;
+	border-radius: 1.5px;
+	background: var(--pnl-dim);
+	opacity: 0.6;
+}
+
+.pnl-roll-notch[data-outcome='handled'] {
+	background: var(--success);
+	height: 10px;
+	opacity: 0.9;
+}
+
+.pnl-roll-notch[data-outcome='waiting'] {
+	background: var(--warning);
+	height: 12px;
+	opacity: 1;
+}
+
+.pnl-roll-notch[data-outcome='failed'] {
+	background: var(--error);
+	height: 12px;
+	opacity: 1;
+}
+
+.pnl-roll-notch[data-outcome='quiet'] {
+	background: var(--pnl-dim);
+	height: 6px;
+	opacity: 0.45;
+}
+
+.pnl-roll-count {
+	white-space: nowrap;
+}
+
+.pnl-roll-panel {
+	padding: 0.875rem 1rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
+	margin-bottom: 1.125rem;
+}
+
+.pnl-roll-panel-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem 1rem;
+	margin-bottom: 0.625rem;
+}
+
+.pnl-roll-panel-title {
+	font-size: 0.8125rem;
+	font-weight: 600;
+	color: var(--text-main);
+}
+
+.pnl-roll-legend {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.35rem;
+}
+
+.pnl-roll-legend-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 0.15rem 0.5rem;
+	border-radius: 999px;
+	border: 1px solid transparent;
+	font-size: 0.75rem;
+	color: var(--pnl-soft);
+	transition:
+		background-color 120ms,
+		border-color 120ms;
+}
+
+.pnl-roll-legend-item:hover {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-roll-legend-item[aria-pressed='true'] {
+	border-color: var(--accent-color);
+	background: color-mix(in srgb, var(--accent-color) 14%, var(--pnl-canvas));
+	color: var(--text-main);
+}
+
+.pnl-roll-swatch {
+	width: 7px;
+	height: 7px;
+	border-radius: 2px;
+	background: var(--pnl-dim);
+}
+
+.pnl-roll-legend-item[data-outcome='handled'] .pnl-roll-swatch {
 	background: var(--success);
 }
 
-.pnl-dot[data-tone='warn'] {
+.pnl-roll-legend-item[data-outcome='waiting'] .pnl-roll-swatch {
 	background: var(--warning);
 }
 
-.pnl-dot[data-tone='bad'] {
+.pnl-roll-legend-item[data-outcome='failed'] .pnl-roll-swatch {
 	background: var(--error);
 }
 
-/* Agent dots match the Left Bar: classic fills them, Studio draws work as a ring and
-   leaves rest without a color. */
-.pnl-dot[data-tone='busy'] {
-	background: transparent;
-	border: 2px solid var(--warning);
-	border-top-color: transparent;
+.pnl-roll-strip {
+	display: flex;
+	align-items: flex-end;
+	justify-content: flex-end;
+	gap: 2px;
+	height: 28px;
+	padding: 6px 8px;
+	border-radius: var(--pnl-radius-well);
+	background: var(--pnl-well);
+	border: 1px solid var(--pnl-line);
+	overflow: hidden;
 }
 
-.pnl-dot[data-tone='idle'] {
+.pnl-roll-bar {
+	flex: 1 1 2px;
+	max-width: 10px;
+	min-width: 2px;
+	border-radius: 2px;
+	background: var(--pnl-dim);
+	height: 8px;
+	opacity: 0.45;
+}
+
+.pnl-roll-bar[data-outcome='handled'] {
 	background: var(--success);
+	height: 14px;
+	opacity: 0.85;
 }
 
-html[data-studio] .pnl-dot[data-tone='busy'] {
-	border-color: var(--accent-color);
-	border-top-color: transparent;
+.pnl-roll-bar[data-outcome='waiting'] {
+	background: var(--warning);
+	height: 16px;
+	opacity: 1;
 }
 
-html[data-studio] .pnl-dot[data-tone='idle'] {
-	background: color-mix(in srgb, var(--text-main) 45%, var(--bg-main));
+.pnl-roll-bar[data-outcome='failed'] {
+	background: var(--error);
+	height: 16px;
+	opacity: 1;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-	.pnl-dot[data-tone='busy'] {
-		animation: pnl-turn 0.9s linear infinite;
-	}
+/* --- Mode Switch & Tabs --------------------------------------------------- */
+
+.pnl-btn.pnl-tools-toggle {
+	display: none;
 }
 
-@keyframes pnl-turn {
-	to {
-		rotate: 1turn;
-	}
+.pnl-mode-switch {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	max-width: 100%;
+	padding: 3px;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: 999px;
+	background: var(--pnl-well);
+	gap: 2px;
 }
 
-.pnl-dot[data-tone='off'] {
-	background: transparent;
-	box-shadow: inset 0 0 0 2px var(--pnl-edge);
+.pnl-mode-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 1.75rem;
+	padding: 0 0.75rem;
+	border-radius: 999px;
+	color: var(--pnl-soft);
+	font-size: 0.78rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		color 120ms,
+		box-shadow 120ms;
+}
+
+.pnl-mode-btn:hover:not(:disabled):not([aria-pressed='true']) {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-mode-btn[aria-pressed='true'] {
+	background: var(--accent-color);
+	color: var(--accent-fg);
+	font-weight: 600;
+	box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
+}
+
+.pnl-mode-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
 }
 
 .pnl-tabs {
 	display: flex;
 	gap: 0.25rem;
-	margin: 1.125rem 0 1.5rem;
-	border-bottom: 1px solid var(--pnl-line);
+	margin: 0.75rem 0 0;
 	overflow-x: auto;
 	overflow-y: hidden;
 	scrollbar-width: none;
@@ -241,7 +496,11 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 	margin-bottom: -1px;
 	border-bottom: 2px solid transparent;
 	color: var(--pnl-soft);
+	font-size: 0.8125rem;
 	font-weight: 500;
+	transition:
+		color 120ms,
+		border-color 120ms;
 }
 
 .pnl-tab:hover {
@@ -250,6 +509,7 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 
 .pnl-tab[aria-selected='true'] {
 	color: var(--text-main);
+	font-weight: 600;
 	border-bottom-color: var(--accent-color);
 }
 
@@ -258,18 +518,77 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 }
 
 .pnl-count {
-	min-width: 1.25rem;
+	min-width: 1.2rem;
 	padding: 0 0.35rem;
 	border-radius: 999px;
 	font-size: max(0.6875rem, 11px);
 	font-weight: 700;
-	line-height: 1.25rem;
+	line-height: 1.2rem;
 	text-align: center;
 	background: var(--warning);
 	color: var(--warning-fg);
 }
 
-/* --- Buttons and fields --------------------------------------------------- */
+/* --- Status Dots (Studio-matched) ----------------------------------------- */
+
+.pnl-dot {
+	flex: none;
+	width: 0.5625rem;
+	height: 0.5625rem;
+	border-radius: 50%;
+	background: var(--text-dim);
+}
+
+.pnl-dot[data-tone='on'],
+.pnl-dot[data-tone='idle'] {
+	background: var(--success);
+}
+
+.pnl-dot[data-tone='warn'] {
+	background: var(--warning);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);
+}
+
+.pnl-dot[data-tone='bad'] {
+	background: var(--error);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 20%, transparent);
+}
+
+.pnl-dot[data-tone='busy'] {
+	background: transparent;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+}
+
+html[data-studio] .pnl-dot[data-tone='idle'] {
+	background: color-mix(in srgb, var(--text-main) 45%, var(--bg-main));
+}
+
+.pnl-dot[data-tone='off'] {
+	background: transparent;
+	box-shadow: inset 0 0 0 2px var(--pnl-edge);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.pnl-dot[data-tone='busy'] {
+		animation: pnl-turn 0.9s linear infinite;
+	}
+}
+
+@keyframes pnl-turn {
+	to {
+		rotate: 1turn;
+	}
+}
+
+/* --- Buttons, Links, Fields ----------------------------------------------- */
+
+.pnl-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
 
 .pnl-btn {
 	display: inline-flex;
@@ -278,24 +597,28 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 	gap: 0.4rem;
 	min-height: 2rem;
 	max-width: 100%;
-	padding: 0 0.75rem;
-	border: 1px solid var(--border);
-	border-radius: 0.375rem;
+	padding: 0 0.8rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-ctrl);
+	background: color-mix(in srgb, var(--text-main) 4%, var(--pnl-canvas));
 	color: var(--text-main);
 	font-size: 0.8125rem;
 	font-weight: 500;
-	transition: background-color 120ms;
+	transition:
+		background-color 120ms,
+		border-color 120ms,
+		color 120ms;
 }
 
 .pnl-btn:hover:not(:disabled) {
-	background: var(--bg-hover);
+	background: var(--pnl-surface-hover);
+	border-color: color-mix(in srgb, var(--text-main) 28%, transparent);
 }
 
-/* Still readable: a faded label would hide what the button is for. */
 .pnl-btn:disabled {
-	border-color: var(--border);
+	border-color: var(--pnl-line);
 	background: transparent;
-	color: var(--pnl-soft, var(--text-main));
+	color: var(--pnl-dim);
 	cursor: default;
 }
 
@@ -303,6 +626,7 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 	border-color: transparent;
 	background: var(--accent-color);
 	color: var(--accent-fg);
+	font-weight: 600;
 }
 
 .pnl-btn[data-kind='primary']:hover:not(:disabled) {
@@ -311,34 +635,55 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 
 .pnl-btn[data-kind='quiet'] {
 	border-color: transparent;
-	padding: 0 0.5rem;
+	background: transparent;
+	padding: 0 0.55rem;
 	color: var(--pnl-soft);
 }
 
 .pnl-btn[data-kind='quiet']:hover:not(:disabled) {
+	background: var(--pnl-surface-hover);
 	color: var(--text-main);
 }
 
 .pnl-btn[data-kind='danger']:not(:disabled) {
-	border-color: color-mix(in srgb, var(--error) 55%, var(--border));
+	border-color: color-mix(in srgb, var(--error) 45%, var(--pnl-line));
+	background: color-mix(in srgb, var(--error) 8%, transparent);
 	color: var(--pnl-bad);
+}
+
+.pnl-btn[data-kind='danger']:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--error) 16%, transparent);
 }
 
 .pnl-btn[data-kind='danger-solid']:not(:disabled) {
 	border-color: transparent;
 	background: var(--error);
 	color: var(--error-fg, var(--bg-main));
+	font-weight: 600;
 }
 
-/* A way to another place inside a sentence. */
+.pnl-btn.pnl-go {
+	min-height: 2.5rem;
+	padding: 0 1.25rem;
+	font-size: 0.875rem;
+	font-weight: 600;
+}
+
 .pnl-link {
 	display: inline-block;
 	padding: 0.125rem 0;
-	color: var(--text-main);
+	color: var(--pnl-accent-ink);
 	text-align: left;
+	font-weight: 500;
 	text-decoration: underline;
+	text-decoration-color: color-mix(in srgb, var(--accent-color) 55%, transparent);
+	text-underline-offset: 0.22em;
+}
+
+.pnl-link:hover {
+	color: var(--text-main);
 	text-decoration-color: var(--accent-color);
-	text-underline-offset: 0.2em;
+	text-decoration-thickness: 1.5px;
 }
 
 @container pnl (min-width: 38rem) {
@@ -347,51 +692,92 @@ html[data-studio] .pnl-dot[data-tone='idle'] {
 	}
 }
 
-.pnl-link:hover {
-	text-decoration-thickness: 2px;
-}
-
 .pnl-field {
 	width: 100%;
 	min-height: 2.25rem;
-	padding: 0.4rem 0.625rem;
-	border: 1px solid var(--border);
-	border-radius: 0.375rem;
-	background: var(--bg-main);
+	padding: 0.45rem 0.7rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-ctrl);
+	background: var(--pnl-well);
 	color: var(--text-main);
 	font: inherit;
 	font-size: 0.875rem;
+	transition:
+		border-color 120ms,
+		box-shadow 120ms;
 }
 
-/* The shared filter box sets its own placeholder color, too faint on these pages. */
+.pnl-field:focus {
+	border-color: var(--accent-color);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 18%, transparent);
+	outline: none;
+}
+
+select.pnl-field {
+	appearance: none;
+	padding-right: 2rem;
+	background-image:
+		linear-gradient(45deg, transparent 50%, var(--pnl-soft) 50%),
+		linear-gradient(135deg, var(--pnl-soft) 50%, transparent 50%);
+	background-position:
+		calc(100% - 14px) 50%,
+		calc(100% - 9px) 50%;
+	background-size:
+		5px 5px,
+		5px 5px;
+	background-repeat: no-repeat;
+	cursor: pointer;
+}
+
 :is(.pnl, .pnl-dialog) :is(.pnl-field, input)::placeholder {
-	color: var(--pnl-soft, var(--text-dim)) !important;
+	color: var(--pnl-dim) !important;
 	opacity: 1;
 }
 
-/* An off switch is nearly the page color in light themes, so its track gets an edge. */
 :is(.pnl, .pnl-dialog) [role='switch'][aria-checked='false'] > span:first-child {
 	box-shadow: 0 0 0 1px var(--pnl-edge);
 }
 
 .pnl-field option {
-	background: var(--bg-main);
+	background: var(--bg-sidebar);
 	color: var(--text-main);
 }
 
 textarea.pnl-field {
 	display: block;
 	resize: none;
+	scrollbar-width: thin;
+}
+
+.pnl-reply textarea.pnl-field {
+	overflow-y: auto;
+	scrollbar-width: none;
+	line-height: 1.4;
+}
+
+.pnl-reply textarea.pnl-field::-webkit-scrollbar {
+	display: none;
+}
+
+.pnl-words {
+	line-height: 1.65;
+	padding: 0.75rem 0.875rem;
+	font-size: 0.9rem;
+}
+
+.pnl-pick {
+	width: auto;
+	max-width: 100%;
 }
 
 .pnl-label {
 	display: block;
 	margin-bottom: 0.375rem;
-	font-weight: 500;
+	font-size: 0.8125rem;
+	font-weight: 600;
+	color: var(--text-main);
 }
 
-/* The shared switch paints its choices in dim and accent text, inline. Neither reads
-   well this small in every theme; the filled background marks the chosen one. */
 :is(.pnl, .pnl-dialog) [role='radio'] {
 	color: var(--text-main) !important;
 	font-size: 0.8125rem;
@@ -421,7 +807,8 @@ textarea.pnl-field {
 .pnl-more > summary {
 	width: fit-content;
 	padding: 0.25rem 0;
-	color: var(--pnl-soft, var(--text-main));
+	color: var(--pnl-soft);
+	font-size: 0.8125rem;
 	font-weight: 500;
 	cursor: pointer;
 }
@@ -430,10 +817,32 @@ textarea.pnl-field {
 	color: var(--text-main);
 }
 
-/* --- Layout --------------------------------------------------------------- */
+/* --- Now: 2-Column Mission Control Deck ----------------------------------- */
 
-:is(.pnl-section, .pnl-reply) + .pnl-section {
-	margin-top: 2rem;
+.pnl-deck {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 1.5rem;
+	align-items: start;
+}
+
+@container pnl (min-width: 62rem) {
+	.pnl-deck[data-has-rail='true'] {
+		grid-template-columns: minmax(0, 1.55fr) minmax(19rem, 1fr);
+		gap: 1.75rem;
+	}
+}
+
+.pnl-deck-main,
+.pnl-deck-rail {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1.375rem;
+}
+
+.pnl-now > * + * {
+	margin-top: 1.25rem;
 }
 
 .pnl-section-head {
@@ -442,183 +851,760 @@ textarea.pnl-field {
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.5rem 1rem;
-	min-height: 2rem;
-	margin-bottom: 0.5rem;
+	min-height: 1.75rem;
+	margin-bottom: 0.625rem;
 }
 
 .pnl-section-head h3 {
-	font-size: 0.9375rem;
+	font-size: 0.8125rem;
+	font-weight: 650;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	color: var(--pnl-dim);
 }
 
-/* One column, in the order of what matters: only you, then what moves, then what is done. */
-.pnl-now > * + *,
-.pnl-start > * + * {
+:is(.pnl-section, .pnl-reply) + .pnl-section {
 	margin-top: 1.75rem;
 }
 
-.pnl-lead {
-	margin-bottom: 0.5rem;
-	font-size: 1.125rem;
+/* Calm All-Clear open-canvas statement */
+.pnl-all-clear {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.875rem;
+	padding: 1.125rem 1.25rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-card);
+	background: linear-gradient(
+		135deg,
+		color-mix(in srgb, var(--success) 7%, var(--pnl-surface)),
+		var(--pnl-surface) 60%
+	);
 }
 
-.pnl-words {
-	line-height: 1.6;
+.pnl-all-clear[data-tone='off'] {
+	background: var(--pnl-surface);
 }
 
-.pnl-pick {
-	width: auto;
-	max-width: 100%;
+.pnl-all-clear-icon {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--success) 16%, var(--pnl-canvas));
+	color: var(--pnl-good);
+	margin-top: 0.1rem;
 }
 
-.pnl-btn.pnl-go {
-	min-height: 2.5rem;
-	padding: 0 1.25rem;
-	font-size: 0.9375rem;
-	font-weight: 600;
+.pnl-all-clear[data-tone='off'] .pnl-all-clear-icon {
+	background: var(--pnl-well);
+	color: var(--pnl-soft);
+}
+
+.pnl-all-clear h3 {
+	font-size: 1rem;
+	font-weight: 650;
+	color: var(--text-main);
+}
+
+.pnl-all-clear p {
+	margin: 0.25rem 0 0;
+	font-size: 0.84rem;
+	color: var(--pnl-soft);
 }
 
 .pnl-calm {
 	color: var(--pnl-soft);
 }
 
+/* Banners (Away / Offer / Sweep) */
 .pnl-away,
 .pnl-offer {
 	display: flex;
-	align-items: flex-start;
-	gap: 0.5rem 1rem;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.875rem;
+	padding: 0.7rem 0.95rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 10px;
+	background: var(--pnl-surface);
+	font-size: 0.84rem;
 }
 
 .pnl-away > p,
 .pnl-offer > p {
-	flex: 1;
+	flex: 1 1 16rem;
 	min-width: 0;
+	margin: 0;
 }
 
-.pnl-offer {
+/* --- Decision Cards (3-band anatomy) -------------------------------------- */
+
+.pnl-stack {
+	display: grid;
+	gap: 0.875rem;
+}
+
+.pnl-only {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0.5rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pnl-only > li[tabindex='-1']:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.pnl-card {
+	min-width: 0;
+	padding: 1rem 1.125rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
+	box-shadow: var(--pnl-shadow);
+}
+
+.pnl-card[data-severity='bad'] {
+	border-left: 3px solid var(--error);
+}
+
+.pnl-card[data-severity='warn'] {
+	border-left: 3px solid var(--warning);
+}
+
+.pnl-card:focus {
+	outline: 2px solid var(--accent-color);
+	outline-offset: 2px;
+}
+
+.pnl-card-head {
+	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
+	gap: 0.45rem 0.6rem;
+	margin-bottom: 0.625rem;
 }
 
-/* A closed entry: who, and what it is about, on one line. */
+.pnl-card-head strong {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.9rem;
+	font-weight: 650;
+}
+
+.pnl-card-head .pnl-meta:last-child {
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+.pnl-kind {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.125rem 0.5rem;
+	border-radius: 999px;
+	font-size: max(0.7rem, 11px);
+	font-weight: 650;
+	line-height: 1.3;
+	border: 1px solid var(--pnl-line);
+	background: var(--pnl-well);
+}
+
+.pnl-kind[data-tone='bad'] {
+	border-color: color-mix(in srgb, var(--error) 40%, transparent);
+	background: color-mix(in srgb, var(--error) 12%, var(--pnl-canvas));
+	color: var(--pnl-bad);
+}
+
+.pnl-kind[data-tone='warn'] {
+	border-color: color-mix(in srgb, var(--warning) 40%, transparent);
+	background: color-mix(in srgb, var(--warning) 13%, var(--pnl-canvas));
+	color: var(--pnl-warn);
+}
+
+.pnl-kind svg {
+	flex: none;
+}
+
+/* Tier 2 Recessed Context Well */
+.pnl-well {
+	padding: 0.75rem 0.875rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-well);
+	background: var(--pnl-well);
+}
+
+.pnl-quote {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: 0.9rem;
+	line-height: 1.55;
+	user-select: text;
+}
+
+.pnl-quote > .prose {
+	padding-left: 0 !important;
+}
+
+.pnl-quote > .prose > * + * {
+	margin-top: 0.5rem;
+}
+
+.pnl-quote > .prose :is(ul, ol) {
+	padding-left: 1.75rem;
+}
+
+.pnl-ask {
+	margin: 0 0 0.5rem;
+	font-size: 0.975rem;
+	font-weight: 650;
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.pnl-quote[data-clamped] {
+	max-height: 12rem;
+	overflow: hidden;
+	mask-image: linear-gradient(#000 72%, transparent);
+}
+
+/* Rationale callout strip */
+.pnl-why {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.5rem;
+	margin-top: 0.65rem;
+	padding: 0.45rem 0.65rem;
+	border-left: 2px solid var(--pnl-line-strong);
+	border-radius: 0 6px 6px 0;
+	background: color-mix(in srgb, var(--text-main) 3%, transparent);
+	font-size: 0.8125rem;
+	color: var(--pnl-soft);
+}
+
+.pnl-why[data-tone='warn'] {
+	border-left-color: var(--warning);
+	background: color-mix(in srgb, var(--warning) 7%, transparent);
+}
+
+.pnl-why[data-tone='bad'] {
+	border-left-color: var(--error);
+	background: color-mix(in srgb, var(--error) 8%, transparent);
+}
+
+.pnl-why svg {
+	flex: none;
+	margin-top: 0.15rem;
+}
+
+.pnl-why[data-tone='warn'] svg {
+	color: var(--warning);
+}
+
+.pnl-why[data-tone='bad'] svg {
+	color: var(--error);
+}
+
+.pnl-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	margin-top: 0.75rem;
+}
+
+.pnl-options .pnl-btn[aria-pressed='true'] {
+	border-color: var(--accent-color);
+	background: color-mix(in srgb, var(--accent-color) 14%, var(--pnl-canvas));
+}
+
+.pnl-reply {
+	display: flex;
+	align-items: flex-end;
+	gap: 0.5rem;
+	margin-top: 0.75rem;
+}
+
+.pnl-reply .pnl-btn {
+	min-height: 2.25rem;
+}
+
+.pnl-card-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem;
+	margin: 0.75rem 0 -0.25rem -0.55rem;
+	padding-top: 0.5rem;
+	border-top: 1px solid var(--pnl-line);
+}
+
+.pnl-card-foot > .pnl-btn:first-child:not([data-kind='quiet']) {
+	margin-left: 0.55rem;
+}
+
+/* Collapsed Triage Row */
 .pnl-line {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 0.625rem;
 	width: 100%;
-	min-height: 2.25rem;
-	padding: 0.4375rem 0.25rem;
-	border-radius: 0.375rem;
+	min-height: 2.75rem;
+	padding: 0.5rem 0.75rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 10px;
+	background: var(--pnl-surface);
 	text-align: left;
+	transition:
+		background-color 120ms,
+		border-color 120ms;
 }
 
-.pnl-line > strong,
-.pnl-work > strong {
+.pnl-line[data-tone='bad'] {
+	border-left: 3px solid var(--error);
+}
+
+.pnl-line[data-tone='warn'] {
+	border-left: 3px solid var(--warning);
+}
+
+.pnl-line:not(:disabled):hover {
+	background: var(--pnl-surface-hover);
+	border-color: var(--pnl-line-strong);
+}
+
+.pnl-line > strong {
 	flex: none;
-	max-width: 45%;
+	max-width: 34%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	font-weight: 600;
+	font-size: 0.84rem;
 }
 
-.pnl-line > span:not(.pnl-meta) {
+.pnl-line > span:not(.pnl-meta):not(.pnl-dot):not(.pnl-pill) {
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	color: var(--pnl-soft);
+	font-size: 0.84rem;
 }
 
 .pnl-line > .pnl-meta {
 	flex: none;
 }
 
-.pnl-line:not(:disabled):hover,
-.pnl-work:hover {
-	background: var(--bg-hover);
+/* --- Grounded Sticky Outcome Composer ------------------------------------- */
+
+.pnl-composer {
+	flex: none;
+	border-top: 1px solid var(--pnl-line);
+	background: color-mix(in srgb, var(--pnl-canvas) 95%, var(--pnl-surface));
+	padding: 0.75rem max(1.5rem, calc((100% - var(--pnl-measure)) / 2)) 1rem;
 }
 
-.pnl-only {
+.pnl-composer .pnl-reply {
+	margin-top: 0;
+	padding: 0.4rem 0.45rem 0.4rem 0.75rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
+	box-shadow: var(--pnl-shadow);
+	align-items: center;
+	transition:
+		border-color 140ms,
+		box-shadow 140ms;
+}
+
+.pnl-composer .pnl-reply:focus-within {
+	border-color: var(--accent-color);
+	box-shadow:
+		0 0 0 2px color-mix(in srgb, var(--accent-color) 18%, transparent),
+		var(--pnl-shadow);
+}
+
+.pnl .pnl-composer .pnl-field {
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	padding: 0.25rem 0;
+	min-height: 2rem;
+}
+
+/* --- First-Run StartPage -------------------------------------------------- */
+
+.pnl-start {
+	max-width: 56rem;
+	margin: 0.5rem auto 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1.375rem;
+}
+
+.pnl-start-hero {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	padding: 1.25rem 1.375rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-card);
+	background:
+		radial-gradient(
+			circle at 15% 0%,
+			color-mix(in srgb, var(--accent-color) 10%, transparent),
+			transparent 65%
+		),
+		var(--pnl-surface);
+}
+
+.pnl-start-eyebrow {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	font-size: 0.72rem;
+	font-weight: 650;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--pnl-accent-ink);
+}
+
+.pnl-lead {
+	font-size: 1.35rem;
+	font-weight: 650;
+	line-height: 1.28;
+	letter-spacing: -0.025em;
+	margin: 0;
+}
+
+.pnl-start-sub {
+	margin: 0;
+	font-size: 0.9rem;
+	color: var(--pnl-soft);
+	max-width: 40rem;
+}
+
+/* 3-step visual flow strip ("How Pianola works") */
+.pnl-demo {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr);
+	grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	gap: 0.75rem;
+}
+
+.pnl-demo-step {
+	padding: 0.8rem 0.9rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 10px;
+	background: var(--pnl-well);
+	display: flex;
+	flex-direction: column;
 	gap: 0.25rem;
+}
+
+.pnl-demo-step-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	font-size: 0.72rem;
+	font-weight: 650;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--pnl-dim);
+}
+
+.pnl-demo-step strong {
+	font-size: 0.84rem;
+	font-weight: 600;
+	color: var(--text-main);
+}
+
+.pnl-demo-step span:last-child {
+	font-size: 0.78rem;
+	color: var(--pnl-soft);
+}
+
+/* --- Presets & Source Chips ----------------------------------------------- */
+
+.pnl-presets {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem;
+}
+
+.pnl-preset {
+	display: inline-flex;
+	align-items: center;
+	min-height: 2rem;
+	padding: 0.25rem 0.75rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: 999px;
+	background: var(--pnl-well);
+	color: var(--pnl-soft);
+	font-size: 0.78rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		color 120ms,
+		border-color 120ms;
+}
+
+.pnl-preset:hover:not(:disabled) {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-preset[aria-pressed='true'] {
+	border-color: transparent;
+	background: var(--accent-color);
+	color: var(--accent-fg);
+	font-weight: 600;
+}
+
+.pnl-preset[aria-pressed='true']:hover:not(:disabled) {
+	background: var(--accent-hover);
+}
+
+.pnl-preset:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.pnl-source-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+}
+
+.pnl-source-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	min-height: 2rem;
+	padding: 0 0.75rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: 999px;
+	background: var(--pnl-well);
+	color: var(--pnl-soft);
+	font-size: 0.8125rem;
+	font-weight: 500;
+	transition:
+		background-color 120ms,
+		border-color 120ms,
+		color 120ms;
+}
+
+.pnl-source-chip:hover:not(:disabled) {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-source-chip[aria-pressed='true'] {
+	border-color: var(--accent-color);
+	background: color-mix(in srgb, var(--accent-color) 16%, var(--pnl-canvas));
+	color: var(--text-main);
+}
+
+.pnl-source-check {
+	font-size: 0.75rem;
+	font-weight: 700;
+	opacity: 0.9;
+}
+
+/* --- Fleet, Goals, PRs, Ready to Ship ------------------------------------- */
+
+.pnl-rows {
 	margin: 0;
 	padding: 0;
 	list-style: none;
 }
 
-/* Work that goes on by itself: the goal, and under it what is happening. */
+.pnl-rows > li + li {
+	border-top: 1px solid var(--pnl-line);
+}
+
 .pnl-work {
-	display: grid;
-	grid-template-columns: minmax(6rem, 11rem) minmax(0, 1fr);
-	gap: 0.0625rem 0.875rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
 	width: 100%;
-	padding: 0.5rem 0.25rem;
-	border-radius: 0.375rem;
+	padding: 0.625rem 0.5rem;
+	border-radius: var(--pnl-radius-ctrl);
 	text-align: left;
+	transition: background-color 120ms;
 }
 
-.pnl-work > strong {
-	max-width: none;
+button.pnl-work:hover {
+	background: var(--pnl-surface-hover);
 }
 
-.pnl-work > span,
-.pnl-work > small {
+.pnl-work-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.5rem;
 	min-width: 0;
+}
+
+.pnl-work-head > strong {
+	font-weight: 600;
+	font-size: 0.875rem;
+}
+
+.pnl-work > span:not(.pnl-work-head):not(.pnl-actions) {
+	font-size: 0.84rem;
+	color: var(--text-main);
+}
+
+.pnl-work > small {
+	font-size: 0.78rem;
+	color: var(--pnl-soft);
+}
+
+/* Goal Progress Bar */
+.pnl-progress {
+	width: 100%;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--pnl-well);
+	overflow: hidden;
+	margin: 0.5rem 0 0.625rem;
+}
+
+.pnl-progress-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: var(--accent-color);
+	transition: width 220ms ease;
+}
+
+.pnl-progress-fill[data-tone='on'] {
+	background: var(--success);
+}
+
+.pnl-progress-fill[data-tone='bad'] {
+	background: var(--error);
+}
+
+.pnl-goal .pnl-card-head {
+	flex-wrap: wrap;
+	margin-bottom: 0.25rem;
+}
+
+.pnl-goal-tasks {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	margin: 0.375rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pnl-goal-task {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem 0.5rem;
+	min-width: 0;
+	font-size: 0.82rem;
+}
+
+.pnl-goal-task-title {
+	flex: 1 1 9rem;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.pnl-goal-jump {
+	flex: none;
+	margin-left: auto;
+}
+
+/* Semantic Pills */
+.pnl-pill {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	padding: 0.08rem 0.5rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: 999px;
+	font-size: max(0.6875rem, 11px);
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--text-main);
+	background: var(--pnl-well);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.pnl-work > small {
-	grid-column: 2;
-	font-size: 0.8125rem;
+.pnl-pill-muted {
+	font-weight: 500;
 	color: var(--pnl-soft);
 }
 
-.pnl-draft {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 0.75rem;
-	padding: 0.375rem 0;
+.pnl-pill[data-tone='on'] {
+	border-color: color-mix(in srgb, var(--success) 42%, transparent);
+	color: var(--pnl-good);
+	background: color-mix(in srgb, var(--success) 12%, var(--pnl-canvas));
 }
 
-/* What the words in the box allow, each with the words that say so. */
-.pnl-allows {
-	display: grid;
-	gap: 0.625rem;
-	font-size: 0.8125rem;
-}
-.pnl-allows ul {
-	display: grid;
-	gap: 0.25rem;
-	margin: 0.125rem 0 0;
-	padding: 0;
-	list-style: none;
-}
-.pnl-allows q {
-	display: block;
-	overflow-wrap: anywhere;
-	color: var(--pnl-soft);
+.pnl-pill[data-tone='warn'] {
+	border-color: color-mix(in srgb, var(--warning) 42%, transparent);
+	color: var(--pnl-warn);
+	background: color-mix(in srgb, var(--warning) 13%, var(--pnl-canvas));
 }
 
-/* Choices made on the way, under the work they belong to. */
+.pnl-pill[data-tone='bad'] {
+	border-color: color-mix(in srgb, var(--error) 46%, transparent);
+	color: var(--pnl-bad);
+	background: color-mix(in srgb, var(--error) 12%, var(--pnl-canvas));
+}
+
+/* Decisions made on the way */
 .pnl-decided {
 	display: grid;
 	gap: 0.375rem;
-	padding: 0 0.25rem 0.625rem calc(min(11rem, 24%) + 0.875rem);
+	padding: 0.25rem 0.5rem 0.625rem 0.75rem;
+	border-left: 2px solid var(--pnl-line-strong);
+	margin-left: 0.5rem;
 	font-size: 0.8125rem;
+}
+
+/* Watched coverage drawer */
+.pnl-coverage-box {
+	padding: 0.75rem 0.9rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
 }
 
 .pnl-who > summary {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.375rem;
+	gap: 0.4rem;
 	min-height: 2rem;
 	color: var(--pnl-soft);
+	font-size: 0.8125rem;
+	font-weight: 500;
 	list-style: none;
 	cursor: pointer;
+}
+
+.pnl-who > summary:hover {
+	color: var(--text-main);
 }
 
 .pnl-who > summary::-webkit-details-marker {
@@ -644,299 +1630,62 @@ textarea.pnl-field {
 	min-width: 0;
 }
 
-@container pnl (max-width: 38rem) {
-	.pnl-work {
-		grid-template-columns: minmax(0, 1fr);
-	}
-
-	.pnl-work > small {
-		grid-column: 1;
-	}
-
-	.pnl-away,
-	.pnl-offer {
-		flex-wrap: wrap;
-	}
-}
-
-.pnl-stack {
+.pnl-agent {
 	display: grid;
-	gap: 0.75rem;
-}
-
-.pnl-card {
-	min-width: 0;
-	padding: 0.875rem 1rem;
-	border: 1px solid var(--border);
-	border-radius: 0.5rem;
-	background: var(--bg-sidebar);
-}
-
-/* A card the user was sent to. */
-.pnl-card:focus {
-	outline: 2px solid var(--accent-color);
-	outline-offset: 2px;
-}
-
-.pnl-kind {
-	flex: none;
-	display: inline-flex;
+	grid-template-columns: auto minmax(0, 1fr) auto;
 	align-items: center;
-	align-self: center;
-	gap: 0.3rem;
-	font-size: max(0.75rem, 11px);
-	font-weight: 600;
-}
-
-.pnl-kind[data-tone='bad'] {
-	color: var(--pnl-bad);
-}
-
-.pnl-kind[data-tone='warn'] {
-	color: var(--pnl-warn);
-}
-
-.pnl-kind svg {
-	flex: none;
-}
-
-.pnl-halted {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.5rem 0.75rem;
-	margin-top: 0.75rem;
-	padding: 0.5rem 0.75rem;
-	border-left: 3px solid var(--warning);
-	background: color-mix(in srgb, var(--warning) 9%, transparent);
-}
-
-.pnl-halted > span {
-	flex: 1 1 14rem;
-}
-
-/* What an agent handed in, set apart from what Pianola says about it. */
-.pnl-result {
-	margin-top: 0.5rem;
-	padding: 0.5rem 0.75rem;
-	border-left: 3px solid var(--border);
-	background: color-mix(in srgb, var(--text-main) 4%, transparent);
-}
-
-.pnl-confirm {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.5rem 0.75rem;
-	margin-top: 0.75rem;
-	padding-top: 0.75rem;
-	border-top: 1px solid var(--pnl-line);
-}
-
-.pnl-confirm > span {
-	flex: 1 1 14rem;
-}
-
-.pnl-changes {
-	display: grid;
-	gap: 0.375rem;
-	margin: 0.25rem 0 0;
-	padding: 0;
-	list-style: none;
-	font-size: 0.8125rem;
-	overflow-wrap: anywhere;
-}
-
-.pnl-changes :is(ins, del) {
-	display: block;
-	padding: 0.125rem 0.5rem;
-	border-left: 2px solid;
-	text-decoration: none;
-}
-
-.pnl-changes ins {
-	border-color: var(--success);
-}
-
-/* Only switched on or off: nothing was added. */
-.pnl-changes ins[data-switched] {
-	border-color: var(--warning);
-}
-
-.pnl-changes del {
-	border-color: var(--error);
-	color: var(--pnl-soft);
-	text-decoration: line-through;
-}
-
-.pnl-steps {
-	display: grid;
 	gap: 0.625rem;
-	margin: 0;
-	padding-left: 1.5rem;
-	list-style: decimal;
+	width: 100%;
+	min-height: 2.5rem;
+	padding: 0.4rem 0.45rem;
+	border-radius: var(--pnl-radius-ctrl);
+	text-align: left;
+	transition: background-color 120ms;
 }
 
-.pnl-steps > li[data-done] {
-	color: var(--pnl-soft);
-	list-style-type: '\\2713  ';
+button.pnl-agent:hover {
+	background: var(--pnl-surface-hover);
 }
 
-.pnl-file {
-	margin-top: 0.25rem;
-	font-size: 0.8125rem;
-	color: var(--pnl-soft);
-	overflow-wrap: anywhere;
-	user-select: text;
+.pnl-agent-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 500;
 }
 
-/* Placeholders while the first read is on its way. */
-.pnl-loading {
-	display: grid;
-	gap: 1.5rem;
-}
-
-.pnl-ghost {
-	height: 2.5rem;
-	border-radius: 0.5rem;
-	background: color-mix(in srgb, var(--text-main) 7%, var(--bg-main));
-}
-
-.pnl-ghost[data-shape='card'] {
-	height: 9rem;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-	.pnl-ghost {
-		animation: pnl-breathe 1.6s ease-in-out infinite alternate;
-	}
-}
-
-@keyframes pnl-breathe {
-	to {
-		opacity: 0.45;
-	}
-}
-
-.pnl-card-head {
-	display: flex;
-	align-items: baseline;
-	gap: 0.5rem;
-	margin-bottom: 0.375rem;
-}
-
-.pnl-card-head strong {
+.pnl-truncate {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-weight: 600;
 }
 
-.pnl-card-head .pnl-meta:last-child {
-	margin-left: auto;
-	white-space: nowrap;
-}
-
-.pnl-quote {
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
-	font-size: 0.9375rem;
-	user-select: text;
-}
-
-.pnl-ask {
-	margin-bottom: 0.375rem;
-	font-weight: 600;
-	overflow-wrap: anywhere;
-	user-select: text;
-}
-
-.pnl-quote[data-clamped] {
-	max-height: 13.5rem;
-	overflow: hidden;
-	mask-image: linear-gradient(#000 75%, transparent);
-}
-
-.pnl-why {
-	display: flex;
-	align-items: flex-start;
-	gap: 0.4rem;
-	margin-top: 0.5rem;
-	font-size: 0.8125rem;
-	color: var(--pnl-soft);
-}
-
-.pnl-why svg {
-	flex: none;
-	margin-top: 0.2rem;
-}
-
-.pnl-why[data-tone='warn'] svg {
-	color: var(--warning);
-}
-
-.pnl-why[data-tone='bad'] svg {
-	color: var(--error);
-}
-
-.pnl-options {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.375rem;
-	margin-top: 0.75rem;
-}
-
-.pnl-options .pnl-btn[aria-pressed='true'] {
-	border-color: var(--accent-color);
-	background: var(--bg-hover);
-}
-
-.pnl-reply {
-	display: flex;
-	align-items: flex-end;
-	gap: 0.5rem;
-	margin-top: 0.75rem;
-}
-
-.pnl-reply .pnl-btn {
-	min-height: 2.25rem;
-}
-
-.pnl-card-foot {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.25rem;
-	margin: 0.5rem 0 -0.25rem -0.5rem;
-}
-
-/* Quiet buttons hang into the margin so their text lines up. A framed one must not. */
-.pnl-card-foot > .pnl-btn:first-child:not([data-kind='quiet']) {
-	margin-left: 0.5rem;
-}
+/* --- Notices, Halts, Confirmations, Results ------------------------------- */
 
 .pnl-notice {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.5rem 0.75rem;
-	padding: 0.625rem 0.875rem;
-	border: 1px solid color-mix(in srgb, var(--pnl-tone) 45%, var(--border));
-	border-radius: 0.5rem;
-	background: color-mix(in srgb, var(--pnl-tone) 9%, var(--bg-main));
+	padding: 0.675rem 0.875rem;
+	border: 1px solid color-mix(in srgb, var(--pnl-tone) 42%, var(--pnl-line));
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--pnl-tone) 9%, var(--pnl-surface));
+	font-size: 0.84rem;
 }
 
 .pnl-detail {
 	display: block;
 	margin-top: 0.25rem;
-	font-size: 0.8125rem;
+	font-size: 0.8rem;
 	overflow-wrap: anywhere;
 	user-select: text;
 }
 
 .pnl-notice + *,
 * + .pnl-notice {
-	margin-top: 1rem;
+	margin-top: 0.875rem;
 }
 
 .pnl-notice > svg {
@@ -950,54 +1699,99 @@ textarea.pnl-field {
 	overflow-wrap: anywhere;
 }
 
-/* --- Rows ------------------------------------------------------------------ */
+.pnl-halted {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin-top: 0.75rem;
+	padding: 0.55rem 0.75rem;
+	border-left: 3px solid var(--warning);
+	border-radius: 0 6px 6px 0;
+	background: color-mix(in srgb, var(--warning) 9%, var(--pnl-well));
+	font-size: 0.82rem;
+}
 
-.pnl-rows {
-	margin: 0;
+.pnl-halted > span {
+	flex: 1 1 14rem;
+}
+
+.pnl-result {
+	margin-top: 0.625rem;
+	padding: 0.625rem 0.8rem;
+	border: 1px solid var(--pnl-line);
+	border-left: 3px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-well);
+	background: var(--pnl-well);
+}
+
+.pnl-confirm {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	margin-top: 0.75rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid var(--pnl-line);
+	font-size: 0.84rem;
+}
+
+.pnl-confirm > span {
+	flex: 1 1 14rem;
+}
+
+/* --- Instructions & Rules Workspace --------------------------------------- */
+
+.pnl-instructions-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 1.25rem;
+	align-items: start;
+}
+
+@container pnl (min-width: 60rem) {
+	.pnl-instructions-grid {
+		grid-template-columns: minmax(0, 1.55fr) minmax(18rem, 1fr);
+	}
+}
+
+.pnl-draft {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	padding: 0.45rem 0;
+}
+
+.pnl-allows {
+	display: grid;
+	gap: 0.625rem;
+	font-size: 0.8125rem;
+}
+
+.pnl-allows ul {
+	display: grid;
+	gap: 0.25rem;
+	margin: 0.125rem 0 0;
 	padding: 0;
 	list-style: none;
 }
 
-.pnl-rows > li + li {
-	border-top: 1px solid var(--pnl-line);
+.pnl-allows q {
+	display: block;
+	overflow-wrap: anywhere;
+	color: var(--pnl-soft);
 }
-
-.pnl-agent {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	align-items: center;
-	gap: 0.625rem;
-	width: 100%;
-	min-height: 2.5rem;
-	padding: 0.375rem 0.25rem;
-	border-radius: 0.375rem;
-	text-align: left;
-}
-
-button.pnl-agent:hover {
-	background: var(--bg-hover);
-}
-
-.pnl-agent-name {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.pnl-truncate {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-/* --- Rules: one chain that ends with the user ------------------------------ */
 
 .pnl-chain {
 	position: relative;
 	margin: 0;
 	padding: 0;
 	list-style: none;
+}
+
+.pnl-chain[hidden] {
+	display: none;
 }
 
 .pnl-chain > li {
@@ -1012,7 +1806,7 @@ button.pnl-agent:hover {
 	bottom: 0;
 	left: 0.4375rem;
 	width: 1px;
-	background: var(--border);
+	background: var(--pnl-line-strong);
 }
 
 .pnl-chain > li:first-child::before {
@@ -1031,7 +1825,7 @@ button.pnl-agent:hover {
 	width: 0.5625rem;
 	height: 0.5625rem;
 	border-radius: 50%;
-	background: var(--bg-main);
+	background: var(--pnl-canvas);
 	box-shadow: inset 0 0 0 2px var(--pnl-edge);
 }
 
@@ -1040,13 +1834,11 @@ button.pnl-agent:hover {
 	box-shadow: none;
 }
 
-/* The judge is neither a rule nor the user, so its mark is a ring of its own. */
 .pnl-chain > li[data-does='judge']::after {
-	background: var(--bg-main);
+	background: var(--pnl-canvas);
 	box-shadow: inset 0 0 0 3px var(--success);
 }
 
-/* A step that is off is passed by: the line has no stop there, only a dash. */
 .pnl-chain > li[data-off]::after {
 	height: 2px;
 	top: 1.375rem;
@@ -1078,6 +1870,32 @@ button.pnl-agent:hover {
 	user-select: text;
 }
 
+.pnl-rule-tools {
+	display: flex;
+	align-items: center;
+	gap: 0.125rem;
+}
+
+.pnl-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: var(--pnl-radius-ctrl);
+	color: var(--pnl-soft);
+}
+
+.pnl-icon:hover:not(:disabled) {
+	background: var(--pnl-surface-hover);
+	color: var(--text-main);
+}
+
+.pnl-icon:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
 .pnl-profile {
 	display: grid;
 	gap: 0.75rem;
@@ -1092,52 +1910,167 @@ button.pnl-agent:hover {
 	font-family: inherit;
 }
 
-.pnl-rule-tools {
+.pnl-changes {
+	display: grid;
+	gap: 0.375rem;
+	margin: 0.25rem 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 0.8125rem;
+	overflow-wrap: anywhere;
+}
+
+.pnl-changes :is(ins, del) {
+	display: block;
+	padding: 0.125rem 0.5rem;
+	border-left: 2px solid;
+	text-decoration: none;
+}
+
+.pnl-changes ins {
+	border-color: var(--success);
+}
+
+.pnl-changes ins[data-switched] {
+	border-color: var(--warning);
+}
+
+.pnl-changes del {
+	border-color: var(--error);
+	color: var(--pnl-soft);
+	text-decoration: line-through;
+}
+
+.pnl-steps {
+	display: grid;
+	gap: 0.625rem;
+	margin: 0;
+	padding-left: 1.5rem;
+	list-style: decimal;
+}
+
+.pnl-steps > li[data-done] {
+	color: var(--pnl-soft);
+	list-style-type: '\\2713  ';
+}
+
+.pnl-file {
+	margin-top: 0.25rem;
+	font-size: 0.8125rem;
+	color: var(--pnl-soft);
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+/* --- Memory Workspace ----------------------------------------------------- */
+
+.pnl-memory-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.625rem 1rem;
+	padding: 0.75rem 1rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
+	margin-bottom: 1rem;
+}
+
+.pnl-memory-setup {
+	max-width: 68rem;
+	margin-inline: auto;
+}
+
+.pnl-memory-setup-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 1.25rem;
+	align-items: start;
+}
+
+@container pnl (min-width: 52rem) {
+	.pnl-memory-setup-grid {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: 1.5rem;
+	}
+}
+
+.pnl-memory-card {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+}
+
+.pnl-memory-block + .pnl-memory-block {
+	margin-top: 1rem;
+	padding-top: 1rem;
+	border-top: 1px solid var(--pnl-line);
+}
+
+.pnl-memory-split {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 1.25rem;
+	align-items: start;
+}
+
+@container pnl (min-width: 58rem) {
+	.pnl-memory-split {
+		grid-template-columns: minmax(0, 1.35fr) minmax(20rem, 1fr);
+		gap: 1.5rem;
+	}
+}
+
+.pnl-memory-inspector {
+	position: sticky;
+	top: 1rem;
+}
+
+.pnl-memory-remember {
 	display: flex;
 	align-items: center;
-	gap: 0.125rem;
+	gap: 0.5rem;
+	padding: 0.4rem 0.45rem 0.4rem 0.75rem;
+	border: 1px solid var(--pnl-line-strong);
+	border-radius: var(--pnl-radius-card);
+	background: var(--pnl-surface);
+	margin-bottom: 1.25rem;
 }
 
-.pnl-icon {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 2rem;
-	height: 2rem;
-	border-radius: 0.375rem;
-	color: var(--pnl-soft, var(--text-main));
+.pnl-memory-remember:focus-within {
+	border-color: var(--accent-color);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 18%, transparent);
 }
 
-.pnl-icon:hover:not(:disabled) {
-	background: var(--bg-hover);
-	color: var(--text-main);
+.pnl-memory-remember .pnl-field {
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	padding: 0.25rem 0;
 }
 
-.pnl-icon:disabled {
-	opacity: 0.35;
-	cursor: default;
-}
-
-/* --- History --------------------------------------------------------------- */
+/* --- History Timeline ----------------------------------------------------- */
 
 .pnl-toolbar {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.5rem 0.75rem;
-	margin-bottom: 1.25rem;
+	margin-bottom: 1.125rem;
 }
 
 .pnl-log > summary {
 	display: grid;
-	grid-template-columns: 9rem minmax(0, 1fr) auto;
+	grid-template-columns: 9.5rem minmax(0, 1fr) auto;
 	grid-template-areas: 'outcome ask when';
 	align-items: baseline;
 	gap: 0.125rem 0.875rem;
-	padding: 0.625rem 0.25rem;
-	border-radius: 0.375rem;
+	padding: 0.65rem 0.5rem;
+	border-radius: var(--pnl-radius-ctrl);
 	list-style: none;
 	cursor: pointer;
+	transition: background-color 120ms;
 }
 
 .pnl-log > summary::-webkit-details-marker {
@@ -1145,16 +2078,16 @@ button.pnl-agent:hover {
 }
 
 .pnl-log > summary:hover {
-	background: var(--bg-hover);
+	background: var(--pnl-surface-hover);
 }
 
 .pnl-log-outcome {
 	grid-area: outcome;
 	display: flex;
-	align-items: baseline;
-	gap: 0.5rem;
-	font-size: 0.8125rem;
-	font-weight: 500;
+	align-items: center;
+	gap: 0.45rem;
+	font-size: 0.78rem;
+	font-weight: 600;
 }
 
 .pnl-log-outcome .pnl-dot {
@@ -1179,62 +2112,71 @@ button.pnl-agent:hover {
 }
 
 .pnl-day + .pnl-day {
-	margin-top: 1.25rem;
+	margin-top: 1.375rem;
 }
 
 .pnl-day > h3 {
-	padding: 0 0.25rem;
-	font-size: 0.8125rem;
-	color: var(--pnl-soft);
+	padding: 0 0.5rem 0.35rem;
+	font-size: 0.75rem;
+	font-weight: 650;
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	color: var(--pnl-dim);
 }
 
 .pnl-log-body {
 	display: grid;
-	gap: 0.625rem;
-	padding: 0.125rem 0.25rem 1rem 10.125rem;
+	gap: 0.75rem;
+	padding: 0.75rem 1rem 1rem;
+	margin: 0.25rem 0.5rem 0.75rem;
+	border: 1px solid var(--pnl-line);
+	border-radius: 10px;
+	background: var(--pnl-surface);
 }
 
-@container pnl (max-width: 38rem) {
-	.pnl-page {
-		padding: 1rem 1rem 3rem;
-	}
+/* --- Loading Skeletons ---------------------------------------------------- */
 
-	.pnl-composer {
-		padding: 0.5rem 1rem 0.75rem;
-	}
+.pnl-loading {
+	display: grid;
+	gap: 1.25rem;
+}
 
-	.pnl .pnl-tab,
-	.pnl .pnl-btn,
-	.pnl .pnl-line,
-	.pnl .pnl-field,
-	.pnl-who > summary {
-		min-height: 44px;
-	}
+.pnl-ghost {
+	height: 2.5rem;
+	border-radius: 10px;
+	background: var(--pnl-surface);
+	border: 1px solid var(--pnl-line);
+}
 
-	/* One more, because the line under the tabs covers the last pixel. */
-	.pnl .pnl-tab {
-		min-height: 45px;
-	}
+.pnl-ghost[data-shape='card'] {
+	height: 8.5rem;
+}
 
-	.pnl-log > summary {
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-areas: 'outcome when' 'ask ask';
-	}
-
-	.pnl-log-body {
-		padding-left: 0.25rem;
-	}
-
-	.pnl-log-ask .pnl-truncate {
-		white-space: normal;
+@media (prefers-reduced-motion: no-preference) {
+	.pnl-ghost {
+		animation: pnl-breathe 1.6s ease-in-out infinite alternate;
 	}
 }
 
-/* --- Dialog bodies --------------------------------------------------------- */
+@keyframes pnl-breathe {
+	to {
+		opacity: 0.45;
+	}
+}
+
+.pnl-kbd-hint {
+	display: none;
+}
+
+@container pnl (min-width: 38rem) {
+	.pnl-kbd-hint {
+		display: inline;
+	}
+}
+
+/* --- Dialogs -------------------------------------------------------------- */
 
 .pnl-dialog {
-	--pnl-soft: color-mix(in srgb, var(--text-main) 74%, var(--bg-sidebar));
-	--pnl-line: color-mix(in srgb, var(--border) 80%, transparent);
 	color: var(--text-main);
 	font-size: 0.875rem;
 	line-height: 1.5;
@@ -1253,7 +2195,6 @@ button.pnl-agent:hover {
 	margin-top: 1.25rem;
 }
 
-/* The form and what it amounts to, side by side where there is room for both. */
 .pnl-editor {
 	display: grid;
 	gap: 1.25rem;
@@ -1296,13 +2237,146 @@ button.pnl-agent:hover {
 	margin-left: 1.625rem;
 }
 
-/* Fingers need more room than a pointer. Pixels, because the root font size is
-   the user's and a target must not shrink with it. The doubled class outranks
-   Studio's smaller phone default for these buttons. */
+/* --- Narrow / Mobile Container Queries (390px clean) ---------------------- */
+
+@container pnl (max-width: 38rem) {
+	.pnl-header {
+		position: static;
+		backdrop-filter: none;
+		padding: 0.75rem 1rem 0;
+	}
+
+	.pnl-page-body {
+		padding: 1rem 1rem 2.5rem;
+	}
+
+	.pnl-composer {
+		padding: 0.5rem 0.875rem 0.75rem;
+	}
+
+	.pnl-status {
+		align-items: flex-start;
+		gap: 0.45rem;
+	}
+
+	.pnl-status-text {
+		flex: 1 1 100%;
+	}
+
+	.pnl-status h2 {
+		font-size: 1.05rem;
+	}
+
+	.pnl-status-controls {
+		width: 100%;
+	}
+
+	.pnl-btn.pnl-tools-toggle {
+		display: inline-flex;
+	}
+
+	.pnl-tools:not([data-open]) {
+		display: none;
+	}
+
+	.pnl-tools {
+		flex-basis: 100%;
+	}
+
+	.pnl-mode-switch {
+		width: 100%;
+	}
+
+	.pnl-mode-btn {
+		flex: 1 1 auto;
+		min-height: 36px;
+		padding: 0 0.5rem;
+	}
+
+	.pnl-pulse-strip {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.25rem;
+		margin-top: 0.55rem;
+		padding: 0.3rem;
+	}
+
+	.pnl-pulse-btn {
+		min-height: 34px;
+		padding: 0.15rem 0.5rem;
+	}
+
+	.pnl-pulse-spacer,
+	.pnl-pulse-fresh {
+		display: none;
+	}
+
+	.pnl-roll-compact {
+		display: none;
+	}
+
+	.pnl .pnl-tab,
+	.pnl .pnl-btn,
+	.pnl .pnl-preset,
+	.pnl .pnl-source-chip,
+	.pnl .pnl-line,
+	.pnl .pnl-field,
+	.pnl-who > summary {
+		min-height: 44px;
+	}
+
+	.pnl .pnl-tab {
+		min-height: 44px;
+	}
+
+	.pnl-line {
+		flex-wrap: wrap;
+	}
+
+	.pnl-line > strong {
+		max-width: 100%;
+	}
+
+	.pnl-log > summary {
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas: 'outcome when' 'ask ask';
+	}
+
+	.pnl-log-body {
+		margin-inline: 0;
+		padding: 0.75rem;
+	}
+
+	.pnl-log-ask .pnl-truncate {
+		white-space: normal;
+	}
+
+	.pnl-away,
+	.pnl-offer {
+		flex-wrap: wrap;
+	}
+
+	.pnl-start-hero {
+		padding: 1rem;
+	}
+
+	.pnl-lead {
+		font-size: 1.15rem;
+	}
+
+	.pnl-card {
+		padding: 0.875rem;
+	}
+}
+
+/* Mobile Web Desktop Touch Targets */
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 	:is(.pnl.pnl, .pnl-dialog.pnl-dialog)
 		:is(
 			.pnl-btn,
+			.pnl-preset,
+			.pnl-mode-btn,
+			.pnl-source-chip,
 			.pnl-tab,
 			.pnl-agent,
 			.pnl-field,
@@ -1329,32 +2403,27 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 		min-width: 44px;
 	}
 
-	/* The room for the finger overlaps the lines around it instead of pushing them away. */
 	.pnl-link {
 		margin-block: -7px;
 		padding-block: 12px;
 	}
 
-	/* The shared dialog frame brings smaller buttons. */
 	.pnl-dialog.pnl-dialog [role='dialog'] button,
 	[role='dialog']:has(.pnl-dialog) button[aria-label='Close modal'] {
 		min-width: 44px !important;
 		min-height: 44px !important;
 	}
 
-	/* The search box brings its own padding, so only the field inside can grow. */
 	.pnl-toolbar input {
 		min-height: 44px;
 		margin-block: -0.25rem;
 	}
 
-	/* The box sits near the screen edge, so the row reaches out to it. */
 	:is(.pnl.pnl, .pnl-dialog) .pnl-check:not(.pnl-card) {
 		margin-left: -14px;
 		padding: 12px 0 12px 14px;
 	}
 
-	/* The switch keeps its size; only the area that takes a tap grows. */
 	.pnl [role='switch'] {
 		position: relative;
 	}
@@ -1365,127 +2434,16 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
 		inset: -13px -6px;
 	}
 
-	/* Safari zooms the page into any smaller field. */
 	:is(.pnl, .pnl-dialog) .pnl-field {
 		font-size: 16px;
 	}
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.pnl-btn {
+	.pnl-btn,
+	.pnl-dot,
+	.pnl-progress-fill {
 		transition: none;
+		animation: none;
 	}
-}
-
-.pnl-chain[hidden] {
-	display: none;
-}
-
-/* --- Mission Control pills & fleet strip ---------------------------------- */
-
-.pnl-work:has(.pnl-work-head) {
-	display: flex;
-	flex-direction: column;
-	gap: 0.2rem;
-}
-
-.pnl-work:has(.pnl-work-head) > span,
-.pnl-work:has(.pnl-work-head) > small {
-	white-space: normal;
-	overflow: visible;
-	text-overflow: unset;
-}
-
-.pnl-work-head {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 0.375rem 0.5rem;
-	min-width: 0;
-}
-
-.pnl-goal .pnl-card-head {
-	flex-wrap: wrap;
-}
-
-.pnl-pill {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	max-width: 100%;
-	padding: 0.0625rem 0.45rem;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	font-size: max(0.6875rem, 11px);
-	font-weight: 600;
-	line-height: 1.35;
-	color: var(--text-main);
-	background: color-mix(in srgb, var(--text-main) 6%, var(--bg-main));
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.pnl-pill-muted {
-	font-weight: 500;
-	color: var(--pnl-soft);
-}
-
-.pnl-pill[data-tone='on'] {
-	border-color: color-mix(in srgb, var(--success) 45%, var(--border));
-	color: color-mix(in srgb, var(--success) 75%, var(--text-main));
-	background: color-mix(in srgb, var(--success) 12%, var(--bg-main));
-}
-
-.pnl-pill[data-tone='warn'] {
-	border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
-	color: var(--pnl-warn);
-	background: color-mix(in srgb, var(--warning) 12%, var(--bg-main));
-}
-
-.pnl-pill[data-tone='bad'] {
-	border-color: color-mix(in srgb, var(--error) 50%, var(--border));
-	color: var(--pnl-bad);
-	background: color-mix(in srgb, var(--error) 12%, var(--bg-main));
-}
-
-.pnl-kbd-hint {
-	display: none;
-}
-
-.pnl-only > li[tabindex='-1']:focus:not(:focus-visible) {
-	outline: none;
-}
-
-@container pnl (min-width: 38rem) {
-	.pnl-kbd-hint {
-		display: inline;
-	}
-}
-
-.pnl-goal-tasks {
-	display: flex;
-	flex-direction: column;
-	gap: 0.45rem;
-	margin: 0.625rem 0 0;
-	padding: 0;
-	list-style: none;
-}
-
-.pnl-goal-task {
-	display: flex;
-	align-items: baseline;
-	gap: 0.5rem;
-	min-width: 0;
-}
-
-.pnl-goal-task-title {
-	flex: 1 1 auto;
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-.pnl-goal-jump {
-	flex: none;
-	margin-left: auto;
 }

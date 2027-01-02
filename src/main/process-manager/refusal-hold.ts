@@ -44,6 +44,8 @@ interface Hold {
 	held: HeldEvent[];
 	refusal?: TurnRefusal;
 	providerSessionId?: string;
+	/** The attempt ran a tool. */
+	usedTools: boolean;
 }
 
 export class RefusalHolds {
@@ -63,6 +65,7 @@ export class RefusalHolds {
 			between: false,
 			cancelled: false,
 			held: [],
+			usedTools: false,
 		});
 	}
 
@@ -87,6 +90,7 @@ export class RefusalHolds {
 			// A session of another provider is none of this agent's to resume.
 			return !!target && target.provider !== hold.request.provider;
 		}
+		if (event === 'tool-execution') hold.usedTools = true;
 		// The turn started once, whatever number of processes it takes.
 		if (event === 'spawn') return hold.between || kind !== 'own';
 		if (!ENDING_EVENTS.has(event)) return false;
@@ -140,6 +144,7 @@ export class RefusalHolds {
 			hold.held = [];
 			hold.refusal = undefined;
 			hold.providerSessionId = undefined;
+			hold.usedTools = false;
 			let started = false;
 			try {
 				started = (await respawn(attempt)).success;
@@ -211,5 +216,10 @@ function describeEnding(hold: Hold): EndedAttempt {
 			!hold.held.some(([event]) => event === 'agent-error'),
 		stopped: outcome === 'interrupted',
 		sessionId: hold.providerSessionId,
+		reply: hold.held
+			.filter(([event]) => event === 'data')
+			.map(([, text]) => String(text))
+			.join(''),
+		usedTools: hold.usedTools,
 	};
 }

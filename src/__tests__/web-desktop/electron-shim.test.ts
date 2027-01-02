@@ -890,6 +890,31 @@ describe('web-desktop electron-shim bridge reconnect', () => {
 		expect(sessionStorage.getItem('maestro:web-desktop:uncertain-submission:v3')).toBeNull();
 	});
 
+	it('raises a banner for a lost Quick Chat message, not for a lost state request', async () => {
+		const lose = async (command: Record<string, unknown>) => {
+			document.getElementById('maestro-submission-notice')?.remove();
+			sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+			const socket = InertWebSocket.instances.at(-1)!;
+			socket.readyState = InertWebSocket.OPEN;
+			socket.emit('open');
+			socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'run-2', resumed: true }));
+			const call = ipcRenderer.invoke('quickChat:command', command);
+			const rejected = expect(call).rejects.toThrow('refused');
+			await Promise.resolve();
+			const { requestId } = JSON.parse(socket.sent.at(-1)!);
+			socket.emit(
+				'message',
+				frame({ type: 'bridge.response', requestId, ok: false, error: 'refused' })
+			);
+			await rejected;
+			return document.getElementById('maestro-submission-notice');
+		};
+		expect(await lose({ type: 'sync' })).toBeNull();
+		expect(await lose({ type: 'send', text: 'hi' })).not.toBeNull();
+		document.getElementById('maestro-submission-notice')?.remove();
+		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');
+	});
+
 	it('restores state after a lost autosave acknowledgement without a submission banner', async () => {
 		document.getElementById('maestro-submission-notice')?.remove();
 		sessionStorage.removeItem('maestro:web-desktop:uncertain-submission:v3');

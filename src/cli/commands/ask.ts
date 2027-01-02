@@ -19,6 +19,9 @@
 // (its consult tab and name), as the caller's own identity does; `--with-context`
 // forwards a LOCAL transcript the host cannot read, so it is refused there rather
 // than dropped.
+//
+// An agent on a linked computer (`src/shared/agentLinks.ts`) is asked through the
+// desktop here, which holds the link.
 
 import { getSessionById, resolveAgentId } from '../services/storage';
 import {
@@ -28,13 +31,18 @@ import {
 import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
 import * as os from 'os';
 import { readCallerIdentity } from '../../shared/agentDelegation';
+import type { ConsultChain } from '../../shared/consultBudget';
 import { admitCliConsult } from '../services/consult-budget-guard';
 import { ExitCode, exitWith } from '../exit-codes';
+import { AGENT_LINK_ERROR_CODE, type LinkedRosterAgent } from '../../shared/agentLinks';
+import { callLinkedAgent, isAgentNotFound, resolveLinkedAgent } from '../services/linked-agents';
 import { buildRemoteAskerKey, CROSS_AGENT_ASK_TAB_ID } from '../../shared/crossAgentTypes';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import {
 	PeerResolveError,
 	peerErrorCode,
+	hostedTurnPeerRefusal,
+	isKnownPeer,
 	liftedPeerTarget,
 	routeAgentTarget,
 	withPeerAgent,
@@ -75,14 +83,17 @@ const MAX_TIMEOUT_SECONDS = 3600;
  */
 const CLIENT_TIMEOUT_GRACE_MS = 15_000;
 
-interface AskResponse {
-	type: string;
+interface AskAnswer {
 	success: boolean;
 	answer?: string;
 	error?: string;
 	canceled?: boolean;
 	targetAgentName?: string;
 	targetTabId?: string;
+}
+
+interface AskResponse extends AskAnswer {
+	type: string;
 }
 
 export async function ask(agentId: string, question: string, options: AskOptions): Promise<void> {
@@ -165,7 +176,8 @@ export async function ask(agentId: string, question: string, options: AskOptions
 				}
 			: {};
 		// A peer consult spends from this machine's chain like a local one, once the
-		// asker resolved. The chain id is not forwarded: the host keeps its own ledger.
+		// asker resolved, and the chain travels with the question. The host counts it in its own
+		// ledger, so two hosts that keep asking each other stay in one chain and stop at its budget.
 		const peerAdmission = admitCliConsult();
 		if (!peerAdmission.allowed) {
 			fail(peerAdmission.message, { code: peerAdmission.code });
@@ -173,9 +185,16 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		}
 		try {
 			await withPeerAgent(target, ({ agent, peer, withBridge }) =>
-				consult(withBridge, agent.id, question, askerFields, peerTimeoutMs, options, fail, {
-					peer,
-				})
+				consult(
+					withBridge,
+					agent.id,
+					question,
+					{ ...askerFields, consultChain: peerAdmission.chain },
+					peerTimeoutMs,
+					options,
+					fail,
+					{ peer }
+				)
 			);
 		} catch (error) {
 			if (!(error instanceof PeerResolveError)) throw error;
@@ -187,10 +206,58 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		}
 	};
 
+	// An agent on a linked computer: the desktop here carries the question over the link. False when
+	// no live link shares such an agent, so the caller reports its own miss.
+	const askOnLink = async (ref = agentId, linkId?: string): Promise<boolean> => {
+		const target = await resolveLinkedAgent(ref, linkId);
+		if (!target) return false;
+		if (typeof target === 'string') {
+			fail(target, { code: AGENT_LINK_ERROR_CODE });
+			return true;
+		}
+		const localOnly = sideQuestion ? '--btw' : options.withContext ? '--with-context' : undefined;
+		if (localOnly) {
+			fail(
+				`${localOnly} cannot reach ${target.name} on the linked computer ${target.computer}. Ask without it.`,
+				{},
+				ExitCode.InvalidUsage
+			);
+			return true;
+		}
+		const timeoutMs = parseTimeoutMs(options.timeout);
+		if (timeoutMs === null) {
+			fail(timeoutError);
+			return true;
+		}
+		let fromAgentId: string | undefined;
+		if (options.from !== undefined) {
+			try {
+				fromAgentId = resolveAgentId(options.from);
+			} catch (error) {
+				fail(`--from: ${error instanceof Error ? error.message : String(error)}`);
+				return true;
+			}
+		}
+		// Spent here, like any consult, and carried along: the other computer counts the chain too.
+		const admission = admitCliConsult();
+		if (!admission.allowed) {
+			fail(admission.message, { code: admission.code });
+			return true;
+		}
+		await reportAnswer(
+			() => askLinkedAgent(target, question, admission.chain, timeoutMs, fromAgentId),
+			target.id,
+			options,
+			fail,
+			{ computer: target.computer }
+		);
+		return true;
+	};
+
 	const route = routeAgentTarget(agentId);
 	if (route.kind === 'peer') {
-		// A hosted agent's turn cannot reach back to a conductor's machine.
-		const offHost = hostedTurnTargetRefusal(agentId, process.env);
+		if (!isKnownPeer(route.target) && (await askOnLink())) return;
+		const offHost = hostedTurnPeerRefusal(agentId, route.target, process.env);
 		if (offHost) {
 			fail(offHost, { code: TARGET_OFF_HOST_CODE });
 			return;
@@ -202,6 +269,7 @@ export async function ask(agentId: string, question: string, options: AskOptions
 	try {
 		targetSessionId = resolveAgentId(agentId);
 	} catch (error) {
+		if (isAgentNotFound(error) && (await askOnLink())) return;
 		const offHost = hostedTurnTargetRefusal(agentId, process.env);
 		if (offHost) fail(offHost, { code: TARGET_OFF_HOST_CODE });
 		else fail(error instanceof Error ? error.message : String(error));
@@ -216,7 +284,14 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		fail(error.message, { code: peerErrorCode(error.code) }, error.exitCode);
 		return;
 	}
-	if (hostRoute) return askOnPeer(hostRoute);
+	if (hostRoute) {
+		// A paired computer has no SSH remote for the peer route. Its agent link is the way there.
+		const { remoteId, agent: hostedId } = hostRoute;
+		if (remoteId && !isKnownPeer({ ...hostRoute, peer: remoteId })) {
+			if (await askOnLink(hostedId, remoteId)) return;
+		}
+		return askOnPeer(hostRoute);
+	}
 
 	const caller = readCallerIdentity(process.env);
 	let fromSessionId: string | undefined;
@@ -300,23 +375,57 @@ async function consult(
 	fail: (message: string) => void,
 	extra: Record<string, unknown> = {}
 ): Promise<void> {
+	await reportAnswer(
+		() =>
+			run(async (client) =>
+				client.sendCommand<AskResponse>(
+					{
+						type: 'cross_agent_ask',
+						sessionId: targetSessionId,
+						question,
+						...fromFields,
+						withContext: options.withContext === true,
+						...(options.btw === true ? { sideQuestion: true } : {}),
+						...(options.tab ? { targetTabId: options.tab } : {}),
+						timeoutMs,
+					},
+					'cross_agent_ask_result',
+					timeoutMs + CLIENT_TIMEOUT_GRACE_MS
+				)
+			),
+		targetSessionId,
+		options,
+		fail,
+		extra
+	);
+}
+
+/** Ask an agent on a linked computer. Its outcome carries the fields of a local consult. */
+async function askLinkedAgent(
+	target: LinkedRosterAgent,
+	question: string,
+	consultChain: ConsultChain,
+	timeoutMs: number,
+	fromAgentId: string | undefined
+): Promise<AskAnswer> {
+	const { tabId, ...outcome } = await callLinkedAgent(
+		target,
+		{ op: 'ask', text: question, consultChain, timeoutMs },
+		fromAgentId
+	);
+	return { ...outcome, ...(tabId ? { targetTabId: tabId } : {}) };
+}
+
+/** Wait for one consult and print how it ended, wherever the agent answered. */
+async function reportAnswer(
+	answerOf: () => Promise<AskAnswer>,
+	targetSessionId: string,
+	options: AskOptions,
+	fail: (message: string) => void,
+	extra: Record<string, unknown>
+): Promise<void> {
 	try {
-		const result = await run(async (client) =>
-			client.sendCommand<AskResponse>(
-				{
-					type: 'cross_agent_ask',
-					sessionId: targetSessionId,
-					question,
-					...fromFields,
-					withContext: options.withContext === true,
-					...(options.btw === true ? { sideQuestion: true } : {}),
-					...(options.tab ? { targetTabId: options.tab } : {}),
-					timeoutMs,
-				},
-				'cross_agent_ask_result',
-				timeoutMs + CLIENT_TIMEOUT_GRACE_MS
-			)
-		);
+		const result = await answerOf();
 
 		if (options.json) {
 			console.log(

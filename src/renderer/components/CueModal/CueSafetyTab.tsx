@@ -2,9 +2,10 @@
  * CueSafetyTab - the reference page for Cue's safety rules. Nothing here waits
  * for an answer: what Cue holds for the user is on the Dashboard.
  *
- * 1. Limits: the boundary preset and the numbers it sets.
- * 2. Overrides in effect: the rules you waived, each with a Revoke.
- * 3. History: the policy audit trail, folded away (`CueSafetyAuditTrail`).
+ * 1. Findings: what the rules say about the saved pipelines (`CueSafetyFindings`).
+ * 2. Limits: the boundary preset and the numbers it sets.
+ * 3. Overrides in effect: the rules you waived, each with a Revoke.
+ * 4. History: the policy audit trail, folded away (`CueSafetyAuditTrail`).
  *
  * States: fixed-height loading skeleton (zero layout shift), an error card with
  * Retry (never fakes "0 overrides" on a failed read), enterprise ceiling locks,
@@ -23,7 +24,6 @@ import {
 	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
 	formatCueDailyUsdCap,
 	getCueBoundaryPresetConfig,
-	getCuePolicyRule,
 } from '../../../shared/cue/policy-registry';
 import { DEFAULT_CUE_SETTINGS } from '../../../shared/cue/contracts';
 import { summarizeCueScreen, type CueScreenStatus } from '../../../shared/cue/screen-status';
@@ -36,7 +36,7 @@ import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { Spinner } from '../ui/Spinner';
 import { ConfirmModal } from '../ConfirmModal';
-import { formatRemainingTtl, shortHash } from './policy/policyUiHelpers';
+import { cuePolicyTitle, formatRemainingTtl, shortHash } from './policy/policyUiHelpers';
 import { CueSafetyAuditTrail } from './safety/CueSafetyAuditTrail';
 import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner } from './shared';
 
@@ -62,11 +62,6 @@ const PRESET_HINTS: Record<CueConcreteBoundaryPreset, string> = {
  */
 function customPresetHint(highestPresetLabel: string): string {
 	return `Starts from the ${highestPresetLabel} limits, the highest you may use. Set your own in Settings or cue.yaml.`;
-}
-
-/** The rule's plain title, falling back to its id for a rule this build does not know. */
-function cuePolicyTitle(policyId: string): string {
-	return getCuePolicyRule(policyId)?.title ?? policyId;
 }
 
 export interface CueSafetyTabProps {
@@ -95,6 +90,8 @@ export interface CueSafetyTabProps {
 	auditSearchQuery?: string;
 	setAuditSearchQuery?: (query: string) => void;
 	auditSearchInputRef?: React.RefObject<HTMLInputElement>;
+	/** The Findings section (`CueSafetyFindings`), fed by CueModal's graph data. */
+	findings?: React.ReactNode;
 	/** Test/caller override for `isWebDesktop()`. */
 	webDesktopOverride?: boolean;
 }
@@ -163,6 +160,7 @@ function CueSafetyTabInner({
 	auditSearchQuery,
 	setAuditSearchQuery,
 	auditSearchInputRef,
+	findings,
 	webDesktopOverride,
 }: CueSafetyTabProps) {
 	const [confirmRevertAll, setConfirmRevertAll] = useState(false);
@@ -360,6 +358,8 @@ function CueSafetyTabInner({
 					bulk revocations.
 				</CueStatusBanner>
 			)}
+
+			{findings}
 
 			{/* Limits */}
 			<section className="space-y-3" aria-label="Limits">

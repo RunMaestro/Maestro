@@ -17,7 +17,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'list models': ['maestro-cli list models'],
 	'tab refusals list': ['maestro-cli tab refusals list --agent <agent-id>'],
 	'tab refusals preview': ['maestro-cli tab refusals preview --agent <agent-id> --json'],
-	'tab refusals ask': ['maestro-cli tab refusals ask <step-id> --agent <agent-id>'],
+	'tab refusals ask': [
+		'maestro-cli tab refusals ask <step-id> --agent <agent-id>',
+		'maestro-cli tab refusals ask <step-id> --tab <tab-id> --if-latest --note "Text me the result"',
+	],
 	'tab refusals dismiss': ['maestro-cli tab refusals dismiss <step-id> --agent <agent-id>'],
 	'tab pins list': ['maestro-cli tab pins list --agent <agent-id>'],
 	'tab pins add': ['maestro-cli tab pins add <message-id> --agent <agent-id>'],
@@ -322,6 +325,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'show playbook': ['maestro-cli show playbook <playbook-id>'],
 	'duplicate-agent': ['maestro-cli duplicate-agent <agent-id> --background'],
 	interrupt: ['maestro-cli interrupt <agent-id> --tab active'],
+	'clear-error': ['maestro-cli clear-error <agent-id>'],
 	'live status': ['maestro-cli live status --json'],
 	'live on': ['maestro-cli live on --background'],
 	'live off': ['maestro-cli live off --background'],
@@ -335,6 +339,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'goal-run': [
 		'maestro-cli goal-run <agent-id> "Make the build pass" --exit-criteria "npm test exits 0" --max-iterations 5',
 	],
+	'goal-verify': ['maestro-cli goal-verify <agent-id> "npm test"'],
 	'run-doc': ['maestro-cli run-doc ./tasks.md --agent <agent-id> --wait'],
 	'clean playbooks': ['maestro-cli clean playbooks --dry-run'],
 	send: [
@@ -349,7 +354,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	ask: ['maestro-cli ask <agent-id> "Which module owns retries?" --from <your-agent-id>'],
 
 	// Execution queue
-	'queue list': ['maestro-cli queue list --agent <agent-id>'],
+	'queue list': [
+		'maestro-cli queue list --agent <agent-id>',
+		'maestro-cli queue list --filter "release notes"',
+	],
 	'queue remove': ['maestro-cli queue remove <item-id> --agent <agent-id>'],
 	'queue steer': ['maestro-cli queue steer <item-id> --agent <agent-id>'],
 
@@ -403,7 +411,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
 	'account list': ['maestro-cli account list --agent <agent-id>'],
 	'account switch': ['maestro-cli account switch --agent <agent-id> --to <account-key>'],
-	'account hosts': ['maestro-cli account hosts --check'],
+	'account hosts': ['maestro-cli account hosts --check', 'maestro-cli account hosts --find'],
 	'account host-add': [
 		'maestro-cli account host-add --provider claude-code --account .claude-work --host devbox',
 	],
@@ -755,6 +763,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli computer-history query --since 30m --kind text --grep "invoice"',
 	],
 	'computer-history apps': ['maestro-cli computer-history apps --since 1d'],
+	'computer-history overview': ['maestro-cli computer-history overview --since 1w'],
 	'computer-history digests': ['maestro-cli computer-history digests --since 1d --kind 6h'],
 	'computer-history pause': ['maestro-cli computer-history pause --for 2h'],
 	'computer-history resume': ['maestro-cli computer-history resume'],
@@ -843,6 +852,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli voice listen-mode wake-word',
 		'maestro-cli voice listen-mode open',
 	],
+	'voice force-send': [
+		'maestro-cli voice force-send on',
+		'maestro-cli voice force-send off --json',
+	],
 	'voice dictate': ['maestro-cli voice dictate on', 'maestro-cli voice dictate off --json'],
 	'voice send': ['maestro-cli voice send'],
 	'voice stop-reply': ['maestro-cli voice stop-reply'],
@@ -925,8 +938,17 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli models map',
 		'maestro-cli models map housekeeping local:<model-id>',
 		'maestro-cli models map agent provider:claude-code:sonnet',
-		'maestro-cli models map refusal provider:codex',
 	],
+	'models refusal list': ['maestro-cli models refusal list --json'],
+	'models refusal add': [
+		'maestro-cli models refusal add provider:codex',
+		'maestro-cli models refusal add endpoint:<endpoint>:<model> --at 1',
+	],
+	'models refusal remove': [
+		'maestro-cli models refusal remove 2',
+		'maestro-cli models refusal remove provider:codex',
+	],
+	'models refusal move': ['maestro-cli models refusal move provider:codex 1'],
 	'models run': [
 		'maestro-cli models run <task-id> --input "Name this tab: fix the login redirect"',
 		'maestro-cli models run git-drafts --cwd ~/code/api --base main',
@@ -1104,6 +1126,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'stats-query': [
 		'maestro-cli stats-query "SELECT agent_id, COUNT(*) FROM query_events WHERE start_time > ? GROUP BY agent_id" --param 1760000000000',
 	],
+	'stats-season': ['maestro-cli stats-season --json'],
 	'stats-delegation': ['maestro-cli stats-delegation --range month --json'],
 	'stats-cue': ['maestro-cli stats-cue --range week --json'],
 	'stats-plan-usage': ['maestro-cli stats-plan-usage --provider claude --json'],
@@ -1126,6 +1149,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'browser-viewport': [
 		'maestro-cli browser-viewport browser:1 phone --agent <agent-id>',
 		'maestro-cli browser-viewport browser:1 --json',
+	],
+	'browser-tunnel': [
+		'maestro-cli browser-tunnel --agent <agent-id> --json',
+		'maestro-cli browser-tunnel --agent <agent-id> --retry',
 	],
 	'file-review list': ['maestro-cli file-review list src/app.ts --agent <agent-id> --json'],
 	'file-review add': [
@@ -1213,6 +1240,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'shell stop': ['maestro-cli shell stop <agent-id> <run-id>'],
 	'drafts list': ['maestro-cli drafts list --json'],
 	'drafts edit': ['maestro-cli drafts edit <tab-id> "Rerun the failing test" --agent <agent-id>'],
+	'drafts attach': [
+		'maestro-cli drafts attach <tab-id> ./screenshot.png --agent <agent-id> --placement temporary',
+	],
 	'drafts send': [
 		'maestro-cli drafts send <tab-id>',
 		'maestro-cli drafts send --all --agent <agent-id>',
@@ -1285,6 +1315,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'leaderboard-standing': ['maestro-cli leaderboard-standing --json'],
 	'achievement-card': ['maestro-cli achievement-card --output ~/Desktop/achievements.png'],
 	'federation paired': ['maestro-cli federation paired --json'],
+	'federation devices': ['maestro-cli federation devices --json'],
+	'federation network-access': ['maestro-cli federation network-access <device-id> off'],
+	'federation links': ['maestro-cli federation links --json'],
+	'federation link-agents': ['maestro-cli federation link-agents <computer-id> off'],
 	'federation unpair': ['maestro-cli federation unpair <station-id>'],
 	'federation providers': ['maestro-cli federation providers <peer>'],
 	'federation models': ['maestro-cli federation models <peer> claude-code'],
@@ -1301,6 +1335,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli live tunnel-config --hostname maestro.example.com --token-file ./tunnel-token',
 		'maestro-cli live tunnel-config --clear',
 	],
+	'live disconnect-all': ['maestro-cli live disconnect-all'],
 	'live stable-link': ['maestro-cli live stable-link on'],
 	'live https': ['maestro-cli live https on --port 8443'],
 };

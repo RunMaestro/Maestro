@@ -8,7 +8,8 @@
  */
 
 import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
-import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentMetadata';
+import { AGENT_AUTOSELECT_ORDER } from '../../shared/agentMetadata';
+import { providerHandoffHeader } from '../../shared/maestro-lib/translation/plain-text';
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
 import { humanizeDuration } from '../../shared/duration';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
@@ -433,11 +434,6 @@ export function groupConversationsByProject(
 		return a.name.localeCompare(b.name);
 	});
 	return result;
-}
-
-/** The line that opens a conversation handed from one provider to another as plain text. */
-export function providerHandoffHeader(fromProvider: ToolType, toProvider: ToolType): string {
-	return `[Conversation handoff from ${getAgentDisplayName(fromProvider)} to ${getAgentDisplayName(toProvider)}. Continue seamlessly from the prior turns below.]`;
 }
 
 /**

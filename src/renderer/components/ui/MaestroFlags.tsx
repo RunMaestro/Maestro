@@ -1,9 +1,8 @@
 /**
  * MaestroFlags - Texas + American flag pair marking Maestro's origin.
  *
- * Shared between the About modal and the Settings → About tab so the
- * flag SVGs live in exactly one place. The Texas flag links to the
- * saloon where Maestro was born.
+ * Shown in the Settings → About tab. The Texas flag links to the saloon
+ * where Maestro was born.
  */
 
 import { openInSystemBrowser } from '../../utils/openUrl';

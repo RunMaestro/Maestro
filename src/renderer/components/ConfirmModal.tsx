@@ -101,6 +101,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 	}, [alternative, onClose]);
 
 	const iconColor = destructive ? theme.colors.error : theme.colors.warning;
+	const HeaderIcon = destructive ? Trash2 : AlertTriangle;
 
 	return (
 		<Modal
@@ -108,7 +109,7 @@ export const ConfirmModal = memo(function ConfirmModal({
 			title={title}
 			priority={MODAL_PRIORITIES.CONFIRM}
 			onClose={onClose}
-			headerIcon={headerIcon ?? <Trash2 className="w-4 h-4" style={{ color: iconColor }} />}
+			headerIcon={headerIcon ?? <HeaderIcon className="w-4 h-4" style={{ color: iconColor }} />}
 			width={width}
 			portal={portal}
 			zIndex={zIndex}

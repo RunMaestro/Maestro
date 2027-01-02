@@ -1,6 +1,6 @@
 /**
  * SegmentedControl - a horizontal row of mutually exclusive options rendered as
- * one joined pill bar (the "Sort by: [Name][Created][Queries]" control).
+ * one joined pill bar (the "Sort by [Name][Created][Queries]" control).
  *
  * Distinct from `RadioGroup`, which renders the same semantics as stacked list
  * rows for settings panes. This is the compact toolbar form: it belongs above a
@@ -78,6 +78,12 @@ export interface SegmentedControlProps<T extends string> {
 	/** `bar` (default) is the joined toolbar bar; `pills` is a track of filled pills. */
 	appearance?: SegmentedAppearance;
 	/**
+	 * Fill of the active pill. Defaults to the theme accent; pass a color only
+	 * when the surrounding surface gives "on" its own meaning, as `ToggleSwitch`
+	 * does. The `bar` look has no fill and ignores it.
+	 */
+	activeColor?: string;
+	/**
 	 * Fill the row: the segments share its width equally.
 	 *
 	 * Equal only while every label fits its share. A segment is never narrower
@@ -109,6 +115,7 @@ export function SegmentedControl<T extends string>({
 	ariaLabel,
 	testId,
 	appearance = 'bar',
+	activeColor,
 	stretch = false,
 	iconOnly = false,
 	asTabs = false,
@@ -116,16 +123,15 @@ export function SegmentedControl<T extends string>({
 	const pills = appearance === 'pills';
 	// Bars share the tabs' opaque tint and underline so the parent surface
 	// cannot change label contrast. Pills keep their solid accent fill.
-	const activeStyle = useMemo(
-		() =>
-			pills
-				? {
-						backgroundColor: theme.colors.accent,
-						color: readableTextOn(theme.colors.accentForeground, [theme.colors.accent]),
-					}
-				: modalTabStyle(theme.colors, true, theme.colors.bgMain),
-		[pills, theme.colors]
-	);
+	const activeStyle = useMemo(() => {
+		if (!pills) return modalTabStyle(theme.colors, true, theme.colors.bgMain);
+		const fill = activeColor ?? theme.colors.accent;
+		return {
+			backgroundColor: fill,
+			// `accentForeground` is chosen for the accent, not for another fill.
+			color: readableTextOn(activeColor ? '#000000' : theme.colors.accentForeground, [fill]),
+		};
+	}, [pills, activeColor, theme.colors]);
 	// A value that names none of the options is legal: a state the bar can show
 	// but not select (the Delegation Graph's `manual` layout). The first segment
 	// then takes the tab stop, so the bar stays reachable from the keyboard.

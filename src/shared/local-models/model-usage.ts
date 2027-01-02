@@ -34,6 +34,7 @@ import { isSystemOneRemoteEngineId } from './system-one-settings';
 import { systemOneEngineHost, systemOneEngineLabel } from './system-one';
 import type { SystemOneDecisionOutcome } from './system-one-ledger';
 import { POOL_ENDPOINT_ID, POOL_NAME } from './pool';
+import type { ProxyNetSavings } from './token-proxy-savings';
 
 /**
  * Where a source's model is:
@@ -473,6 +474,8 @@ export interface ModelUsageProxy {
 	/** The same request totals by stored provider route. Absent from an older desktop. */
 	byRoute?: ProxyRouteTotals[];
 	effectiveness?: ProxyEffectiveness;
+	/** What shortening saved in money, less the cache rewrites it caused. Absent from an older desktop. */
+	netSavings?: ProxyNetSavings;
 }
 
 export interface ModelUsage {

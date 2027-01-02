@@ -46,7 +46,12 @@ import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
 import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
 import { getLiveModeController } from './live-mode';
-import { HostPairingWindow } from '../lite/pairing/host-window';
+import { HostAccess } from '../lite/pairing/host-access';
+import type {
+	RemoteAccessAction,
+	RemoteAccessPayload,
+	RemoteAccessState,
+} from '../../shared/remoteDesktopAccess';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
@@ -66,6 +71,7 @@ import {
 import { captureException } from '../utils/sentry';
 import { WebSocketMessageHandler } from './handlers';
 import { handleACappellaSignalDisconnect } from './handlers/messageHandlers/acappellaSignal';
+import { handleDeviceSpeechDisconnect } from './handlers/messageHandlers/deviceSpeech';
 import { BroadcastService } from './services';
 import {
 	ApiRoutes,
@@ -90,9 +96,13 @@ import {
 } from './asset-compression';
 import { clearStaticRouteCaches } from './routes/staticRoutes';
 import { webLoginPreHandler } from './auth/web-login-hook';
+import { closeServerNow } from './close-now';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
+import { LiveSites } from '../live-site';
+import { openPublicAddress } from '../live-site/public-address';
+import { LIVE_SITE_HEADER } from '../live-site/rewrite';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { WizardRemoteAction, WizardRemoteResult } from '../../shared/wizardRemote';
 import type { BatchRunConfig } from '../../shared/types';
@@ -105,10 +115,13 @@ import {
 	isUnderPathPrefix,
 	plainClientError,
 	tokenlessFrameworkErrors,
+	redirectToWebsite,
 	tokenlessPathHook,
 } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 import { normalizeRenameTabResult, type RenameTabResult } from './types';
+import type { ConsultAgentParams } from './types';
+import type { ConsultChain } from '../../shared/consultBudget';
 import type { StarTabResult } from '../../shared/starTab';
 
 // Import shared types from canonical location
@@ -156,7 +169,7 @@ export interface WebServerOptions {
 export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
-	private litePairing = new HostPairingWindow();
+	private litePairing = new HostAccess();
 	private startedCloudflareTunnel = false;
 	private pendingTunnelStart: Promise<unknown> | null = null;
 	private getPairingParent: () => BrowserWindow | null = () => null;
@@ -227,11 +240,22 @@ export class WebServer {
 		};
 	}
 	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
-	async openLitePairing(parent: BrowserWindow): Promise<void> {
+	async openRemoteAccess(viewer: BrowserWindow): Promise<RemoteAccessState> {
 		if (!this.isRunning || !this.getRemoteHostStatus)
 			throw new Error('Existing Maestro server must be running');
 		const status = await this.getRemoteHostStatus();
-		await this.litePairing.open(parent, status.instanceId, this.buildLitePairingOptions(status));
+		return this.litePairing.open(viewer, status.instanceId, this.buildLitePairingOptions(status));
+	}
+	/** Run one of the host owner's pairing controls for a window that has them open. */
+	remoteAccessAction(
+		viewer: BrowserWindow,
+		action: RemoteAccessAction,
+		payload?: RemoteAccessPayload
+	): Promise<RemoteAccessState> {
+		return this.litePairing.act(viewer, action, payload);
+	}
+	closeRemoteAccess(viewer: BrowserWindow): void {
+		this.litePairing.closeControls(viewer);
 	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();
@@ -265,6 +289,15 @@ export class WebServer {
 	// Origins allowed besides the request's own host (the active tunnel URL).
 	// Read on every request so a tunnel started after the server is honored.
 	private getTrustedOrigins: () => readonly string[] = () => [];
+
+	/** Dev sites on this computer, shown live to this server's browser clients. */
+	private readonly liveSites = new LiveSites({
+		bindAddress: () => (this.lanAccess ? LAN_BIND_HOST : LOOPBACK_BIND_HOST),
+		https: () => this.https && { port: this.https.port, tls: this.https.certificate },
+		ownPorts: () => [this.port, ...(this.https ? [this.https.port] : [])],
+		isRunning: () => this.isRunning,
+		openPublicAddress,
+	});
 
 	// Local IP address for generating URLs (detected at startup, then kept
 	// current by the address watcher below - see onLocalAddressChanged).
@@ -626,7 +659,7 @@ export class WebServer {
 	newAITabWithPromptFromMain(
 		sessionId: string,
 		prompt: string,
-		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
+		placement: { hidden?: boolean; quietCompletion?: boolean; consultChain?: ConsultChain } = {}
 	): ReturnType<NonNullable<WebServerCallbacks['newAITabWithPrompt']>> {
 		return this.callbackRegistry.call(
 			'newAITabWithPrompt',
@@ -634,11 +667,26 @@ export class WebServer {
 			prompt,
 			true,
 			placement.hidden,
-			undefined, // consultChain
+			placement.consultChain,
 			undefined, // mentionRouting
 			undefined, // control
 			placement.quietCompletion
 		);
+	}
+
+	/** Consult an agent for an asker on a linked computer, as `maestro-cli ask` does for one here. */
+	consultAgentFromMain(
+		params: ConsultAgentParams
+	): ReturnType<NonNullable<WebServerCallbacks['consultAgent']>> {
+		return this.callbackRegistry.call('consultAgent', params);
+	}
+
+	/** The computers paired with this one, and this computer's owner to ask about them. */
+	get pairedComputers(): Pick<
+		HostAccess,
+		'federationDevices' | 'federationDevice' | 'setAgentLink' | 'askOwner'
+	> {
+		return this.litePairing;
 	}
 
 	requestStartAutoRun(
@@ -686,6 +734,12 @@ export class WebServer {
 	}
 
 	private async setupMiddleware(): Promise<void> {
+		// A live dev site never shows Maestro itself, under any port: the proxy gives
+		// the request an origin this server would accept (see live-site/index.ts).
+		this.server.addHook('onRequest', async (request, reply) => {
+			if (request.headers[LIVE_SITE_HEADER] !== undefined) return redirectToWebsite(reply);
+		});
+
 		// First, ahead of every hook that can answer: a request outside these
 		// prefixes is redirected to the website whatever it asked for, WebSocket
 		// upgrades included. A route outside them is unreachable until its prefix
@@ -947,6 +1001,7 @@ export class WebServer {
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
+				if (!client.cli && !client.federationPeer) client.liveSites = this.liveSites;
 				this.webClients.set(client.id, client);
 				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
@@ -956,6 +1011,7 @@ export class WebServer {
 				// session if this socket's device was holding the microphone. A
 				// dropped socket must not leave a hot mic behind.
 				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				// Release only this connection's capture/input lease. Accepted host
 				// work and terminals survive disconnecting a browser or Lite.
 				void this.releaseWebClient(clientId);
@@ -966,6 +1022,7 @@ export class WebServer {
 			},
 			onClientError: (clientId) => {
 				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				void this.releaseWebClient(clientId);
 			},
 			handleMessage: (clientId, message) => {
@@ -1015,6 +1072,7 @@ export class WebServer {
 		if (!this.webClients.delete(clientId)) return;
 		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
+		void this.liveSites.closeClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
 				import('../ipc/handlers/autorun'),
@@ -1041,6 +1099,10 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			getFederationDevices: () => this.litePairing.federationDevices(),
+			getFederationDevice: (id: string) => this.litePairing.federationDevice(id),
+			setFederationDeviceNetworkAccess: (id: string, allowed: boolean) =>
+				this.litePairing.setNetworkAccessFromCommand(id, allowed),
 			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
 			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
 			getSessionDetail: (sessionId: string) =>
@@ -1631,6 +1693,7 @@ export class WebServer {
 	async stopHttps(): Promise<void> {
 		const https = this.https;
 		this.https = null;
+		await this.liveSites.stop({ secureOnly: true });
 		await https?.listener.stop();
 	}
 
@@ -1648,6 +1711,7 @@ export class WebServer {
 			const certificate = loadWebCertificate(this.localIpAddress, app.getPath('userData'));
 			this.https.listener.setCredentials(certificate);
 			this.https.certificate = certificate;
+			void this.liveSites.setCredentials(certificate);
 		} catch (error) {
 			// The old certificate still serves; only its address is out of date.
 			void captureException(error);
@@ -1655,11 +1719,13 @@ export class WebServer {
 		}
 	}
 
-	async stop(): Promise<void> {
+	/** Stop serving. `force` destroys open connections instead of waiting for them to close. */
+	async stop({ force = false }: { force?: boolean } = {}): Promise<void> {
 		const wasRunning = this.isRunning;
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
 		await this.stopHttps();
+		await this.liveSites.stop();
 		await this.litePairing.close();
 		if (this.startedCloudflareTunnel || this.pendingTunnelStart) {
 			const pending = this.pendingTunnelStart;
@@ -1716,8 +1782,9 @@ export class WebServer {
 		}
 
 		try {
+			if (force) await closeServerNow(this.server);
 			if (clientReleasePromise) await clientReleasePromise;
-			await this.server.close();
+			if (!force) await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);
 		} catch (error) {

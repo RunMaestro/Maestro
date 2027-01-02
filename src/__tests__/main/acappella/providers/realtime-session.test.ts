@@ -383,6 +383,78 @@ describe('RealtimeVoiceAdapter', () => {
 		expect(chunks[0].audio).toBeInstanceOf(Uint8Array);
 	});
 
+	it('plays every sentence when each is asked for on its own', async () => {
+		const adapter = await startAdapter();
+		const conversing = adapter.converse('...', { agentSessionId: 'a', tabId: 't' });
+		const response_id = socket.begin();
+		const said = (words: string, ...bytes: number[]) => {
+			socket.server({
+				type: 'response.output_audio_transcript.delta',
+				response_id,
+				delta: words,
+			});
+			socket.server({
+				type: 'response.output_audio.delta',
+				response_id,
+				delta: Buffer.from(bytes).toString('base64'),
+			});
+		};
+		said('Migration done. ', 1, 2);
+		said('Tests pass.', 3, 4);
+		socket.finish(response_id);
+		await conversing;
+
+		const hear = async (text: string) => {
+			const chunks: TtsChunk[] = [];
+			for await (const chunk of adapter.speak(text, { utteranceId: 'u1' })) chunks.push(chunk);
+			return chunks.map((chunk) => chunk.audio !== null);
+		};
+		expect(await Promise.all([hear('Migration done.'), hear('Tests pass.')])).toEqual([
+			[true],
+			[true],
+		]);
+		// Words the model never said have no audio to give.
+		expect(await hear('Want the details?')).toEqual([false]);
+	});
+
+	describe('a rewrite another voice will speak', () => {
+		const CONTEXT = { agentSessionId: 'a', tabId: 't' };
+		const words = (response_id: string, delta: string) =>
+			socket.server({ type: 'response.output_text.delta', response_id, delta });
+
+		it('is handed over as it is written, only when the model does not speak', async () => {
+			expect((await startAdapter()).converseStream).toBeUndefined();
+
+			const adapter = await startAdapter(noopCallbacks(), { speaks: false });
+			const stream = adapter.converseStream!('...', CONTEXT)[Symbol.asyncIterator]();
+			const first = stream.next();
+			const id = socket.begin();
+			words(id, 'I fixed it, ');
+			expect(await first).toEqual({ done: false, value: 'I fixed it, ' });
+
+			const second = stream.next();
+			words(id, 'and it passes.');
+			expect((await second).value).toBe('and it passes.');
+			const last = stream.next();
+			socket.finish(id);
+			expect((await last).done).toBe(true);
+		});
+
+		it('stops paying for an answer the user cut off', async () => {
+			const adapter = await startAdapter(noopCallbacks(), { speaks: false });
+			const controller = new AbortController();
+			const stream = adapter.converseStream!('...', { ...CONTEXT, signal: controller.signal });
+			const waiting = stream[Symbol.asyncIterator]().next();
+			const id = socket.begin();
+			controller.abort();
+
+			expect((await waiting).done).toBe(true);
+			expect(socket.sentOfType('response.cancel')).toEqual([
+				{ type: 'response.cancel', response_id: id },
+			]);
+		});
+	});
+
 	it('cancels a running response on the server, and nothing when none is running', async () => {
 		const adapter = await startAdapter();
 
@@ -459,8 +531,42 @@ describe('RealtimeVoiceAdapter', () => {
 		// Half a second of lead-in plus 100 ms of speech, at 24 kHz, 16-bit.
 		expect(Buffer.from(String(sent[0].audio), 'base64').byteLength).toBe(0.6 * 24_000 * 2);
 
-		await adapter.flush();
-		expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(1);
+		const flushed = adapter.flush();
+		await vi.waitFor(() => expect(socket.sentOfType('input_audio_buffer.commit')).toHaveLength(1), {
+			interval: 5,
+		});
+		socket.hear('item', 'open the auth tab');
+		await flushed;
+	});
+
+	it('gives transcripts out in the order they were said, each before its flush ends', async () => {
+		const log: string[] = [];
+		const adapter = await startAdapter({
+			...noopCallbacks(),
+			onFinal: (text) => void log.push(text),
+		});
+		const transcribed = (item_id: string, transcript: string) =>
+			socket.server({
+				type: 'conversation.item.input_audio_transcription.completed',
+				item_id,
+				transcript,
+			});
+		const soon = () => new Promise((resolve) => setTimeout(resolve, 0));
+		const flushes: Array<Promise<unknown>> = [];
+		for (const item_id of ['first', 'second']) {
+			adapter.feed(new Int16Array(3200), { speech: true });
+			flushes.push(adapter.flush().then(() => log.push(`${item_id} settled`)));
+			await soon();
+			socket.server({ type: 'input_audio_buffer.committed', item_id });
+		}
+
+		// The API may finish the second one first.
+		transcribed('second', 'fix the links');
+		await soon();
+		expect(log).toEqual([]);
+		transcribed('first', 'run the tests');
+		await Promise.all(flushes);
+		expect(log.slice(0, 2)).toEqual(['run the tests', 'fix the links']);
 	});
 
 	it('keeps speech the session turned away or took back from the next decision', async () => {
@@ -530,6 +636,8 @@ describe('RealtimeVoiceAdapter', () => {
 			expect(sockets[1].sent).toHaveLength(0);
 
 			sockets[1].emit('open');
+			await vi.advanceTimersByTimeAsync(0);
+			sockets[1].hear('item', 'open the auth tab');
 			await flushed;
 			expect(sockets[1].sent.map((message) => message.type)).toEqual([
 				'session.update',

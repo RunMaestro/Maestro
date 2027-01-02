@@ -16,10 +16,12 @@ import {
 	studioEffortName,
 	studioModelName,
 	studioResolvedModelName,
+	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { COMPOSER_CARD } from '../../../utils/composerCard';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { useResizableAnchoredMenu } from '../../../hooks/ui/useResizableAnchoredMenu';
+import { ModalResizeGrip } from '../../ui/ModalResizeGrip';
 import { ResizeHandles } from '../../ui/ResizeHandles';
 import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
@@ -67,7 +69,7 @@ function ModelMenuPortal({
 	/** Handed the class that lets the model list fill the frame. */
 	children: (listClassName: string) => ReactNode;
 }) {
-	const { menuRef, style, handleProps } = useResizableAnchoredMenu(anchorRef, {
+	const { menuRef, style, handleProps, gripProps } = useResizableAnchoredMenu(anchorRef, {
 		resizeKey: 'model-menu',
 		defaultSize: { width: defaultWidth, height: MODEL_MENU_DEFAULT_HEIGHT },
 		minSize: MODEL_MENU_MIN_SIZE,
@@ -94,6 +96,7 @@ function ModelMenuPortal({
 				accentColor={theme.colors.accent}
 				testIdPrefix="model-menu-resize"
 			/>
+			<ModalResizeGrip theme={theme} label="Resize model menu" {...gripProps} />
 		</div>,
 		document.body
 	);
@@ -166,11 +169,18 @@ interface ModelEffortPillsProps {
 	 * Models source model (Ollama, LM Studio, the Maestro server) under the
 	 * provider's own, as Edit Agent > Models does, and writes a pick where the
 	 * binding says (the composer: this tab's own target). Picking a provider
-	 * model while a source is in force runs the tab on its provider again. Omit
-	 * it (the queued-message editor) and the menu names the source and points at
-	 * Edit Agent instead.
+	 * model while a source is in force runs the tab on its provider again. The
+	 * queued-message editor binds it to that one message. Omit it and the menu
+	 * names the source and points at Edit Agent instead.
 	 */
 	modelSources?: ModelSourceMenuBinding;
+	/**
+	 * `onModelChange` takes the turn off its source by itself, so the menu must
+	 * not say the source wins, even where no source can be offered.
+	 */
+	modelPickLeavesSource?: boolean;
+	/** What Auto came to for a message already routed. Omit it and Auto reads `Auto`. */
+	autoLabel?: string;
 	currentEffort?: string;
 	provider?: string;
 	lastReportedModel?: string;
@@ -239,6 +249,8 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentModel,
 	runOn,
 	modelSources,
+	modelPickLeavesSource = false,
+	autoLabel,
 	currentEffort,
 	provider,
 	lastReportedModel,
@@ -300,8 +312,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const displayedModel = currentModel || (studio ? inheritedModel : undefined);
 	const displayedEffort = currentEffort || cliDefaultEffort;
+	// A source or Auto names no provider, so the pill shows its label as it is.
+	const modelParts =
+		studio && displayedModel && !runOn && !isAutoModel(currentModel)
+			? studioResolvedModelParts(currentModel, inheritedModel)
+			: null;
 	const modelLabel =
 		runOn ??
+		(isAutoModel(currentModel) ? autoLabel : undefined) ??
 		(studio
 			? displayedModel
 				? studioResolvedModelName(currentModel, inheritedModel)
@@ -326,7 +344,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	};
 	// Source pills say where the model runs; with no way to change it here, the
 	// tooltip and the menu point at Edit Agent.
-	const sourceFixedHere = runOn && !modelSources;
+	const sourceFixedHere = runOn && !modelSources && !modelPickLeavesSource;
 	// Studio names a model by its family, so the tooltip holds the full ID and who chose it.
 	const modelOrigin = !studio
 		? undefined
@@ -369,13 +387,23 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={modelTitle}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
-						{suffixLength ? (
-							<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+						{modelParts?.provider ? (
+							<span
+								className="inline-flex items-center gap-1.5 min-w-0 max-w-[260px]"
+								aria-label={modelLabel}
+							>
+								<span data-studio-run-provider>{modelParts.provider}</span>
+								<span className="truncate">{modelParts.model}</span>
+							</span>
+						) : suffixLength ? (
+							<span className="inline-flex min-w-0 max-w-[220px]" aria-label={modelLabel}>
 								<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
 								<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
 							</span>
 						) : (
-							<span className="max-w-[140px] truncate">{modelLabel}</span>
+							<span className={studio ? 'max-w-[240px] truncate' : 'max-w-[140px] truncate'}>
+								{modelLabel}
+							</span>
 						)}
 					</button>
 					{modelMenuOpen && onModelChange && (

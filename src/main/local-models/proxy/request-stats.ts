@@ -169,6 +169,12 @@ export function proxyRequestFromLog(entry: TokenProxyRequestLog): Omit<ProxyRequ
 					...(entry.providerUsage.reportedness
 						? { providerUsageReportedness: { ...entry.providerUsage.reportedness } }
 						: {}),
+					...(entry.providerUsage.model !== undefined
+						? { providerModel: entry.providerUsage.model }
+						: {}),
+					...(entry.providerUsage.cacheWrite1hTokens !== undefined
+						? { providerCacheWrite1hTokens: entry.providerUsage.cacheWrite1hTokens }
+						: {}),
 				}
 			: {}),
 	};

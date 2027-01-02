@@ -313,6 +313,17 @@ if (session.sshRemoteConfig?.enabled) {
 
 ---
 
+## Channels Only the Desktop App May Call
+
+The web bridge can reach every `ipcMain` handler by default. A channel that approves access or
+handles something only the person at the desktop may decide needs both of these:
+
+- `markDesktopOnlyChannel(channel)` in `src/main/ipc/desktop-only-channels.ts` keeps it off the bridge.
+- `desktopWindowOf(event)` in `src/main/ipc/desktop-sender.ts` returns the `BrowserWindow` the call
+  came from, or `null` for a bridge call, a `<webview>` guest or a subframe. Refuse on `null`.
+
+`src/main/ipc/handlers/remote-access.ts` is the reference.
+
 ## Handler Registration Architecture
 
 All handlers are registered by `setupIpcHandlers()` in `src/main/ipc/bootstrap/index.ts`, called once from `main/index.ts` at app-ready. Dependencies are injected via `IpcBootstrapDependencies` (`src/main/ipc/bootstrap/types.ts`): getters for the mutable singletons that stay declared in `main/index.ts` (`getMainWindow`, `getProcessManager`, `getWebServer`, `getAgentDetector`, `getCueEngine`, ...) plus the stores and managers each registrar needs. The bootstrap also holds a handful of inline wiring blocks (group-chat mention and session callbacks, the coworking bridge startup, window-registry persistence) that are not registrars.

@@ -48,6 +48,14 @@ export { l2Normalize };
  */
 export const EMBED_BATCH_SIZE = 16;
 
+/**
+ * Most token positions per ONNX run, padding included. Attention memory grows
+ * with rows x length squared, so {@link EMBED_BATCH_SIZE} alone does not bound
+ * it: 16 texts that fill EmbeddingGemma's 2048-token window peaked at 2.7 GB,
+ * against about 1 GB for 4. Sixteen 512-token texts still go in one run.
+ */
+export const EMBED_BATCH_TOKENS = 8192;
+
 /** Texts per endpoint request: one round trip carries more, and the server batches. */
 export const ENDPOINT_EMBED_BATCH_SIZE = 64;
 
@@ -113,9 +121,14 @@ export async function embedTextsHere(
 		const prefix = (options.mode === 'query' ? spec.queryPrefix : spec.documentPrefix) ?? '';
 		const vectors: Float32Array[] = [];
 		for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
-			throwIfLocalModelCancelled(options.signal, CONSUMER_ID);
-			const batch = texts.slice(start, start + EMBED_BATCH_SIZE).map((text) => prefix + text);
-			vectors.push(...(await runEmbeddingBatch(encoder, spec, batch)));
+			const batches = encoder.tokenizer.encodeBatches(
+				texts.slice(start, start + EMBED_BATCH_SIZE).map((text) => prefix + text),
+				{ maxLength: spec.maxTokens, maxBatchTokens: EMBED_BATCH_TOKENS }
+			);
+			for (const tokens of batches) {
+				throwIfLocalModelCancelled(options.signal, CONSUMER_ID);
+				vectors.push(...(await runEmbeddingBatch(encoder, spec, tokens)));
+			}
 		}
 		return vectors;
 	});
@@ -140,13 +153,12 @@ async function embedOnEndpoint(
 	return vectors;
 }
 
-/** One batch through the graph: tokenize, feed what the graph declares, pool. */
+/** One tokenized batch through the graph: feed what the graph declares, pool. */
 async function runEmbeddingBatch(
 	encoder: LoadedEncoder,
 	spec: LocalEmbeddingSpec,
-	texts: readonly string[]
+	tokens: TokenizedBatch
 ): Promise<Float32Array[]> {
-	const tokens = encoder.tokenizer.encodeBatch(texts, { maxLength: spec.maxTokens });
 	const feeds = encoderFeeds(encoder, tokens, CONSUMER_ID);
 
 	let outputs: Record<string, OnnxTensor>;

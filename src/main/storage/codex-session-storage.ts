@@ -3,6 +3,7 @@ import {
 	extractSessionIdFromFilename,
 } from '../../shared/maestro-lib/codex/session-files';
 import { parseNativeLines } from '../../shared/maestro-lib/translation/native-records';
+import { extractTextFromContent as extractTranscriptText } from '../../shared/claudeTranscriptMessages';
 /**
  * Codex CLI Session Storage Implementation
  *
@@ -843,11 +844,12 @@ export class CodexSessionStorage extends BaseSessionStorage {
 							};
 						});
 					} else {
-						// No matching tool call found - create a standalone message
+						// A history window can start after the call. Project structured tool
+						// output to text before emitting it as standalone message content.
 						push({
 							type: 'assistant',
 							role: 'assistant',
-							content: outputText || '[Tool result]',
+							content: extractTranscriptText(outputText, '\n') || '[Tool result]',
 							timestamp: entry.timestamp || '',
 							uuid: callId || `codex-msg-${messageIndex}`,
 						});

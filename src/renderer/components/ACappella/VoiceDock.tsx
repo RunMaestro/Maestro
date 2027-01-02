@@ -27,7 +27,7 @@
 import { Fragment, memo, useCallback, type ReactNode } from 'react';
 import { ChevronUp, Maximize2, Mic, MicOff, Minus, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
-import { voiceHudStateLabel } from '../../../shared/acappella/hud-state';
+import { voiceHudStateLabel, withLiveMark } from '../../../shared/acappella/hud-state';
 import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
 import { VOICE_MODE_LABELS, voiceScopeMode } from '../../../shared/acappella/voice-mode';
 import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
@@ -44,7 +44,7 @@ import type { Shortcut, Theme } from '../../types';
 import { HoverTooltip } from '../ui/HoverTooltip';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
-import { useVoiceScope, useVoiceWorkingElsewhere } from './useVoiceScope';
+import { useVoiceScope, useVoiceSentNotice, useVoiceWorkingElsewhere } from './useVoiceScope';
 import { VOICE_STATE_GLYPHS, VoiceIndicator } from './VoiceIndicator';
 import { CountdownRing } from '../ui/CountdownBar';
 import { Spinner } from '../ui/Spinner';
@@ -65,6 +65,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const micMuted = useVoiceSessionStore((s) => s.micMuted);
 	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const dictating = useVoiceSessionStore((s) => s.dictating);
+	const liveMode = useVoiceSessionStore((s) => s.liveMode);
 	const setDismissed = useVoiceSessionStore((s) => s.setDismissed);
 	const minimized = useVoiceUiStore((s) => s.minimized);
 	const setMinimized = useVoiceUiStore((s) => s.setMinimized);
@@ -73,6 +74,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const listenMode = useVoiceUiStore((s) => s.listenMode);
 	const mode = useVoiceSessionStore((s) => voiceScopeMode(s.scope));
 	const scope = useVoiceScope(theme);
+	const sentNotice = useVoiceSentNotice();
 	const workingElsewhere = useVoiceWorkingElsewhere(theme, scope.agentSessionId);
 	const ownsSession = useOwnsVoiceSession();
 	const active = isVoiceSessionActive(state);
@@ -116,7 +118,7 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	// Dictating, or asleep in Wake word mode: what speech is for, not "Listening".
 	const stateLabel = !visualState
 		? 'Off'
-		: voiceHudStateLabel(visualState, { wakeWait, dictating });
+		: withLiveMark(voiceHudStateLabel(visualState, { wakeWait, dictating }), liveMode);
 	const hotkey = shortcutSuffix(shortcuts?.[VOICE_CONDUCTOR_HOTKEY_ID]?.keys);
 
 	// What the mode is bound to, unless its own name already says it (Conductor).
@@ -134,6 +136,9 @@ function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 		!minimized || dockCollapsed ? 'Click to show voice controls' : 'Click to turn voice off';
 
 	return {
+		sentNotice,
+		// The panel is one line, so in Tab mode it names the tab: that is what gets the words.
+		target: { label: (mode === 'tab' && scope.tabLabel) || scope.label, color: scope.color },
 		visible: enabled && (!active || ownsSession),
 		active,
 		micOn,
@@ -338,7 +343,7 @@ export const VoiceDock = memo(function VoiceDock({
 	shortcuts,
 }: VoiceDockProps) {
 	const model = useVoiceDockModel(theme, shortcuts);
-	const { active, hudOpen, scope, stateLabel, toggleHud, hudTitle, workingElsewhere } = model;
+	const { active, hudOpen, target, stateLabel, toggleHud, hudTitle, workingElsewhere } = model;
 
 	if (!model.visible) return null;
 
@@ -450,14 +455,14 @@ export const VoiceDock = memo(function VoiceDock({
 				<div
 					data-testid="voice-dock-status"
 					className="w-full text-center text-xs leading-tight truncate"
-					title={`A Cappella: ${stateLabel} (${(workingElsewhere ?? scope).label})`}
+					title={`A Cappella: ${stateLabel} (${(workingElsewhere ?? target).label})`}
 				>
 					<span className="font-bold" style={{ color: theme.colors.textMain }}>
 						{stateLabel}
 					</span>
 					<span style={{ color: theme.colors.textDim }}>{' · '}</span>
-					<span style={{ color: (workingElsewhere ?? scope).color }}>
-						{(workingElsewhere ?? scope).label}
+					<span style={{ color: (workingElsewhere ?? target).color }}>
+						{(workingElsewhere ?? target).label}
 					</span>
 				</div>
 				{/* Another agent has the last request: the next one still goes here. */}
@@ -466,9 +471,19 @@ export const VoiceDock = memo(function VoiceDock({
 						data-testid="voice-dock-next"
 						className="w-full text-center text-2xs leading-tight truncate"
 						style={{ color: theme.colors.textDim }}
-						title={`What you say next goes to ${scope.label}`}
+						title={`What you say next goes to ${target.label}`}
 					>
-						Next: <span style={{ color: scope.color }}>{scope.label}</span>
+						Next: <span style={{ color: target.color }}>{target.label}</span>
+					</div>
+				)}
+				{model.sentNotice && (
+					<div
+						role="status"
+						data-testid="voice-dock-sent"
+						className="w-full text-center text-2xs leading-tight truncate"
+						style={{ color: theme.colors.success }}
+					>
+						{model.sentNotice}
 					</div>
 				)}
 				<div className="w-full">

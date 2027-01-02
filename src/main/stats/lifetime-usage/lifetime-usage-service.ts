@@ -91,7 +91,8 @@ import { isExpectedSessionReadError } from '../../utils/session-read-errors';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
-import { CACHE_READ_INSIDE_INPUT_AGENTS, repriceableSplits } from '../../../shared/modelUsage';
+import { CACHE_READ_INSIDE_INPUT_AGENTS } from '../../../shared/modelPricing';
+import { repriceableSplits } from '../../../shared/modelUsage';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 import type { GlobalAgentStats, LifetimeUncounted } from '../../../shared/types';
 import {
@@ -268,6 +269,7 @@ function observedFrom(
 		costUsd: breakdown.costUsd,
 		...(byModel ? { byModel } : {}),
 		...(breakdown.accounting ? { cost: structuredClone(breakdown.accounting.cost) } : {}),
+		...(breakdown.agentType === 'copilot-cli' ? { freshInput: true as const } : {}),
 		lastActiveMs: breakdown.timestampMs > 0 ? breakdown.timestampMs : 0,
 		observedAt: now,
 	};

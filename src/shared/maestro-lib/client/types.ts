@@ -34,10 +34,12 @@ import type {
 } from '../../types';
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
+import type { ConsultChain } from '../../consultBudget';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
 import type { PoolJob } from '../../local-models/pool';
+import type { RunOnTarget } from '../../local-models/run-on';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
 import type { PeerAccess, PeerAgent } from '../../types';
@@ -47,6 +49,7 @@ import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../g
 import type { AgentRunRequest, ShellRunResult } from './agent-run';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
+import type { AgentLinkFrame } from '../../agentLinks';
 import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
@@ -201,7 +204,10 @@ export interface ConnectionApi {
 	connect(): Promise<ClientResult<HostInfo>>;
 	/** Try now instead of waiting out the backoff. */
 	reconnect(): Promise<ClientResult<HostInfo>>;
-	/** Detach. Calls in flight end with `host-unavailable`. Safe to call twice. */
+	/**
+	 * Detach. A call in flight ends with `host-lost`: the host may have acted on it. A call made
+	 * after this ends with `host-unavailable`: nothing was sent. Safe to call twice.
+	 */
 	close(): Promise<void>;
 	state(): ConnectionState;
 	/** The attached host, or undefined while not connected. */
@@ -399,6 +405,8 @@ export interface AgentPatch {
 	peerDescription?: string | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
+	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */
+	remoteBrowserTunnel?: boolean | null;
 	/**
 	 * Auto Drive on the host's own copy of the agent; null removes it. Only `maestro-cli` beside the
 	 * host sets it: a conductor keeps its own answers and never sends them.
@@ -591,6 +599,17 @@ export interface TurnInput {
 	 * profile, nudge, and template variables (CH-2).
 	 */
 	text: string;
+	/**
+	 * No person typed it (`maestro-cli dispatch`): the host leaves the agent's Nudge Message off.
+	 * A host that does not know the field ignores it, and adds the nudge.
+	 */
+	automated?: boolean;
+	/**
+	 * The place in a consult chain `maestro-cli dispatch` admitted this message at. The host puts it
+	 * in the turn's environment, so what the agent asks and delegates spends from the same budget. A
+	 * host that does not know the field ignores it.
+	 */
+	consultChain?: ConsultChain;
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
@@ -702,6 +721,8 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `agent-run-settings`: it stores the settings in `AGENT_RUN_SETTINGS` (additional directories,
  *   Agent Resilience, two Codex choices); a host without it drops them and still answers that they
  *   were applied.
+ * - `goal-verify`: it enforces a goal run's verify command (`GoalRunLaunchInput.verifyCommand`); a
+ *   host without it would drop the command and end the run on the agent's word.
  */
 export type HostCapability =
 	| 'turn-agent-text'
@@ -713,7 +734,8 @@ export type HostCapability =
 	| 'agent-run-images'
 	| 'shell-command'
 	| 'message-pins'
-	| 'agent-run-settings';
+	| 'agent-run-settings'
+	| 'goal-verify';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
@@ -727,6 +749,7 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'shell-command',
 	'message-pins',
 	'agent-run-settings',
+	'goal-verify',
 ];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
@@ -909,10 +932,14 @@ export function parseQueuedTurnSettings(raw: unknown): QueuedTurnSettingsWire | 
  * `turnSettings`, when present, is assigned whole, so a field left out means the agent's default;
  * absent, the item keeps its own (a script that only rewrites the text). `images` likewise
  * replaces the item's images when present and keeps them when absent.
+ *
+ * `turnSettings.runOn` moves the message to another place to run; absent, a message frozen on a
+ * Local Models source stays on it. Only `{ type: 'provider' }` crosses the wire: a source belongs
+ * to the machine that saved it.
  */
 export interface QueuedTurnEdit {
 	text: string;
-	turnSettings?: QueuedTurnSettingsWire;
+	turnSettings?: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
 	images?: string[];
 }
 
@@ -933,6 +960,8 @@ export function parseQueuedTurnEdit(
 	if (raw.turnSettings !== undefined && !turnSettings) {
 		return { error: 'turnSettings must be an object' };
 	}
+	const runOn = (raw.turnSettings as { runOn?: { type?: unknown } | null } | undefined)?.runOn;
+	const toProvider = runOn?.type === 'provider';
 	if (
 		raw.images !== undefined &&
 		(!Array.isArray(raw.images) || !raw.images.every((image) => typeof image === 'string'))
@@ -942,7 +971,14 @@ export function parseQueuedTurnEdit(
 	return {
 		edit: {
 			text: raw.text,
-			...(turnSettings ? { turnSettings } : {}),
+			...(turnSettings
+				? {
+						turnSettings: {
+							...turnSettings,
+							...(toProvider ? { runOn: { type: 'provider' as const } } : {}),
+						},
+					}
+				: {}),
 			...(raw.images !== undefined ? { images: raw.images as string[] } : {}),
 		},
 	};
@@ -1215,7 +1251,7 @@ export interface GroupChatsApi {
 
 export interface ConsultAskInput {
 	/** Place already admitted by the calling CLI, forwarded across hosts. */
-	consultChain?: import('../../consultBudget').ConsultChain;
+	consultChain?: ConsultChain;
 	/** The agent to ask. */
 	targetAgentId: string;
 	/** A self-contained question: no transcript is forwarded unless `withContext`. */
@@ -1438,7 +1474,9 @@ export type MaestroEvent =
 	 * Something happened in a group chat. Fold it with `reduceGroupChat`. A `gap`
 	 * follows a connection that could not resume: re-read the chats you hold.
 	 */
-	| { type: 'groupChat'; chatId: string; event: GroupChatEvent };
+	| { type: 'groupChat'; chatId: string; event: GroupChatEvent }
+	/** A paired host's frame of the agent link (`shared/agentLinks.ts`), unread. */
+	| { type: 'agentLink.frame'; frame: Record<string, unknown> };
 
 export type MaestroEventType = MaestroEvent['type'];
 
@@ -1492,6 +1530,15 @@ export interface InferencePoolApi {
 	cancel(jobId: string): Promise<ClientResult<unknown>>;
 }
 
+/**
+ * The agent link with a paired host: the host's frames arrive as `agentLink.frame` events, and may
+ * ask something of this computer. A host that does not know the link ignores what is sent.
+ */
+export interface AgentLinkApi {
+	/** False when the connection is not open. */
+	send(frame: AgentLinkFrame): boolean;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1508,6 +1555,8 @@ export interface MaestroClient {
 	readonly crewMirror?: CrewMirrorApi;
 	/** Served by the WebSocket client: the Maestro Pool on another desktop. */
 	readonly inference?: InferencePoolApi;
+	/** Served by the WebSocket client: linked agents, both ways over one pairing. */
+	readonly agentLink?: AgentLinkApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;
@@ -1541,13 +1590,13 @@ export type WsMaestroClientOptions = WsMaestroClientTransportOptions &
 	);
 
 export interface WsMaestroClientTransportOptions {
-	/** Per call. Default 10000. */
+	/** Per call. Default 10000. A call waits longer while a frame is part way in. */
 	requestTimeoutMs?: number;
 	/** Default 500, doubling to 15000, with 20% jitter. */
 	reconnect?: { initialDelayMs?: number; maxDelayMs?: number };
 	/** A `ping` every this many ms. Default 15000. */
 	heartbeatIntervalMs?: number;
-	/** Silence after which the host counts as lost. Default 10000. */
+	/** Time with no byte received after which the host counts as lost. Default 10000. */
 	heartbeatTimeoutMs?: number;
 	/** The reconcile poll's period. Default 5000. 0 turns the poll off. */
 	reconcileIntervalMs?: number;

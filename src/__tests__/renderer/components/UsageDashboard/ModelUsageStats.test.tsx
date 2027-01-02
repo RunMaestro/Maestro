@@ -12,7 +12,7 @@
  * - a failed read shows the reason and a Retry that reads again
  * - the range the user left cannot overwrite the range they are on
  * - the footer line is published, and cleared when the range is empty
- * - the token proxy section: the three headline figures with their denominators,
+ * - the token proxy section: the headline figures with their denominators,
  *   the read time of the record and a refresh through the one fetch owner, the
  *   daily trend with a gap for every day nothing was read, the mode, route and
  *   algorithm splits with their scopes, the provider's own usage with its
@@ -38,6 +38,7 @@ import {
 import {
 	TOKEN_PROXY_PROVIDER_STORED_SUMS_NOTE,
 	TOKEN_PROXY_PROVIDER_USAGE_NOTE,
+	TOKEN_PROXY_NET_SAVINGS_NOTE,
 	TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE,
 	TOKEN_PROXY_TREND_NOTE,
 	describeProxyHandling,
@@ -52,6 +53,7 @@ import {
 	currentProxyModelUsage,
 	currentProxyUsage,
 } from '../../../helpers/modelUsageFixtures';
+import { proxyNetLoss, proxyNetUnmeasured } from '../../../helpers/proxyTelemetryFixtures';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { createMockSession } from '../../../helpers/mockSession';
 
@@ -328,7 +330,7 @@ describe('ModelUsageStats', () => {
 			expect(screen.getByTestId('model-usage-proxy-estimate')).toHaveTextContent(
 				TOKEN_PROXY_ESTIMATE_NOTE
 			);
-			// No dollar or quality result exists for the saving, and the section says so.
+			// No quality result exists for the saving, and the section says so.
 			expect(screen.getByTestId('model-usage-proxy-not-evaluated')).toHaveTextContent(
 				TOKEN_PROXY_RESULTS_NOT_EVALUATED_NOTE
 			);
@@ -390,7 +392,7 @@ describe('ModelUsageStats', () => {
 
 			// 18,000 of the 100,000 estimated tokens in the 100 requests the proxy read.
 			expect(headline().getByText('Payload reduction (est.)')).toBeInTheDocument();
-			expect(headline().getByText('18,000 (18%)')).toBeInTheDocument();
+			expect(headline().getByText('18K (18%)')).toBeInTheDocument();
 			expect(
 				headline().getByText('of 100.0K estimated tokens in 100 read requests')
 			).toBeInTheDocument();
@@ -409,6 +411,40 @@ describe('ModelUsageStats', () => {
 					'p50 12ms, p95 80ms, p99 1.2s over 98 timed requests; 2 read requests without a time'
 				)
 			).toBeInTheDocument();
+		});
+
+		it('leads with the net savings: what they are a share of, and what was not measured', async () => {
+			await renderProxy();
+
+			const [first, second] = headline().getAllByText(/\(est\.\)$/);
+			expect(first).toHaveTextContent('Net savings (est.)');
+			expect(second).toHaveTextContent('Payload reduction (est.)');
+			expect(headline().getByText('$4.95 (0.4%)')).toBeInTheDocument();
+			expect(
+				headline().getByText(
+					'of $1,230.00 at list price without shortening, over 100 measured requests; 12 shortened requests not measured'
+				)
+			).toBeInTheDocument();
+			expect(screen.getByTestId('model-usage-proxy-net-lines')).toHaveTextContent(
+				'Cache rewritescost $0.60 extra'
+			);
+			expect(screen.getByTestId('model-usage-proxy-net-note')).toHaveTextContent(
+				TOKEN_PROXY_NET_SAVINGS_NOTE
+			);
+		});
+
+		it('shows a loss as a loss, and unknown when nothing was measured', async () => {
+			const view = await renderProxy(
+				currentProxyModelUsage({ ...currentProxyUsage(), netSavings: proxyNetLoss() })
+			);
+			expect(headline().getByText('-$19.45 (-1.6%)')).toBeInTheDocument();
+			view.unmount();
+
+			await renderProxy(
+				currentProxyModelUsage({ ...currentProxyUsage(), netSavings: proxyNetUnmeasured() })
+			);
+			expect(await headline().findByText('unknown')).toBeInTheDocument();
+			expect(headline().queryByText(/\$/)).not.toBeInTheDocument();
 		});
 
 		it('says not read, and unknown, rather than 0 when the proxy read nothing or timed nothing', async () => {
@@ -895,7 +931,7 @@ describe('ModelUsageStats', () => {
 		});
 
 		describe('the per-agent table and the notes', () => {
-			it('keeps the table, the estimate and the not-evaluated notes, and gives no dollar figure or grade', async () => {
+			it('keeps the table, the estimate and the not-evaluated notes, and gives no grade', async () => {
 				await renderProxy();
 
 				expect(screen.getByTestId('model-usage-proxy-total')).toHaveTextContent('18,000 (18%)');
@@ -912,7 +948,6 @@ describe('ModelUsageStats', () => {
 				);
 
 				const section = screen.getByTestId('model-usage-proxy-headline').closest('section')!;
-				expect(section).not.toHaveTextContent(/\$\d/);
 				expect(section).not.toHaveTextContent(/\b(grade|rating|score)\b/i);
 			});
 
@@ -932,10 +967,12 @@ describe('ModelUsageStats', () => {
 				await renderProxy(BUSY_MODEL_USAGE);
 
 				// The totals alone give the reduction, the coverage and the mean.
-				expect(headline().getByText('10,000 (25%)')).toBeInTheDocument();
+				expect(headline().getByText('10K (25%)')).toBeInTheDocument();
 				expect(headline().getByText('5 / 12')).toBeInTheDocument();
 				expect(headline().getByText('14 ms')).toBeInTheDocument();
 				// Nothing that needs the newer record is drawn, or invented.
+				expect(headline().queryByText('Net savings (est.)')).not.toBeInTheDocument();
+				expect(screen.queryByTestId('model-usage-proxy-net')).not.toBeInTheDocument();
 				expect(screen.queryByTestId('model-usage-proxy-trend-block')).not.toBeInTheDocument();
 				expect(screen.queryByTestId('model-usage-proxy-modes')).not.toBeInTheDocument();
 				expect(screen.queryByTestId('model-usage-proxy-routes')).not.toBeInTheDocument();

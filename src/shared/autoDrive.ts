@@ -298,14 +298,14 @@ export type AutoDriveResult =
 // ---------------------------------------------------------------------------
 
 /**
- * How the stats file a chat turn (`QueryEvent.source`), from the message that started it. A
+ * How the stats file a chat turn (`QueryEvent.source` and `autoDrive`), from the message that started it. A
  * turn Auto Drive started is delegated work: nobody typed it. This is the record only. The
  * launch still says `user` (`querySource.ts`), because the turn runs like any other chat turn.
  */
-export function chatTurnStatsSource(
+export function chatTurnStatsOrigin(
 	request: { autoDrive?: boolean } | null | undefined
-): QueryEvent['source'] {
-	return request?.autoDrive ? 'auto' : 'user';
+): Pick<QueryEvent, 'source' | 'autoDrive'> {
+	return request?.autoDrive ? { source: 'auto', autoDrive: true } : { source: 'user' };
 }
 
 /** The parts of a transcript entry the count reads. */

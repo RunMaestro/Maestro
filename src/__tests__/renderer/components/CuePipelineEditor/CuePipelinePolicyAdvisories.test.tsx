@@ -1,7 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { NodePolicyBadge } from '../../../../renderer/components/CuePipelineEditor/nodes/NodePolicyBadge';
-import { PolicyDiagnosticChip } from '../../../../renderer/components/CuePipelineEditor/PolicyDiagnosticChip';
+import {
+	PipelineToolbar,
+	type PipelineToolbarProps,
+} from '../../../../renderer/components/CuePipelineEditor/PipelineToolbar';
 import { CommandConfigPanel } from '../../../../renderer/components/CuePipelineEditor/panels/CommandConfigPanel';
 import { TriggerConfig } from '../../../../renderer/components/CuePipelineEditor/panels/triggers/TriggerConfig';
 import { AgentConfigPanel } from '../../../../renderer/components/CuePipelineEditor/panels/AgentConfigPanel';
@@ -63,103 +66,69 @@ describe('CuePipelineEditor policy advisories', () => {
 		expect(onClick).toHaveBeenCalledTimes(1);
 	});
 
-	it('PolicyDiagnosticChip summarizes tiers, expands rows, jumps to node, applies safe fix, and handles fail-closed errors', () => {
-		const onSelectNode = vi.fn();
-		const onApplySafeFix = vi.fn();
-		const onReviewElevated = vi.fn();
-		const onRetry = vi.fn();
+	describe('PipelineToolbar save refusal', () => {
+		function renderToolbar(overrides: Partial<PipelineToolbarProps> = {}) {
+			const props: PipelineToolbarProps = {
+				theme: mockTheme,
+				isAllPipelinesView: false,
+				triggerDrawerOpen: false,
+				setTriggerDrawerOpen: vi.fn(),
+				agentDrawerOpen: false,
+				setAgentDrawerOpen: vi.fn(),
+				pipelines: [],
+				selectedPipelineId: null,
+				selectPipeline: vi.fn(),
+				createPipeline: vi.fn(),
+				deletePipeline: vi.fn(),
+				renamePipeline: vi.fn(),
+				changePipelineColor: vi.fn(),
+				isDirty: true,
+				saveStatus: 'idle',
+				handleSave: vi.fn(),
+				handleDiscard: vi.fn(),
+				validationErrors: [],
+				onRetryPolicyCheck: vi.fn(),
+				onApplyPolicySafeFix: vi.fn(),
+				canApplyPolicySafeFix: () => true,
+				...overrides,
+			};
+			render(
+				<LayerStackProvider>
+					<PipelineToolbar {...props} />
+				</LayerStackProvider>
+			);
+			return props;
+		}
+		const saveButton = () => screen.getByTitle('Save pipeline to YAML');
 
-		const violations = [
-			makeViolation({ tier: 0 }),
-			makeViolation({
-				tier: 2,
-				policyId: 'cue.risk.cost-or-rate-cap-bypass',
-				nodeKey: 'node-trig',
-			}),
-		];
+		it('names the hard floor that turns Save off, and applies its safe fix', () => {
+			const floor = makeViolation();
+			const { onApplyPolicySafeFix } = renderToolbar({ policyFloors: [floor] });
 
-		const { rerender } = render(
-			<LayerStackProvider>
-				<PolicyDiagnosticChip
-					theme={mockTheme}
-					violations={violations}
-					onSelectNode={onSelectNode}
-					onApplySafeFix={onApplySafeFix}
-					onReviewElevated={onReviewElevated}
-				/>
-			</LayerStackProvider>
-		);
-
-		// Collapsed, it is one chip: the counts, and no list over the canvas.
-		const openPopover = () => fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
-		expect(screen.getByTestId('policy-diagnostic-chip')).toHaveTextContent('1 Floor');
-		expect(screen.getByTestId('policy-diagnostic-chip')).toHaveTextContent('1 Risk');
-		expect(screen.queryByTestId('policy-diagnostic-list')).not.toBeInTheDocument();
-
-		openPopover();
-		expect(screen.getByTestId('policy-diagnostic-list')).toBeInTheDocument();
-
-		// Review All hands off to the consent modal, so the popover gets out of the way.
-		fireEvent.click(screen.getByTestId('policy-bar-review-all'));
-		expect(onReviewElevated).toHaveBeenCalledTimes(1);
-		expect(screen.queryByTestId('policy-diagnostic-popover')).not.toBeInTheDocument();
-
-		// Each row hands back its OWN violation, not just a key two rows may share.
-		openPopover();
-		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[0]);
-		expect(onSelectNode).toHaveBeenLastCalledWith(violations[0]);
-		openPopover();
-		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[1]);
-		expect(onSelectNode).toHaveBeenLastCalledWith(violations[1]);
-
-		openPopover();
-		fireEvent.click(screen.getAllByRole('button', { name: 'Replace with "$CUE_FILE_PATH"' })[0]);
-		expect(onApplySafeFix).toHaveBeenCalledWith(violations[0]);
-
-		rerender(
-			<LayerStackProvider>
-				<PolicyDiagnosticChip
-					theme={mockTheme}
-					violations={[]}
-					error="IPC unavailable"
-					onRetry={onRetry}
-				/>
-			</LayerStackProvider>
-		);
-		expect(screen.getByTestId('policy-diagnostic-chip-error')).toHaveTextContent('IPC unavailable');
-		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		expect(onRetry).toHaveBeenCalledTimes(1);
-	});
-
-	it('PolicyDiagnosticChip hides safe-fix button when canApplySafeFix returns false (e.g. settings-only violation)', () => {
-		const settingsViolation = makeViolation({
-			policyId: 'cue.guard.max-concurrent',
-			tier: 1,
-			nodeKey: undefined,
-			safeFix: {
-				label: 'Set max_concurrent to 2',
-				patch: { settings: { max_concurrent: 2 } },
-			},
+			expect(saveButton()).toBeDisabled();
+			expect(screen.getByTestId('pipeline-save-refused')).toHaveTextContent(floor.message);
+			fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
+			expect(onApplyPolicySafeFix).toHaveBeenCalledWith(floor);
 		});
 
-		render(
-			<LayerStackProvider>
-				<PolicyDiagnosticChip
-					theme={mockTheme}
-					violations={[settingsViolation]}
-					onApplySafeFix={vi.fn()}
-					canApplySafeFix={() => false}
-				/>
-			</LayerStackProvider>
-		);
+		it('hides the safe fix when it cannot be applied to this view', () => {
+			renderToolbar({ policyFloors: [makeViolation()], canApplyPolicySafeFix: () => false });
+			expect(screen.queryByTestId('cue-policy-floor-safe-fix')).not.toBeInTheDocument();
+		});
 
-		fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
-		expect(screen.getByTestId('policy-diagnostic-list')).toHaveTextContent(
-			settingsViolation.message
-		);
-		expect(
-			screen.queryByRole('button', { name: 'Set max_concurrent to 2' })
-		).not.toBeInTheDocument();
+		it('fails closed with a Retry when the check itself fails', () => {
+			const { onRetryPolicyCheck } = renderToolbar({ policyError: 'IPC unavailable' });
+
+			expect(saveButton()).toBeDisabled();
+			expect(screen.getByTestId('pipeline-save-refused')).toHaveTextContent('IPC unavailable');
+			fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+			expect(onRetryPolicyCheck).toHaveBeenCalledTimes(1);
+		});
+
+		it('says nothing about safety while there is no draft to save', () => {
+			renderToolbar({ isDirty: false, policyFloors: [makeViolation()] });
+			expect(screen.queryByTestId('pipeline-save-refused')).not.toBeInTheDocument();
+		});
 	});
 
 	it('CommandConfigPanel surfaces Tier 0 CuePolicyFloorNotice on {{CUE_FILE_PATH}} with 1-click safeFix', () => {

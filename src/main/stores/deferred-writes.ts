@@ -163,6 +163,27 @@ export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): 
 }
 
 /**
+ * {@link sweepOrphanTempFiles} in the background, now and once more later: a
+ * leftover too recent to judge at startup (a relaunch right after a crash) is
+ * looked at again once it is old enough, instead of at the next launch. Best
+ * effort, so a failure leaves the leftovers for that launch.
+ */
+export function sweepOrphanTempFilesNowAndLater(
+	filePath: string,
+	onRemoved: (removed: number) => void = () => {}
+): void {
+	const sweep = () =>
+		void sweepOrphanTempFiles(filePath).then(
+			(removed) => {
+				if (removed > 0) onRemoved(removed);
+			},
+			() => {}
+		);
+	sweep();
+	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+}
+
+/**
  * Per-chunk SHA-256 cache for immutable serialized session buffers.
  * The memoized encoder reuses the exact Uint8Array instance for every
  * unchanged session across saves, so caching each chunk's digest in a WeakMap
@@ -251,6 +272,11 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushSync(): void;
 	/** Write pending revisions now and resolve when durable. For IPC and tests. */
 	flushAsync(): Promise<void>;
+	/**
+	 * Resolve once every async write already started has finished with the store's folder, stalled
+	 * ones included, and however it ended. Call it after `flushSync()` and before removing the folder.
+	 */
+	settled(): Promise<void>;
 }
 
 /** Told the top-level keys a write set or removed. */
@@ -381,19 +407,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	// entire multi-MB byte copy of maestro-sessions.json in RAM.
 	let committedDigest: Buffer | null = null;
 
-	// Best-effort cleanup; a failure leaves the leftovers for the next launch. A
-	// leftover too recent to judge at startup (a relaunch right after a crash) is
-	// looked at again once it is old enough, instead of at the next launch.
-	const sweep = () =>
-		void sweepOrphanTempFiles(store.path).then(
-			(removed) => {
-				if (removed > 0)
-					logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions');
-			},
-			() => {}
-		);
-	sweep();
-	setTimeout(sweep, ORPHAN_TEMP_MIN_AGE_MS).unref?.();
+	sweepOrphanTempFilesNowAndLater(store.path, (removed) =>
+		logger.info(`Removed ${removed} orphaned temp file(s) beside ${store.path}`, 'Sessions')
+	);
 
 	/** Mark the current revision dirty and arrange a future ordered drain. */
 	function scheduleWrite(delayMs: number = WRITE_COALESCE_MS): void {
@@ -442,6 +458,13 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	/** Writes past `WRITE_STALL_MS` whose promise has still not settled. */
 	let stalledWrites = 0;
 
+	/** Every async write still touching the folder, whether or not the drain waits for it. */
+	const openWrites = new Set<Promise<boolean>>();
+
+	async function settled(): Promise<void> {
+		while (openWrites.size > 0) await Promise.allSettled(openWrites);
+	}
+
 	/**
 	 * One atomic write of `data` (revision `revision`), no longer waited for after `WRITE_STALL_MS`.
 	 * Moving on is safe: a write commits with a synchronous rename, and only while its revision is
@@ -463,6 +486,9 @@ export function deferStoreWrites<T extends Record<string, any>>(
 				committedDigest = digest;
 			}
 		);
+		openWrites.add(attempt);
+		const closed = () => void openWrites.delete(attempt);
+		attempt.then(closed, closed);
 		const clock = createAwakeClock();
 		try {
 			return await Promise.race([
@@ -681,5 +707,6 @@ export function deferStoreWrites<T extends Record<string, any>>(
 			durableRevision < documentRevision || writeTimer !== null || writeInFlight !== null,
 		flushSync,
 		flushAsync,
+		settled,
 	};
 }

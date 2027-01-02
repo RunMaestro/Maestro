@@ -99,9 +99,7 @@ type PromptViewMode = 'preview' | 'edit';
  */
 type PromptComparisonView = 'default' | 'diff';
 
-// Same order as the Memory Viewer so the two switches read alike; the DEFAULT
-// differs (`edit`), because this pane exists to change a prompt rather than to
-// read one.
+// Same order and same default as the Memory Viewer, so the two switches read alike.
 const VIEW_MODE_OPTIONS = [
 	{
 		value: 'preview' as const,
@@ -110,6 +108,12 @@ const VIEW_MODE_OPTIONS = [
 	},
 	{ value: 'edit' as const, label: 'Edit', title: 'Syntax-highlighted source' },
 ];
+
+// A resolved prompt can contain private values in image URLs. Show the image
+// description without giving the browser a URL to load.
+function PromptPreviewImage({ alt }: { alt?: string }): JSX.Element | null {
+	return alt ? <span>{alt}</span> : null;
+}
 
 /**
  * The first line of `content` containing `query`, trimmed for a tooltip.
@@ -388,12 +392,13 @@ export function MaestroPromptsTab({
 	const [isEditorExpanded, setIsEditorExpanded] = useState(false);
 	const [showHelp, setShowHelp] = useState(false);
 	/**
-	 * Reading or writing. Unlike the Memory Viewer this opens on `edit`: a
-	 * prompt is opened here to be changed, and the rendered form is one
-	 * keystroke away rather than the state you have to leave first.
+	 * Reading or writing. Opens on `preview`, like the Memory Viewer: most
+	 * visits are to read a prompt, and the source is one keystroke away.
 	 */
-	const [viewMode, setViewMode] = useState<PromptViewMode>('edit');
-	const [previewContent, setPreviewContent] = useState('');
+	const [viewMode, setViewMode] = useState<PromptViewMode>('preview');
+	// Tagged with the prompt it was built from, so a switch never paints the
+	// previous prompt's preview while the next one is still building.
+	const [preview, setPreview] = useState<{ promptId: string; content: string } | null>(null);
 	const [isBuildingPreview, setIsBuildingPreview] = useState(false);
 	// Comparison overlays against the bundled default (see PromptComparisonView).
 	// Mutually exclusive with each other and with preview mode.
@@ -427,7 +432,7 @@ export function MaestroPromptsTab({
 
 	// Plugin-contributed prompts (read-only). Empty when the plugins Encore flag
 	// is off. Shaped like CorePrompt so they slot into the same list/editor, but
-	// flagged via pluginPromptIds so save/reset/editing stay disabled for them.
+	// flagged by their category so save/reset/editing stay disabled for them.
 	const pluginContributions = usePluginContributions();
 	const pluginPromptItems = useMemo<CorePrompt[]>(
 		() =>
@@ -441,10 +446,6 @@ export function MaestroPromptsTab({
 				hasDefaultDrifted: false,
 			})),
 		[pluginContributions.prompts]
-	);
-	const pluginPromptIds = useMemo(
-		() => new Set(pluginPromptItems.map((p) => p.id)),
-		[pluginPromptItems]
 	);
 	// The prompts of a switched-off Encore Feature are not listed: the feature
 	// leaves no trace until its tile turns it on.
@@ -460,7 +461,10 @@ export function MaestroPromptsTab({
 		() => new Set(allPrompts.map((prompt) => prompt.category)),
 		[allPrompts]
 	);
-	const isSelectedPluginPrompt = selectedPrompt ? pluginPromptIds.has(selectedPrompt.id) : false;
+	// Read off the prompt itself, not the live contributions: a plugin switched
+	// off while its prompt is open must not turn that prompt into a core one.
+	const isSelectedPluginPrompt = selectedPrompt?.category === PLUGIN_PROMPT_CATEGORY;
+	const previewContent = preview && preview.promptId === selectedPrompt?.id ? preview.content : '';
 
 	const autocomplete = useEditorTemplateAutocomplete({
 		editorRef: editorRef as React.RefObject<MarkdownEditorHandle>,
@@ -596,28 +600,40 @@ export function MaestroPromptsTab({
 	}, [viewMode, showHelp, focusList]);
 
 	// Exit the bundled-default comparison when switching prompts - it describes
-	// the prompt you were looking at, not the one you just opened.
+	// the prompt you were looking at, not the one you just opened. The preview
+	// pane is one element across prompts, so its scroll offset goes too.
 	useEffect(() => {
 		setComparisonView(null);
+		if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
 	}, [selectedPrompt?.id]);
 
 	/**
 	 * Resolve the prompt's template variables against the active agent.
 	 *
-	 * Read through a ref rather than a dependency: the content only changes in
-	 * Edit mode, so rebuilding per keystroke would resolve a preview nobody is
-	 * looking at.
+	 * The draft is read through a ref rather than a dependency: it changes per
+	 * keystroke only in Edit mode, where nobody is looking at the preview. The
+	 * saved content and the unsaved flag ARE dependencies, so a reset or a
+	 * discarded draft repaints the preview.
+	 *
+	 * The agent is read through a ref too, keyed on the fields that can change
+	 * under an open preview (its id, name, provider session): a streaming agent is
+	 * a new object several times a second, and restarting on each one would run
+	 * git every time and could cancel every build before it finished.
 	 */
 	const editedContentRef = useRef(editedContent);
 	editedContentRef.current = editedContent;
+	const activeSessionRef = useRef(activeSession);
+	activeSessionRef.current = activeSession;
 	useEffect(() => {
-		if (viewMode !== 'preview') return;
+		const promptId = selectedPrompt?.id;
+		// A plugin's prompt is never rendered, so never resolve variables into it.
+		if (viewMode !== 'preview' || !promptId || isSelectedPluginPrompt) return;
 		let cancelled = false;
 		const content = editedContentRef.current;
+		const activeSession = activeSessionRef.current;
 		if (!activeSession) {
-			setPreviewContent(
-				'Preview unavailable: no active agent session to resolve template variables against.'
-			);
+			// Nothing to resolve the variables against, but the prompt still reads.
+			setPreview({ promptId, content });
 			return;
 		}
 		setIsBuildingPreview(true);
@@ -644,21 +660,22 @@ export function MaestroPromptsTab({
 					isSessionRemote(activeSession)
 				);
 				if (cancelled) return;
-				setPreviewContent(
-					substituteTemplateVariables(content, {
+				setPreview({
+					promptId,
+					content: substituteTemplateVariables(content, {
 						session: activeSession as any,
 						gitBranch,
 						groupId: (activeSession as any).groupId,
 						historyFilePath,
 						journeyFilePath,
 						conductorProfile,
-					})
-				);
+					}),
+				});
 			} catch (err) {
 				captureException(err instanceof Error ? err : new Error(String(err)), {
 					extra: { context: 'MaestroPromptsTab.buildPreview' },
 				});
-				if (!cancelled) setPreviewContent(`Preview failed: ${String(err)}`);
+				if (!cancelled) setPreview({ promptId, content: `Preview failed: ${String(err)}` });
 			} finally {
 				if (!cancelled) setIsBuildingPreview(false);
 			}
@@ -666,7 +683,17 @@ export function MaestroPromptsTab({
 		return () => {
 			cancelled = true;
 		};
-	}, [viewMode, selectedPrompt?.id, activeSession, conductorProfile]);
+	}, [
+		viewMode,
+		selectedPrompt?.id,
+		selectedPrompt?.content,
+		isSelectedPluginPrompt,
+		hasUnsavedChanges,
+		activeSession?.id,
+		activeSession?.name,
+		activeSession?.agentSessionId,
+		conductorProfile,
+	]);
 
 	/**
 	 * Open (or, if it is already showing, close) a comparison against the
@@ -1056,6 +1083,8 @@ export function MaestroPromptsTab({
 	const renderEditorContent = useCallback(() => {
 		// A plugin owns its prompt's content, so it is shown in the same editor
 		// with writing switched off - readable and copyable, never saveable.
+		// Never rendered, in Preview either: with the variables resolved, a remote
+		// image in the plugin's text could carry the user's profile off in its URL.
 		if (isSelectedPluginPrompt) {
 			return (
 				<div className="prompt-editor-shell" style={{ borderColor: theme.colors.border }}>
@@ -1169,6 +1198,7 @@ export function MaestroPromptsTab({
 								isBuildingPreview && !previewContent ? 'Building preview...' : previewContent
 							}
 							theme={theme}
+							imageRenderer={PromptPreviewImage}
 							containerRef={previewScrollRef}
 							searchHighlight={
 								filterQueryTrimmed

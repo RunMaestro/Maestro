@@ -173,7 +173,7 @@ describe('hardened acceptance preflight', () => {
 		}
 	);
 
-	it('holds the send when native apply fails or returns no destination identity', async () => {
+	it('fails acceptance, never taking text for it, when native apply fails or returns no identity', async () => {
 		const { journal, plan } = await acceptanceScenario();
 		await expect(
 			applyAcceptanceHop(

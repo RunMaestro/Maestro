@@ -13,13 +13,20 @@ import Fastify from 'fastify';
 import * as opaque from '@serenity-kit/opaque';
 import * as dns from 'dns-packet';
 import QRCode from 'qrcode';
-import { BrowserWindow, clipboard, ipcMain, dialog, shell as electronShell } from 'electron';
+import { type BrowserWindow, clipboard, dialog, shell as electronShell } from 'electron';
+import {
+	REMOTE_ACCESS_VISIBILITY_CHANNEL,
+	type RemoteAccessAction,
+	type RemoteAccessPayload,
+} from '../../../shared/remoteDesktopAccess';
 import { availableLanInterfaces } from '../../../main/lite/discovery/interfaces';
 import { MdnsAdvertiser } from '../../../main/lite/discovery/advertiser';
 import { parseInvitation } from '../../../main/lite/discovery/invitation';
 import { PairingHost } from '../../../main/lite/pairing/host';
 import { PairingClient } from '../../../main/lite/pairing/client';
-import { HostPairingWindow, type HostPairingOptions } from '../../../main/lite/pairing/host-window';
+import { HostAccess, type HostPairingOptions } from '../../../main/lite/pairing/host-access';
+import { setAgentLinkService } from '../../../main/federation/agent-links';
+import { startAgentLinks } from '../../../main/federation/agent-links-runtime';
 
 import { registerPairingRoutes } from '../../../main/lite/pairing/routes';
 import { hash, token, PAIR_PATH, type PairingTransport } from '../../../main/lite/pairing/protocol';
@@ -70,24 +77,6 @@ vi.mock('electron', () => ({
 				})
 		),
 	},
-	BrowserWindow: vi.fn(function () {
-		const events = new Map<string, () => void>();
-		return {
-			webContents: { mainFrame: { url: '' }, on: vi.fn(), setWindowOpenHandler: vi.fn() },
-			on: (name: string, callback: () => void) => events.set(name, callback),
-			loadURL: vi.fn(async function (
-				this: { webContents: { mainFrame: { url: string } } },
-				url: string
-			) {
-				this.webContents.mainFrame.url = url;
-			}),
-			isDestroyed: vi.fn(() => false),
-			show: vi.fn(),
-			focus: vi.fn(),
-			close: vi.fn(() => events.get('closed')?.()),
-		};
-	}),
-	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
 	clipboard: { writeText: vi.fn() },
 	shell: { openExternal: vi.fn(async () => {}), openPath: vi.fn(async () => '') },
 }));
@@ -106,7 +95,7 @@ class MockSocket extends EventEmitter {
 }
 const endpoint = 'https://host.example.test:8443';
 const options = { name: 'Synthetic host', appVersion, endpoints: () => [endpoint] };
-let shell: HostPairingWindow | undefined;
+let shell: HostAccess | undefined;
 
 beforeAll(async () => {
 	await opaque.ready;
@@ -125,24 +114,28 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
-/** Open the synthetic host window and invoke its local IPC handler with the matching sender frame. */
+/** A desktop window with the controls open, as far as `HostAccess` can tell. */
+function desktopWindow() {
+	const contents = Object.assign(new EventEmitter(), { send: vi.fn() });
+	const window = Object.assign(new EventEmitter(), {
+		webContents: contents,
+		isDestroyed: () => false,
+		isMinimized: () => false,
+		show: vi.fn(),
+		focus: vi.fn(),
+	});
+	return { window: window as unknown as BrowserWindow, events: window, contents };
+}
+
+/** Open the controls in a synthetic window, and act the way its modal does. */
 async function local(config: HostPairingOptions = options) {
-	shell = new HostPairingWindow();
-	await shell.open(
-		{
-			isDestroyed: () => false,
-			isMinimized: () => false,
-			show: vi.fn(),
-			focus: vi.fn(),
-		} as unknown as BrowserWindow,
-		'host-id',
-		config
-	);
-	const window = vi.mocked(BrowserWindow).mock.results.at(-1)!.value;
-	const handler = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
-	const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
-	const invoke = (action: string, payload?: object) => handler(event as never, action, payload);
-	return { invoke, window, event, handler, shell };
+	const active = new HostAccess();
+	shell = active;
+	const { window, events, contents } = desktopWindow();
+	await active.open(window, 'host-id', config);
+	const invoke = (action: string, payload?: object): Promise<any> =>
+		active.act(window, action as RemoteAccessAction, payload as RemoteAccessPayload);
+	return { invoke, window, events, contents, shell: active };
 }
 const enable = { name: 'Synthetic host', endpoint, consent: true };
 
@@ -368,21 +361,13 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		expect(enabled.advertising).toBe(true);
 		await expect(invoke('enable-direct', { consent: true })).rejects.toThrow('Disable direct LAN');
 		await expect(invoke('enable', enable)).rejects.toThrow('Disable direct LAN');
-		window.close();
+		shell.closeControls(window);
 		expect(
 			shell.host?.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', '192.168.20.10')
 		).toBe(true);
 		expect(stop).not.toHaveBeenCalled();
-		await shell.open({ isDestroyed: () => false } as BrowserWindow, 'host-id', {
-			...options,
-			listenLan,
-		});
-		const reopened = vi.mocked(BrowserWindow).mock.results.at(-1)!.value;
-		const handler = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
-		const disabled = await handler(
-			{ sender: reopened.webContents, senderFrame: reopened.webContents.mainFrame } as never,
-			'disable-lan'
-		);
+		await shell.open(window, 'host-id', { ...options, listenLan });
+		const disabled = await invoke('disable-lan');
 		expect(disabled.lan.enabled).toBe(false);
 		expect(shell.host).toBeUndefined();
 		expect(stop).toHaveBeenCalledOnce();
@@ -446,7 +431,7 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		vi.mocked(dialog.showMessageBox)
 			.mockReturnValueOnce(firstReply.promise)
 			.mockResolvedValueOnce({ response: 0, checkboxChecked: false });
-		const { invoke, shell: active } = await local();
+		const { invoke, contents, shell: active } = await local();
 		await invoke('enable', enable);
 		const host = active.host!,
 			route = { endpoint, source: 'lan' as const };
@@ -479,6 +464,8 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		);
 		expect((await invoke('state')).focusRequestId).toBe(first.requestId);
 		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+		// Show code brings the controls up once. The declined request does not.
+		expect(contents.send.mock.calls).toEqual([[REMOTE_ACCESS_VISIBILITY_CHANNEL, true]]);
 		expect(host.devices.list('host-id')).toEqual([]);
 	});
 	it.each(['cancel', 'expire', 'shutdown'] as const)(
@@ -597,11 +584,10 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		expect(host.localRequests()[0].pin).toMatch(/^\d{6}$/);
 		await expect(invoke('confirm', { id: request.requestId })).rejects.toThrow('pin-issued');
 		await invoke('invite');
-		window.close();
+		active.closeControls(window);
 		expect(active.host).toBeUndefined();
 		expect(host.localRequests()).toEqual([]);
 		expect(() => host.status(request.requestId, capability)).toThrow('unknown-request');
-		expect(ipcMain.removeHandler).toHaveBeenCalledWith('litePairing:local');
 	});
 	it('revokes a synthetic metadata grant on stop without bypassing normal login', async () => {
 		const { invoke, shell: active } = await local();
@@ -687,11 +673,38 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		expect(active.host).toBeDefined();
 		expect(mocks.sockets).not.toHaveBeenCalled();
 	});
-	it('rejects remote frames and late QR work after stop', async () => {
-		const { invoke, handler, event } = await local();
-		await expect(
-			handler({ ...event, senderFrame: { url: event.senderFrame.url } } as never, 'state')
-		).rejects.toThrow('Host-local');
+	it.each([
+		['closes', 'window', 'closed'],
+		['reloads', 'contents', 'did-navigate'],
+		['crashes', 'contents', 'render-process-gone'],
+	] as const)('ends temporary access when its window %s', async (_how, target, event) => {
+		const { invoke, events, contents, shell: active } = await local();
+		await invoke('enable', enable);
+		(target === 'window' ? events : contents).emit(event);
+		expect(active.host).toBeUndefined();
+		await expect(invoke('state')).rejects.toThrow('not open in this window');
+	});
+	it('keeps temporary access until the last window closes its controls', async () => {
+		const { invoke, window, shell: active } = await local();
+		const other = desktopWindow();
+		await active.open(other.window, 'host-id', options);
+		await invoke('enable', enable);
+		active.closeControls(window);
+		expect(active.host).toBeDefined();
+		active.closeControls(other.window);
+		expect(active.host).toBeUndefined();
+	});
+	it('dismisses open controls when the server stops', async () => {
+		const { contents, shell: active } = await local();
+		await active.close();
+		expect(contents.send).toHaveBeenCalledWith(REMOTE_ACCESS_VISIBILITY_CHANNEL, false);
+		expect(contents.listenerCount('did-navigate')).toBe(0);
+	});
+	it('rejects windows without the controls open and late QR work after stop', async () => {
+		const { invoke, shell: active } = await local();
+		await expect(active.act(desktopWindow().window, 'state')).rejects.toThrow(
+			'not open in this window'
+		);
 		await invoke('enable', enable);
 		const pending = invoke('invite');
 		await invoke('stop');
@@ -699,7 +712,7 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		expect((await invoke('state')).invitation).toBeUndefined();
 	});
 
-	it('supports first-class Cloudflare Tunnel access with auto-invitation, window-close persistence, tunnel revocation, and explicit disable', async () => {
+	it('supports first-class Cloudflare Tunnel access with auto-invitation, modal-close persistence, tunnel revocation, and explicit disable', async () => {
 		let tunnelRunning = false;
 		let tunnelUrl: string | undefined;
 		const tunnelOrigin = 'https://maple-leaf.trycloudflare.com';
@@ -779,9 +792,9 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		);
 		await expect(invoke('enable', enable)).rejects.toThrow('Disable Cloudflare Tunnel');
 
-		// Closing the Remote Desktop Access window keeps managed Cloudflare Tunnel access active
+		// Closing the Remote Desktop Access modal keeps managed Cloudflare Tunnel access active
 		// without an 8-hour hard cutoff (invitation expiry remains tracked separately).
-		window.close();
+		active.closeControls(window);
 		expect(active.host).toBeDefined();
 		expect(active.host?.isPublishedRequest('maple-leaf.trycloudflare.com', '127.0.0.1')).toBe(true);
 		const realNow = Date.now;
@@ -800,23 +813,15 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		// Re-open, re-enable, and verify explicit disable-cloudflare shuts it down cleanly.
 		tunnelRunning = true;
 		tunnelUrl = tunnelOrigin;
-		await active.open({ isDestroyed: () => false } as BrowserWindow, 'host-id', {
+		await active.open(window, 'host-id', {
 			...options,
 			endpoints: () => (tunnelRunning && tunnelUrl ? [tunnelUrl] : []),
 			tunnelStatus,
 			startTunnel,
 		});
-		const reopened = vi.mocked(BrowserWindow).mock.results.at(-1)!.value;
-		const handler = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
-		const invokeReopened = (action: string, payload?: object) =>
-			handler(
-				{ sender: reopened.webContents, senderFrame: reopened.webContents.mainFrame } as never,
-				action,
-				payload
-			);
-		await invokeReopened('enable-cloudflare', { consent: true });
+		await invoke('enable-cloudflare', { consent: true });
 		expect(active.host).toBeDefined();
-		const disabled = await invokeReopened('disable-cloudflare');
+		const disabled = await invoke('disable-cloudflare');
 		expect(disabled.enabled).toBe(false);
 		expect(disabled.cloudflare.enabled).toBe(false);
 		expect(active.host).toBeUndefined();
@@ -848,5 +853,115 @@ describe('mocked advertisement lifecycle', () => {
 		expect(broken.close).toHaveBeenCalled();
 		expect(failed).toHaveBeenCalledWith('LAN advertisement unavailable on selected interface');
 		unavailable.stop();
+	});
+});
+
+describe('network access of a paired computer', () => {
+	const id = 'A'.repeat(43);
+	const access = async (host: HostAccess) => (await host.federationDevices())[0].networkAccess;
+	const answer = (response: number) =>
+		vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+
+	/** A host with one Federation pairing that predates the switch, and the controls open. */
+	async function withOldPairing() {
+		const row = {
+			id,
+			name: 'Laptop',
+			instanceId: 'host-id',
+			origin: endpoint,
+			createdAt: 1,
+			purpose: 'federation',
+			verifier: 'a'.repeat(64),
+		};
+		writeFileSync(path.join(mocks.directory, 'lite-paired-devices.json'), JSON.stringify([row]));
+		const host = await local();
+		await host.shell.initialize('host-id', { ...options, parent: () => host.window });
+		return host;
+	}
+
+	it('is off for an old pairing, and the owner turns it on in the controls without a question', async () => {
+		const { invoke, shell: host } = await withOldPairing();
+		expect(await access(host)).toBeUndefined();
+		const state = await invoke('set-network-access', { id, allowed: true });
+		expect(state.devices[0].networkAccess).toBe(true);
+		expect(dialog.showMessageBox).not.toHaveBeenCalled();
+	});
+
+	it('stays off for a command until a person at this computer says yes', async () => {
+		const { shell: host } = await withOldPairing();
+		answer(0);
+		await expect(host.setNetworkAccessFromCommand(id, true)).rejects.toThrow('keep it off');
+		expect(await access(host)).toBeUndefined();
+
+		answer(1);
+		await host.setNetworkAccessFromCommand(id, true);
+		expect(await access(host)).toBe(true);
+		expect(vi.mocked(dialog.showMessageBox).mock.calls[1][1]).toMatchObject({ defaultId: 0 });
+
+		// Off takes no question.
+		await host.setNetworkAccessFromCommand(id, false);
+		expect(await access(host)).toBe(false);
+		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('linking agents with a paired computer', () => {
+	const id = 'B'.repeat(43);
+	const linked = async (host: HostAccess) => (await host.federationDevices())[0].agentLink === true;
+
+	async function withPairing() {
+		const row = {
+			id,
+			name: 'Laptop',
+			instanceId: 'host-id',
+			origin: endpoint,
+			createdAt: 1,
+			purpose: 'federation',
+			verifier: 'a'.repeat(64),
+		};
+		writeFileSync(path.join(mocks.directory, 'lite-paired-devices.json'), JSON.stringify([row]));
+		const host = await local();
+		await host.shell.initialize('host-id', { ...options, parent: () => host.window });
+		const links = startAgentLinks({
+			getWebServer: () => ({ pairedComputers: host.shell }) as never,
+			readSessions: () => [],
+			readGroups: () => [],
+			readEncoreFeatures: () => undefined,
+		});
+		return { ...host, links };
+	}
+	afterEach(() => setAgentLinkService(null));
+
+	it('is off for an existing pairing, and the owner turns it on in the controls', async () => {
+		const { invoke, shell: host } = await withPairing();
+		expect(await linked(host)).toBe(false);
+		const state = await invoke('set-agent-link', { id, allowed: true });
+		expect(state.agentLinks).toEqual([
+			{
+				id,
+				computer: 'Laptop',
+				pairedAs: 'device',
+				allowed: true,
+				status: 'offline',
+				agents: [],
+			},
+		]);
+		expect(dialog.showMessageBox).not.toHaveBeenCalled();
+	});
+
+	it('waits for a person when a command asks, and takes no question to turn off', async () => {
+		const { shell: host, links } = await withPairing();
+		const answer = (response: number) =>
+			vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+		answer(0);
+		await expect(links.setAllowed(id, true, false)).rejects.toThrow('keep it off');
+		expect(await linked(host)).toBe(false);
+		answer(1);
+		await links.setAllowed(id, true, false);
+		expect(await linked(host)).toBe(true);
+		await links.setAllowed(id, false, false);
+		expect(await linked(host)).toBe(false);
+		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+		await expect(links.setAllowed('unknown', true, true)).rejects.toThrow('No such linked');
 	});
 });
