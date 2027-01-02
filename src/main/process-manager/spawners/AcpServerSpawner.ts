@@ -38,10 +38,14 @@ import {
 	type AcpSdk,
 } from '../../../shared/maestro-lib/harness/acp/client';
 import {
+	applyAcpNamedMode,
 	applyAcpTurnMode,
 	type AcpTurnGuard,
 } from '../../../shared/maestro-lib/harness/acp/session-mode';
-import { applyAcpTurnSelection } from '../../../shared/maestro-lib/harness/acp/session-selection';
+import {
+	acpModelSelection,
+	applyAcpTurnSelection,
+} from '../../../shared/maestro-lib/harness/acp/session-selection';
 import { endAcpAgent } from '../../../shared/maestro-lib/harness/acp/end-agent';
 import { stopAcpRemote } from '../../../shared/maestro-lib/harness/acp/ssh-launch';
 import {
@@ -69,12 +73,16 @@ import type {
 	HarnessControlCapabilities,
 	HarnessInteractionCancelReason,
 } from '../../../shared/harness-control/types';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import {
 	STEERING_TURN_FINISHED_DETAIL,
 	type SteeringResultFrame,
 } from '../../../shared/chatSteering';
-import { steersByAcpPrompt } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	selectsOverAcpProtocol,
+	steersByAcpPrompt,
+} from '../../../shared/maestro-lib/providers/native-control';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
 import {
 	ChildNativeTurnBase,
@@ -320,14 +328,17 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 		sessionId: string,
 		record: AcpSessionRecord
 	): Promise<void> {
-		const { modelId, effort, acpPresetId: presetId } = this.config;
+		const { toolType, acpModeId, acpPresetId: presetId } = this.config;
+		const agentName = this.nativeOnly ? undefined : getAgentDisplayName(toolType);
+		const session = { sessionId, record, limitMs: ACP_SESSION_TIMEOUT_MS };
+		if (acpModeId) {
+			this.notices.push(...(await applyAcpNamedMode(sdk, connection, session, acpModeId)));
+		}
 		const notices = await applyAcpTurnSelection(sdk, connection, {
-			sessionId,
-			record,
-			modelId,
-			effort,
+			...session,
+			...acpModelSelection(toolType, this.config.modelId, this.config.effort),
 			presetId,
-			limitMs: ACP_SESSION_TIMEOUT_MS,
+			agentName,
 		});
 		this.notices.push(...notices);
 	}
@@ -358,7 +369,11 @@ abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
 	 */
 	protected directoryRoots(supported: boolean): string[] {
 		const grants = this.config.sessionAdditionalDirectories;
-		if (this.nativeOnly) return assertAcpDirectoryRoots(grants, supported);
+		// Antigravity got them as launch arguments.
+		if (this.config.toolType === 'antigravity') return [];
+		if (this.nativeOnly || selectsOverAcpProtocol(this.config.toolType)) {
+			return assertAcpDirectoryRoots(grants, supported);
+		}
 		if (grants?.length) {
 			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
 		}
@@ -566,6 +581,12 @@ class AcpTurn extends AcpTurnBase {
 		const { config } = this;
 		const { child } = this.turn;
 		const record = this.nativeOnly ? new AcpSessionRecord(config.agentSessionId) : undefined;
+		// What the session offers, for a provider whose launch names no model, effort or mode.
+		const offers =
+			record ??
+			(selectsOverAcpProtocol(config.toolType)
+				? new AcpSessionRecord(config.agentSessionId)
+				: undefined);
 		this.connection = connectAcpClient(
 			sdk,
 			child,
@@ -580,7 +601,7 @@ class AcpTurn extends AcpTurnBase {
 						signal
 					),
 				onSessionUpdate: (notification) => {
-					record?.observe(notification);
+					offers?.observe(notification);
 					this.handleSessionUpdate(notification);
 				},
 			},
@@ -622,12 +643,12 @@ class AcpTurn extends AcpTurnBase {
 			limitMs: this.nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		if (mcpServersRefused) this.notices.push(acpMcpRefusedNotice(mcpServers, config.acpPresetId));
-		record?.open(sessionId, response);
+		offers?.open(sessionId, response);
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = sessionId;
 		const guard = await this.applyMode(sdk, this.connection, sessionId, record);
 		if (this.finishIfCancelled()) return;
-		if (record) await this.applySelection(sdk, this.connection, sessionId, record);
+		if (offers) await this.applySelection(sdk, this.connection, sessionId, offers);
 		if (this.finishIfCancelled()) return;
 		this.emitAcpInit(sessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
@@ -742,11 +763,7 @@ class WarmAcpTurn extends AcpTurnBase {
 		if (await this.cleanupIfCancelled()) return;
 		this.assertImagesDeliverable();
 
-		// Antigravity got them as launch arguments.
-		const additionalDirectories =
-			config.toolType === 'antigravity'
-				? []
-				: this.directoryRoots(lease.supportsAdditionalDirectories);
+		const additionalDirectories = this.directoryRoots(lease.supportsAdditionalDirectories);
 		const needsLoadSession =
 			Boolean(config.agentSessionId) && lease.providerSessionId !== config.agentSessionId;
 		if (needsLoadSession && !lease.supportsLoadSession && !lease.supportsResumeSession) {

@@ -11,6 +11,7 @@
 
 import type { ClientConnection } from '@agentclientprotocol/sdk';
 import { getAcpPreset } from '../../../acp/presets';
+import { antigravitySdkSelection } from '../../../antigravityModels';
 import type { OmpLiveConfigOption } from '../../../ompWorkbench';
 import { asRecord } from '../../../typeGuards';
 import {
@@ -158,6 +159,8 @@ export async function applyAcpTurnSelection(
 		modelId?: string;
 		effort?: string;
 		presetId?: unknown;
+		/** How a notice names the agent, when it has no preset. */
+		agentName?: string;
 		limitMs?: number;
 		/** Where the user changes these settings. */
 		settingsOf?: 'tab' | 'agent';
@@ -203,14 +206,32 @@ export async function applyAcpTurnSelection(
 	return notices;
 }
 
+/**
+ * The model and effort to ask a session for. Antigravity lists a model and its effort
+ * apart, and Maestro can hold both in one name (`gemini-4-neon-high`).
+ */
+export function acpModelSelection(
+	toolType: string,
+	modelId: string | undefined,
+	effort: string | undefined
+): { modelId?: string; effort?: string } {
+	if (toolType !== 'antigravity') return { modelId, effort };
+	const selection = antigravitySdkSelection(modelId, effort);
+	return { modelId: selection.model, effort: selection.effort };
+}
+
 function selectionNotice(
 	setting: Setting,
 	wanted: string,
 	problem: string,
 	selection: AcpSessionSelection,
-	{ presetId, settingsOf = 'tab' }: { presetId?: unknown; settingsOf?: 'tab' | 'agent' }
+	{
+		presetId,
+		agentName = 'This ACP agent',
+		settingsOf = 'tab',
+	}: { presetId?: unknown; agentName?: string; settingsOf?: 'tab' | 'agent' }
 ): string {
-	const name = getAcpPreset(presetId)?.label ?? 'This ACP agent';
+	const name = getAcpPreset(presetId)?.label ?? agentName;
 	const { current } = selection.offer(setting);
 	const label = setting === 'model' ? 'model' : 'effort level';
 	const used = current ? `the ${label} "${plainText(current)}"` : `its own ${label}`;

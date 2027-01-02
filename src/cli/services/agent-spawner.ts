@@ -117,8 +117,10 @@ import {
 	type ClaudeSpawnCoreDeps,
 } from '../../shared/maestro-lib/launch/interactive-mode';
 import {
+	controlModeForTurn,
 	isNativeOnlyProvider,
 	resolveHarnessControlMode,
+	supportsAcpNativeControl,
 	type HarnessControlMode,
 } from '../../shared/maestro-lib/providers/native-control';
 import type {
@@ -2132,15 +2134,18 @@ async function spawnAgentOnce(
 
 	if (
 		options &&
-		resolveHarnessControlMode({ toolType, harnessControlMode: options.harnessControlMode }) ===
-			'native'
+		controlModeForTurn(
+			toolType,
+			resolveHarnessControlMode({ toolType, harnessControlMode: options.harnessControlMode }),
+			options.readOnlyMode === true || options.permissionMode === 'readonly'
+		) === 'native'
 	) {
 		const onRemote = !!options.sshRemoteConfig?.enabled;
 		if (onRemote && !isNativeOnlyProvider(toolType)) {
 			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
-		// An `acp` agent takes them as content blocks, and says itself when it cannot.
-		if (options.images?.length && !isNativeOnlyProvider(toolType)) {
+		// ACP takes them as content blocks, and the agent says itself when it cannot.
+		if (options.images?.length && !supportsAcpNativeControl(toolType)) {
 			return spawnFailureResult('Native CLI control takes no images. Nothing was started.');
 		}
 		const command = onRemote

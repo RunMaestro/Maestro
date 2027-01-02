@@ -952,7 +952,7 @@ function runningTurnIsReadOnly(session: Session, tabId: string): boolean {
  * queue's gate and the Send menu's help, so the two cannot name different causes.
  *
  * Antigravity is the one provider whose answer also depends on app settings: only its ACP
- * transport steers, and OMP Workbench decides whether a turn runs there.
+ * transport steers, and OMP Workbench can put a turn there that the agent did not ask for.
  */
 export function nativeControlSteers(
 	session: Pick<
@@ -968,8 +968,9 @@ export function nativeControlSteers(
 	if (session.liftedTo) return false;
 	const { encoreFeatures, ompWorkbenchSettings } = useSettingsStore.getState();
 	return antigravityRunsOnAcp({
-		workbench: encoreFeatures.ompWorkbench === true,
-		native: session.harnessControlMode === 'native' || ompWorkbenchSettings.autoNativeOmp,
+		native:
+			session.harnessControlMode === 'native' ||
+			(encoreFeatures.ompWorkbench === true && ompWorkbenchSettings.autoNativeOmp),
 		readOnly: readOnlyTurn,
 		remote: isSessionRemote(session),
 	});
@@ -1237,7 +1238,7 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'codex-exec':
 		'This Codex agent runs on the exec transport. Set Codex Transport to app server to steer it.',
 	'antigravity-transport':
-		'This Antigravity turn reads a message only after it ends. Steering needs OMP Workbench, native control, and a turn that is not read-only.',
+		'This Antigravity turn reads a message only after it ends. To steer, set Drive with to ACP in the agent settings. Read-only turns cannot be steered.',
 	'api-token-source':
 		'This turn is running on the API token source, which takes no input until it ends.',
 	'nothing-to-type': 'The message has no text to steer with.',
@@ -1250,7 +1251,7 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	paused: 'The message is paused. Resume it from its queued card.',
 	'waiting-for-connection': 'The message is waiting for the agent to reconnect.',
 	'native-local-only':
-		'Native control runs only on this machine, so it cannot run this agent over SSH. Select the current transport in the agent settings to run and steer it.',
+		'This agent is set to a connection that runs only on this machine, so it cannot run over SSH. Set Drive with to CLI in the agent settings.',
 	'maestro-p-outdated': 'Update maestro-p on this remote to steer.',
 	'steer-in-flight': 'A steer for this message is already waiting for an answer.',
 	'tui-command-prefix':

@@ -101,7 +101,7 @@ export async function duplicateAgent(
 		retryOnTokenExhaustion: input.retryOnTokenExhaustion,
 		codexAutoResetOnExhaustion: input.codexAutoResetOnExhaustion,
 		codexTransport: input.codexTransport,
-		// Duplicate in the New Agent dialog keeps the source's Control Mode.
+		// Duplicate in the New Agent dialog keeps the source's Drive with choice.
 		harnessControlMode: input.harnessControlMode,
 		acpPresetId: input.acpPresetId,
 	};

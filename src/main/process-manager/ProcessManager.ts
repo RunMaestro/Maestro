@@ -27,7 +27,6 @@ import { ompRpcSessionManager } from './spawners/OmpRpcSessionManager';
 import { warmAcpSessionManager } from './spawners/WarmAcpSessionManager';
 import { stopLiveAcpAgents } from './utils/liveAcpAgents';
 import { ompWorkbenchRuntime } from '../omp-workbench/OmpWorkbenchRuntime';
-import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
 import { GrokAcpSpawner, type GrokCommandObservationSelection } from './spawners/GrokAcpSpawner';
 import type { GrokCommandObservation } from '../agents/grok-skills';
 import { codexAppServerConfigBlocker, wantsCodexAppServer } from '../codex-app-server/invocation';
@@ -107,7 +106,6 @@ export class ProcessManager extends EventEmitter {
 	private _hermesApiSpawner: HermesApiSpawner | undefined;
 	private _claudeSdkSpawner: ClaudeSdkSpawner | undefined;
 	private _copilotSdkSpawner: CopilotSdkSpawner | undefined;
-	private _antigravitySdkSpawner: AntigravitySdkSpawner | undefined;
 	private _localCommandRunner: LocalCommandRunner | undefined;
 	private _sshCommandRunner: SshCommandRunner | undefined;
 	private readonly appVersion: string | undefined;
@@ -279,21 +277,6 @@ export class ProcessManager extends EventEmitter {
 	}
 	private set copilotSdkSpawner(value: CopilotSdkSpawner) {
 		this._copilotSdkSpawner = value;
-	}
-
-	private get antigravitySdkSpawner(): AntigravitySdkSpawner {
-		if (!this._antigravitySdkSpawner) {
-			this._antigravitySdkSpawner = new AntigravitySdkSpawner(
-				this.processes,
-				this,
-				this.bufferManager,
-				(config) => this.fallbackToCli(config)
-			);
-		}
-		return this._antigravitySdkSpawner;
-	}
-	private set antigravitySdkSpawner(value: AntigravitySdkSpawner) {
-		this._antigravitySdkSpawner = value;
 	}
 
 	private get grokAcpSpawner(): GrokAcpSpawner {
@@ -634,8 +617,6 @@ export class ProcessManager extends EventEmitter {
 				result = this.copilotSdkSpawner.spawn(configWithCoworkingSession);
 			} else if (configWithCoworkingSession.nativeAcpArgs) {
 				result = this.acpServerSpawner.spawn(configWithCoworkingSession);
-			} else if (configWithCoworkingSession.toolType === 'antigravity') {
-				result = this.antigravitySdkSpawner.spawn(configWithCoworkingSession);
 			} else if (configWithCoworkingSession.nativeRpcProtocol) {
 				result = this.rpcServerSpawner.spawn(configWithCoworkingSession);
 			} else {

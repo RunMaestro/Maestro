@@ -110,9 +110,7 @@ describe('suggestEnvVarKeys', () => {
 			(entry) => entry.key
 		);
 
-		expect(keys).toEqual(
-			expect.arrayContaining(['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'ANTIGRAVITY_PYTHON'])
-		);
+		expect(keys).toEqual(expect.arrayContaining(['GEMINI_API_KEY', 'AGY_ADC_AUTH']));
 		// agy does not read GOOGLE_API_KEY, so suggesting it would be a silent no-op.
 		expect(keys).not.toContain('GOOGLE_API_KEY');
 	});

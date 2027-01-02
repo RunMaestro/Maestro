@@ -1,4 +1,5 @@
 import { getAgentDisplayName } from '../../agentMetadata';
+import { ANTIGRAVITY_READ_ONLY_SETTINGS } from './antigravity-read-only';
 import type { AgentConfig } from './definitions';
 
 export type HarnessControlMode = 'current' | 'native';
@@ -13,14 +14,30 @@ const SDK_PROVIDERS: Record<string, true> = {
 	'claude-code': true,
 	'copilot-cli': true,
 	hermes: true,
-	antigravity: true,
 };
 
 const ACP_PROVIDERS: Record<string, true> = {
 	grok: true,
 	'qwen3-coder': true,
 	'factory-droid': true,
+	antigravity: true,
+	opencode: true,
 	acp: true,
+};
+
+/**
+ * ACP providers whose `acp` command takes no model, effort or custom arguments. They get
+ * their model and effort over the protocol, after the session opens.
+ */
+const PROTOCOL_SELECTION_PROVIDERS: Record<string, true> = {
+	antigravity: true,
+	opencode: true,
+};
+
+/** Providers whose Read-Only fence exists only in their CLI launch. */
+const CLI_READ_ONLY_PROVIDERS: Record<string, true> = {
+	antigravity: true,
+	opencode: true,
 };
 
 /** Providers with no CLI transport: they run over their native protocol or not at all. */
@@ -47,18 +64,16 @@ export function steersByAcpPrompt(toolType: string): boolean {
 
 /**
  * Whether an Antigravity turn runs on `agy acp`, its one transport that takes a steer. Print
- * mode holds a second message until the turn ends, and the SDK sidecar takes none. The spawn
- * and the Steer control share this rule, so the control is offered only where the turn steers.
+ * mode holds a second message until the turn ends. The Steer control reads this rule, so it is
+ * offered only where the turn steers.
  */
 export function antigravityRunsOnAcp(turn: {
-	/** The OMP Workbench Encore Feature is on. */
-	workbench: boolean;
 	/** The turn's resolved control mode is native. */
 	native: boolean;
 	readOnly: boolean;
 	remote: boolean;
 }): boolean {
-	return turn.workbench && turn.native && !turn.readOnly && !turn.remote;
+	return turn.native && !turn.readOnly && !turn.remote;
 }
 
 /** Narrow persisted/IPC input to the two supported harness-control modes. */
@@ -77,6 +92,33 @@ export function supportsNativeControl(toolType: string): boolean {
 		SDK_PROVIDERS[toolType] === true ||
 		RPC_PROVIDERS[toolType] !== undefined
 	);
+}
+
+/** True when the provider's ACP launch carries no model, effort or custom arguments. */
+export function selectsOverAcpProtocol(toolType: string): boolean {
+	return PROTOCOL_SELECTION_PROVIDERS[toolType] === true;
+}
+
+/**
+ * The mode one turn runs in. A Read-Only turn stays on the CLI for a provider whose write
+ * fence is a CLI launch argument, whatever the agent is set to.
+ */
+export function controlModeForTurn(
+	toolType: string,
+	mode: HarnessControlMode,
+	readOnly: boolean
+): HarnessControlMode {
+	return readOnly && CLI_READ_ONLY_PROVIDERS[toolType] ? 'current' : mode;
+}
+
+export type NativeTransport = 'ACP' | 'RPC' | 'SDK';
+
+/** What `native` means for this provider, by the name the user sees. Null without native control. */
+export function nativeTransport(toolType: string): NativeTransport | null {
+	if (ACP_PROVIDERS[toolType]) return 'ACP';
+	// Hermes speaks JSON-RPC to its own gateway process.
+	if (RPC_PROVIDERS[toolType] || toolType === 'hermes') return 'RPC';
+	return SDK_PROVIDERS[toolType] ? 'SDK' : null;
 }
 
 /** Select the Pi/OMP JSON-RPC launch protocol, or null for non-RPC providers. */
@@ -126,10 +168,14 @@ export function resolveHarnessControlMode(source: {
 		: 'current';
 }
 
-/** Base ACP launch args. Model, effort, and custom args are appended by the existing override pipeline. */
+/**
+ * Base ACP launch args. Model, effort, and custom args are appended by the existing override
+ * pipeline, except for a provider that {@link selectsOverAcpProtocol}.
+ */
 export function buildNativeAcpBaseArgs(
 	agent: AgentConfig,
-	permissionMode?: 'full' | 'standard' | 'readonly'
+	permissionMode?: 'full' | 'standard' | 'readonly',
+	additionalDirectories?: readonly string[]
 ): string[] | null {
 	if (!supportsAcpNativeControl(agent.id)) return null;
 	const permissionArgs =
@@ -145,6 +191,11 @@ export function buildNativeAcpBaseArgs(
 			return ['--acp', ...permissionArgs];
 		case 'factory-droid':
 			return ['exec', ...permissionArgs, '--output-format', 'acp'];
+		case 'antigravity':
+			return buildAntigravityAcpArgs(permissionMode, additionalDirectories);
+		case 'opencode':
+			// Its permission rules ride in OPENCODE_CONFIG_CONTENT, as on the CLI.
+			return ['acp'];
 		case 'acp':
 			// The agent's own custom args are the whole launch line. Permission mode is
 			// answered over the protocol, never by a flag.
@@ -152,6 +203,27 @@ export function buildNativeAcpBaseArgs(
 		default:
 			return null;
 	}
+}
+
+/** `agy acp`, with the permissions and directories it takes only at launch. */
+export function buildAntigravityAcpArgs(
+	permissionMode?: 'full' | 'standard' | 'readonly',
+	additionalDirectories?: readonly string[]
+): string[] {
+	const args = ['acp', '--stdio'];
+	if (permissionMode === 'full') {
+		args.push('--dangerously-skip-permissions');
+	} else if (permissionMode === 'readonly') {
+		// Use Antigravity's canonical CLI-enforced permission deny list (never `--sandbox`,
+		// which is documented in definitions.ts as NOT a write fence).
+		args.push('--settings', ANTIGRAVITY_READ_ONLY_SETTINGS);
+	}
+	for (const dir of additionalDirectories ?? []) {
+		if (dir && dir.trim()) {
+			args.push('--add-dir', dir.trim());
+		}
+	}
+	return args;
 }
 
 /** Build the base Pi/OMP RPC launch args, including read-only enforcement when requested. */

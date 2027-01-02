@@ -394,7 +394,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			}
 			const controlModeRefused =
 				options.controlMode !== undefined
-					? controlModeRefusal(agent.toolType, peerAgentRef(peer, agent.id))
+					? controlModeRefusal(agent.toolType, peerAgentRef(peer, agent.id), options.controlMode)
 					: undefined;
 			if (controlModeRefused) {
 				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
@@ -579,9 +579,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	}
 
 	// Guard: --control-mode only for a provider with native control, the ones
-	// Edit Agent shows Control Mode for.
+	// Edit Agent shows Drive with for.
 	if (options.controlMode !== undefined && currentToolType !== undefined) {
-		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
+		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`, options.controlMode);
 		if (refused) return failCommand(refused, options.json);
 	}
 	if (configPatch && currentToolType !== undefined) {

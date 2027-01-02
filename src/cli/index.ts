@@ -2884,7 +2884,7 @@ registerSubcommands(
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
 				'--control-mode <mode>':
-					"Control Mode: current (default) | native (the provider's native protocol; local only)",
+					'Drive with: cli (default) | acp | rpc | sdk, whichever the provider has (local only). current and native also work',
 				'--ssh-remote <id-or-name>': 'SSH remote (ID or name) for remote execution',
 				'--ssh-cwd <path>':
 					'Working directory on the SSH remote (the agent runs there; defaults to --cwd)',
@@ -3025,7 +3025,7 @@ registerSubcommands(
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
 				'--control-mode <mode>':
-					"Control Mode: current (default) | native (the provider's native protocol; local only)",
+					'Drive with: cli (default) | acp | rpc | sdk, whichever the provider has (local only). current and native also work',
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
 				'--browser-tunnel <bool>':
 					'Load the browser tabs of a remote or hosted agent through its machine, so localhost is that machine (true/false, default true)',

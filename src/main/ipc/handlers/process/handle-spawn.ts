@@ -57,7 +57,8 @@ import type {
 import type { AgentConfigsData, StoredSession } from '../../../stores/types';
 import { logger } from '../../../utils/logger';
 import { errorText } from '../../../../shared/serializeError';
-import { isRecord } from '../../../../shared/typeGuards';
+import { isRecord, nonEmptyString } from '../../../../shared/typeGuards';
+import { readOpenCodeAgentArg } from '../../../../shared/opencodeAgentArg';
 import { isWindows } from '../../../../shared/platformDetection';
 import {
 	applySystemPromptDelivery,
@@ -84,7 +85,6 @@ import {
 	OMP_WORKBENCH_SETTINGS_KEY,
 	resolveOmpWorkbenchSettings,
 } from '../../../../shared/ompWorkbench';
-import { buildAntigravityAcpArgs } from '../../../process-manager/spawners/WarmAcpSessionManager';
 import { QUERY_USER_ENV_VAR } from '../../../../shared/webLogin';
 import { getActingUser } from '../../../web-server/auth/acting-user';
 import { noteTurnActor } from '../../../web-server/auth/turn-attribution';
@@ -133,7 +133,9 @@ import {
 } from '../../../../shared/maestro-lib/translation/knowledge-binding';
 import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
-	antigravityRunsOnAcp,
+	controlModeForTurn,
+	nativeTransport,
+	selectsOverAcpProtocol,
 	buildNativeAcpBaseArgs,
 	buildNativeRpcBaseArgs,
 	isNativeOnlyProvider,
@@ -677,11 +679,9 @@ async function handleProcessSpawnImpl(
 	if (isLocalWorkbenchNative && ompWorkbenchSettings?.autoNativeOmp) {
 		harnessControlMode = 'native';
 	}
-	// Antigravity Read-Only MUST run through the verified CLI-enforced `--settings`
-	// write fence rather than Warm ACP or SDK, so force stock CLI for Read-Only turns.
-	if (agent?.id === 'antigravity' && isReadOnly) {
-		harnessControlMode = 'current';
-	}
+	// A Read-Only turn keeps the CLI where that launch holds the write fence, whatever
+	// the agent or the Workbench chose.
+	harnessControlMode = controlModeForTurn(config.toolType, harnessControlMode, isReadOnly);
 	config = prepareDrivenTurn(config, { native: harnessControlMode === 'native' });
 	const drivenEffectivePermissionMode =
 		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
@@ -738,28 +738,27 @@ async function handleProcessSpawnImpl(
 		overrideInput
 	);
 	let finalArgs = configResolution.args;
-	const useAntigravityAcp =
-		agent?.id === 'antigravity' &&
-		antigravityRunsOnAcp({
-			workbench: ompWorkbenchEnabled,
-			native: harnessControlMode === 'native',
-			readOnly: isReadOnly,
-			remote: isSshEnabled,
-		});
-	const nativeAcpBaseArgs = useAntigravityAcp
-		? buildAntigravityAcpArgs(
-				drivenEffectivePermissionMode,
-				config.sessionAdditionalDirectories?.map((dir) => dir.path)
-			)
-		: harnessControlMode === 'native' && agent
-			? buildNativeAcpBaseArgs(agent, drivenEffectivePermissionMode)
+	const nativeAcpBaseArgs =
+		harnessControlMode === 'native' && agent
+			? buildNativeAcpBaseArgs(
+					agent,
+					drivenEffectivePermissionMode,
+					config.sessionAdditionalDirectories?.map((dir) => dir.path)
+				)
 			: null;
-	// Antigravity ACP negotiates model & effort over ACP protocol methods, not CLI flags.
+	const choosesOverAcp = !!nativeAcpBaseArgs && selectsOverAcpProtocol(config.toolType);
 	const nativeAcpArgs = nativeAcpBaseArgs
-		? useAntigravityAcp
+		? choosesOverAcp
 			? nativeAcpBaseArgs
 			: applyAgentConfigOverrides(agent, nativeAcpBaseArgs, overrideInput).args
 		: undefined;
+	// OpenCode's own agent ("build", "plan", a plugin's) is its session mode over ACP.
+	const acpModeId =
+		choosesOverAcp && config.toolType === 'opencode'
+			? readOpenCodeAgentArg(
+					config.sessionCustomArgs ?? nonEmptyString(agentConfigValues.customArgs)
+				) || undefined
+			: undefined;
 	const nativeRpcProtocolId =
 		(harnessControlMode === 'native' && agent ? nativeRpcProtocol(agent.id) : null) ?? undefined;
 	const nativeRpcBaseArgs =
@@ -1275,7 +1274,7 @@ async function handleProcessSpawnImpl(
 	// An ACP agent has no other transport, and its launch below runs it on the remote.
 	if (harnessControlMode === 'native' && isSshEnabled && !isNativeOnlyProvider(config.toolType)) {
 		return refuseSpawn(
-			'Native ACP control is currently local-only. Disable SSH or select the current transport.',
+			`${nativeTransport(config.toolType) ?? 'Native control'} runs only on this machine. Turn off SSH for this agent, or set Drive with to CLI.`,
 			{ cleanup: true }
 		);
 	}
@@ -1829,6 +1828,7 @@ async function handleProcessSpawnImpl(
 		imagePromptBuilder: promptArtifact ? undefined : agent?.imagePromptBuilder, // Function to embed image refs into prompts (for Copilot)
 		harnessControlMode,
 		nativeAcpArgs: acpSsh?.args ?? nativeAcpArgs,
+		acpModeId,
 		acpSsh,
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,

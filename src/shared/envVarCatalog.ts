@@ -153,10 +153,6 @@ export const PROVIDER_ENV_VAR_SUGGESTIONS: Readonly<Record<string, readonly Cata
 		},
 		{ key: 'AGY_CLI_DISABLE_AUTO_UPDATE', description: 'Set to true to stop agy updating itself.' },
 		{
-			key: 'ANTIGRAVITY_PYTHON',
-			description: 'Python interpreter for Native SDK mode (needs google-antigravity installed).',
-		},
-		{
 			key: 'GOOGLE_GENAI_USE_VERTEXAI',
 			description: 'Native SDK mode only: send turns to Vertex AI instead of the Gemini API.',
 		},

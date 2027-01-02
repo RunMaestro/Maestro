@@ -876,13 +876,15 @@ describe('create-agent --control-mode', () => {
 		await createAgent('Hermes Bad', {
 			cwd: '/tmp/project',
 			type: 'hermes',
-			controlMode: 'sdk',
+			controlMode: 'grpc',
 		});
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 		expect(consoleErrorSpy).toHaveBeenCalledWith(
-			expect.stringContaining('--control-mode expects current or native, got "sdk"')
+			expect.stringContaining(
+				'--control-mode expects cli, acp, rpc, sdk, current or native, got "grpc"'
+			)
 		);
 	});
 
@@ -896,7 +898,7 @@ describe('create-agent --control-mode', () => {
 		});
 
 		expect(sentPayload.harnessControlMode).toBe('native');
-		expect(lastJson().notices).toEqual([expect.stringContaining('Native control is local-only')]);
+		expect(lastJson().notices).toEqual([expect.stringContaining('This connection is local-only')]);
 	});
 
 	it.each([

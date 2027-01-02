@@ -3,6 +3,7 @@ import {
 	buildNativeAcpBaseArgs,
 	canStartProvider,
 	cliTransportRefusal,
+	controlModeForTurn,
 	isHarnessControlMode,
 	resolveHarnessControlMode,
 	supportsAcpNativeControl,
@@ -25,6 +26,15 @@ describe('native control selection', () => {
 		expect(isHarnessControlMode('app-server')).toBe(false);
 	});
 
+	it('keeps a Read-Only turn on the CLI where that launch holds the write fence', () => {
+		for (const id of ['antigravity', 'opencode']) {
+			expect(controlModeForTurn(id, 'native', true)).toBe('current');
+			expect(controlModeForTurn(id, 'native', false)).toBe('native');
+		}
+		expect(controlModeForTurn('acp', 'native', true)).toBe('native');
+		expect(controlModeForTurn('claude-code', 'native', true)).toBe('native');
+	});
+
 	it('can start a provider that was detected, or one whose command belongs to each agent', () => {
 		expect(canStartProvider({ id: 'codex', available: true })).toBe(true);
 		expect(canStartProvider({ id: 'codex', available: false })).toBe(false);
@@ -36,6 +46,8 @@ describe('native control selection', () => {
 			['grok', ['agent', 'stdio']],
 			['qwen3-coder', ['--acp']],
 			['factory-droid', ['exec', '--output-format', 'acp']],
+			['antigravity', ['acp', '--stdio']],
+			['opencode', ['acp']],
 		] as const) {
 			const agent = AGENT_DEFINITIONS.find((definition) => definition.id === id);
 			expect(agent).toBeDefined();

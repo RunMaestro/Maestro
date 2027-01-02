@@ -53,7 +53,6 @@ import { isNativeOnlyProvider } from '../../../shared/maestro-lib/providers/nati
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import { noteSshExit } from '../../ssh-reachability';
 import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
-import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../../shared/maestro-lib/providers/definitions';
 import type {
 	OmpBackgroundJob,
 	OmpLiveSessionState,
@@ -149,26 +148,6 @@ function leaseIdentity(config: ProcessConfig): string {
 
 export function parseAcpAvailableCommands(raw: unknown): OmpSlashCommand[] {
 	return parseSlashCommands(raw, { fixedSource: 'acp' });
-}
-
-export function buildAntigravityAcpArgs(
-	permissionMode?: 'full' | 'standard' | 'readonly',
-	additionalDirectories?: string[]
-): string[] {
-	const args = ['acp', '--stdio'];
-	if (permissionMode === 'full') {
-		args.push('--dangerously-skip-permissions');
-	} else if (permissionMode === 'readonly') {
-		// Use Antigravity's canonical CLI-enforced permission deny list (never `--sandbox`,
-		// which is documented in definitions.ts as NOT a write fence).
-		args.push('--settings', ANTIGRAVITY_READ_ONLY_SETTINGS);
-	}
-	for (const dir of additionalDirectories ?? []) {
-		if (dir && dir.trim()) {
-			args.push('--add-dir', dir.trim());
-		}
-	}
-	return args;
 }
 
 function extractAcpToolPreview(update: Record<string, unknown>): string {

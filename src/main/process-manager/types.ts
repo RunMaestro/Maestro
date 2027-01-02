@@ -196,6 +196,8 @@ export interface ProcessConfig extends BaseProcessConfig {
 	permission?: LaunchPermissionDecision;
 	/** Independently built ACP launch args for opt-in native protocol mode. */
 	nativeAcpArgs?: string[];
+	/** The session mode to open an ACP turn in, for a provider whose launch cannot name it. */
+	acpModeId?: string;
 	/** The preset an `acp` agent was set up from. It supplies the hints in a failure message. */
 	acpPresetId?: string;
 	/** Who an `acp` turn runs for. Absent means the user, as in a chat. */

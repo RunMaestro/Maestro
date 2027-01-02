@@ -47,14 +47,15 @@ function run(
 	agent: FakeAcpAgent,
 	command = 'gemini',
 	presetId = 'gemini-cli',
-	options: Partial<SpawnAgentOptions> = {}
+	options: Partial<SpawnAgentOptions> = {},
+	toolType: Parameters<typeof spawnNativeSdkAgent>[0] = 'acp'
 ) {
 	const { promise: done, resolve } = Promise.withResolvers<TurnExit>();
 	agent.on('close', (exitCode) => resolve({ exitCode, signal: null } as TurnExit));
 	agent.on('error', (spawnError) => resolve({ exitCode: null, signal: null, spawnError } as never));
 	startTurnMock.mockReturnValue({ child: agent, done });
 	return spawnNativeSdkAgent(
-		'acp',
+		toolType,
 		process.cwd(),
 		'hello',
 		undefined,
@@ -295,6 +296,86 @@ describe('the model and effort of an acp turn in the CLI', () => {
 		} finally {
 			stderr.mockRestore();
 		}
+	});
+});
+
+describe('a provider driven over ACP in the CLI', () => {
+	beforeAll(() => initializeOutputParsers());
+	beforeEach(() => vi.clearAllMocks());
+	const option = (id: string, category: string, values: string[]) => ({
+		id,
+		name: id,
+		category,
+		type: 'select',
+		currentValue: values[0],
+		options: values.map((value) => ({ value, name: value })),
+	});
+	const selected = (agent: FakeAcpAgent) =>
+		agent
+			.sentCalls()
+			.filter(({ method }) => method === 'session/set_config_option')
+			.map(({ params }) => [params?.configId, params?.value]);
+	const launchArgs = () => startTurnMock.mock.calls.at(-1)?.[0].args;
+
+	it('sets the Antigravity model and the final effort over the protocol', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = {
+			configOptions: [
+				option('model', 'model', ['gemini-4-carbon', 'gemini-4-neon']),
+				option('thought_level', 'thought_level', ['low', 'medium', 'high']),
+			],
+		};
+		const options = {
+			customModel: 'gemini-4-neon',
+			customEffort: 'medium',
+			customArgs: '--effort high',
+			agentConfigValues: {},
+		};
+		await expect(run(agent, 'agy', undefined, options, 'antigravity')).resolves.toMatchObject({
+			success: true,
+		});
+		expect(selected(agent)).toEqual([
+			['model', 'gemini-4-neon'],
+			['thought_level', 'high'],
+		]);
+		expect(launchArgs()).not.toContain('--effort');
+	});
+
+	it('runs Antigravity without an effort it does not offer, and says so on stderr', async () => {
+		const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const agent = new FakeAcpAgent(false);
+			agent.sessionFields = {
+				configOptions: [option('thought_level', 'thought_level', ['low', 'high'])],
+			};
+			const options = { agentConfigValues: { effort: 'turbo' } };
+			await expect(run(agent, 'agy', undefined, options, 'antigravity')).resolves.toMatchObject({
+				success: true,
+			});
+			expect(selected(agent)).toEqual([]);
+			expect(stderr).toHaveBeenCalledWith(expect.stringContaining('effort level "turbo"'));
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
+	it('turns the OpenCode --agent argument into the session mode', async () => {
+		const agent = new FakeAcpAgent(false);
+		agent.sessionFields = {
+			configOptions: [
+				option('model', 'model', ['a/one', 'a/two']),
+				option('mode', 'mode', ['build', 'plan']),
+			],
+		};
+		const options = { customModel: 'a/two', customArgs: '--agent plan', agentConfigValues: {} };
+		await expect(run(agent, 'opencode', undefined, options, 'opencode')).resolves.toMatchObject({
+			success: true,
+		});
+		expect(selected(agent)).toEqual([
+			['mode', 'plan'],
+			['model', 'a/two'],
+		]);
+		expect(launchArgs()).toEqual(['acp']);
 	});
 });
 

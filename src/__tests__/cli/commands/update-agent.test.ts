@@ -648,12 +648,25 @@ describe('update-agent command', () => {
 			agentOf('hermes');
 			const sendCommand = connect();
 
-			await updateAgent('agent-1', { controlMode: 'sdk' });
+			await updateAgent('agent-1', { controlMode: 'grpc' });
 
 			expect(formatError).toHaveBeenCalledWith(
-				expect.stringContaining('--control-mode expects current or native, got "sdk"')
+				expect.stringContaining(
+					'--control-mode expects cli, acp, rpc, sdk, current or native, got "grpc"'
+				)
 			);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('refuses a transport this provider does not have', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('antigravity');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'sdk' });
+
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('offers cli and acp'));
 			expect(sendCommand).not.toHaveBeenCalled();
 		});
 
@@ -683,7 +696,7 @@ describe('update-agent command', () => {
 			expect(lastJson()).toMatchObject({
 				success: true,
 				config: { harnessControlMode: 'native' },
-				notices: [expect.stringContaining('Native control is local-only')],
+				notices: [expect.stringContaining('This connection is local-only')],
 			});
 		});
 
@@ -706,7 +719,7 @@ describe('update-agent command', () => {
 			await updateAgent('agent-1', { controlMode: 'native', sshRemote: 'box' });
 
 			expect(consoleSpy).toHaveBeenCalledWith(
-				expect.stringContaining('Native control is local-only')
+				expect.stringContaining('This connection is local-only')
 			);
 		});
 
@@ -719,7 +732,7 @@ describe('update-agent command', () => {
 
 			expect(lastJson()).toMatchObject({
 				success: true,
-				notices: [expect.stringContaining('Native control is local-only')],
+				notices: [expect.stringContaining('This connection is local-only')],
 			});
 		});
 

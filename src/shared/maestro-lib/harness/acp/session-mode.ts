@@ -233,6 +233,36 @@ export async function applyAcpTurnMode(
 	return (work) => mode.during(modeId, work);
 }
 
+/**
+ * Open the session in a mode the agent settings name. Returns what to tell the user when
+ * the agent does not offer it or refuses it: the turn then runs in the agent's own mode.
+ */
+export async function applyAcpNamedMode(
+	sdk: AcpSdk,
+	connection: ClientConnection,
+	session: {
+		sessionId: string;
+		record: Pick<AcpSessionRecord, 'mode' | 'changeOption'>;
+		limitMs?: number;
+	},
+	modeId: string
+): Promise<string[]> {
+	const { mode } = session.record;
+	if (mode.current === modeId) return [];
+	if (mode.offers(modeId)) {
+		try {
+			const entered = await mode.change(modeId, () =>
+				requestAcpMode(sdk, connection, session, modeId)
+			);
+			if (entered) return [];
+		} catch (error) {
+			if (!isAcpRefusal(error)) throw error;
+		}
+	}
+	const used = mode.current ? `"${mode.current}"` : 'its own default';
+	return [`The agent could not open as "${modeId}", so this message runs as ${used}.`];
+}
+
 const NOT_CONFIRMED = 'it did not confirm the change of mode';
 
 /** Name an error the agent answered with. A lost process or sign-in explains itself. */

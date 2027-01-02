@@ -34,6 +34,9 @@ import { readOpenCodeAgentArg, writeOpenCodeAgentArg } from '../../../shared/ope
 import type { AcpPresetId } from '../../../shared/acp/presets';
 import {
 	isNativeOnlyProvider,
+	nativeTransport,
+	selectsOverAcpProtocol,
+	steersByAcpPrompt,
 	supportsNativeControl,
 	type HarnessControlMode,
 } from '../../../shared/maestro-lib/providers/native-control';
@@ -121,10 +124,12 @@ const CODEX_TRANSPORT_OPTIONS: { value: CodexTransport; label: string }[] = CODE
 	(value) => ({ value, label: CODEX_TRANSPORT_LABELS[value] })
 );
 
-const HARNESS_CONTROL_OPTIONS: { value: HarnessControlMode; label: string }[] = [
-	{ value: 'current', label: 'current (default)' },
-	{ value: 'native', label: 'native control' },
-];
+function driveWithOptions(toolType: string): { value: HarnessControlMode; label: string }[] {
+	return [
+		{ value: 'current', label: 'CLI (default)' },
+		{ value: 'native', label: nativeTransport(toolType) ?? 'native' },
+	];
+}
 
 // Built-in environment variables that Maestro sets automatically
 const BUILT_IN_ENV_VARS: { key: string; description: string; value: string }[] = [
@@ -1075,18 +1080,21 @@ export function AgentConfigPanel({
 					data-testid="harness-control-mode-option"
 				>
 					<span className="block text-xs font-medium mb-2" style={{ color: theme.colors.textDim }}>
-						Control Mode
+						Drive with
 					</span>
 					<ToggleButtonGroup
-						options={HARNESS_CONTROL_OPTIONS}
+						options={driveWithOptions(agent.id)}
 						value={harnessControlMode}
 						onChange={onHarnessControlModeChange}
 						theme={theme}
 					/>
 					<p className="text-xs opacity-50 mt-2">
-						current is the default and preserves the existing CLI flow. native control opts into a
-						provider protocol with streaming events and native approval prompts where supported.
-						Steering semantics vary by provider. SSH turns are not supported in native mode.
+						How Maestro talks to {getAgentDisplayName(agent.id)}. CLI runs its command line for each
+						message. {nativeTransport(agent.id)} uses a direct connection with live events and,
+						where supported, approval prompts. It runs on this machine only, not over SSH.
+						{steersByAcpPrompt(agent.id) && ' It also lets you steer a turn that is running.'}
+						{selectsOverAcpProtocol(agent.id) &&
+							' Read-only turns always use the CLI, and custom arguments apply only there.'}
 					</p>
 				</div>
 			)}

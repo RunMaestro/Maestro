@@ -48,7 +48,7 @@ export function readAgentSessionSettings(agent: SessionInfo) {
 		// reads, plus the raw stored field. Null for non-Codex agents.
 		codexTransport: agent.toolType === 'codex' ? resolveCodexTransport(agent) : null,
 		codexTransportStored: agent.codexTransport ?? null,
-		// Control Mode (current | native) as the spawner resolves it. Null for a
+		// Drive with (current | native) as the spawner resolves it. Null for a
 		// provider without native control, where Edit Agent does not offer it.
 		harnessControlMode: supportsNativeControl(agent.toolType)
 			? resolveHarnessControlMode(agent)
@@ -110,7 +110,7 @@ export const AGENT_SESSION_SETTING_METADATA: Record<
 	},
 	harnessControlMode: {
 		description:
-			'Control Mode (current, native). Only for providers with native control; current is the default.',
+			'Drive with: current (the CLI, the default) or native (ACP, RPC or SDK). Only for providers with a native connection.',
 		type: 'string',
 	},
 	acpPresetId: {

@@ -118,6 +118,21 @@ describe('the ACP preset picker', () => {
 	});
 });
 
+it('names the transport behind Drive with for each provider', () => {
+	for (const [id, name, transport] of [
+		['opencode', 'OpenCode', 'ACP'],
+		['antigravity', 'Antigravity CLI', 'ACP'],
+		['omp', 'Oh My Pi', 'RPC'],
+		['copilot-cli', 'Copilot-CLI', 'SDK'],
+	] as const) {
+		const { unmount } = render(<Harness agent={agentOf(id, name)} />);
+		const option = within(screen.getByTestId('harness-control-mode-option'));
+		expect(option.getByRole('button', { name: 'CLI (default)' })).toBeInTheDocument();
+		expect(option.getByRole('button', { name: transport })).toBeInTheDocument();
+		unmount();
+	}
+});
+
 it('offers no Current/Native choice and nothing to detect, because ACP has only one way to run', () => {
 	const { unmount } = render(<Harness />);
 	expect(screen.queryByTestId('harness-control-mode-option')).not.toBeInTheDocument();

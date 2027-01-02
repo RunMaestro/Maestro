@@ -1,6 +1,5 @@
 import os from 'os';
 import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
-import { ANTIGRAVITY_EFFORTS, antigravitySdkSelection } from '../../shared/antigravityModels';
 import type {
 	CopilotSession,
 	ElicitationContext,
@@ -49,8 +48,17 @@ import {
 	AcpAgentEventTranslator,
 	createAcpEventTranslator,
 } from '../../shared/maestro-lib/harness/acp/events';
-import { applyAcpTurnMode } from '../../shared/maestro-lib/harness/acp/session-mode';
-import { applyAcpTurnSelection } from '../../shared/maestro-lib/harness/acp/session-selection';
+import {
+	applyAcpNamedMode,
+	applyAcpTurnMode,
+} from '../../shared/maestro-lib/harness/acp/session-mode';
+import {
+	acpModelSelection,
+	applyAcpTurnSelection,
+} from '../../shared/maestro-lib/harness/acp/session-selection';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { readOpenCodeAgentArg } from '../../shared/opencodeAgentArg';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 import { acpImageBlocks } from '../../shared/maestro-lib/harness/acp/prompt';
 import {
 	acpMcpLocalOnlyNotice,
@@ -74,6 +82,7 @@ import {
 	buildNativeRpcBaseArgs,
 	isNativeOnlyProvider,
 	nativeRpcProtocol,
+	selectsOverAcpProtocol,
 	supportsAcpNativeControl,
 } from '../../shared/maestro-lib/providers/native-control';
 import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
@@ -91,7 +100,6 @@ import {
 	clearDenialErrorFlag,
 	isAnswerFlaggedForDenial,
 } from '../../shared/maestro-lib/providers/claude-sdk-result';
-import { ANTIGRAVITY_SDK_SIDECAR } from '../../main/process-manager/spawners/antigravitySdkSidecar';
 import { resolveHermesGatewayLaunch } from '../../shared/maestro-lib/providers/hermes-launch';
 import type { AgentConfig } from '../../main/agents';
 import {
@@ -119,13 +127,6 @@ function stringEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
 	);
 }
 const NATIVE_SDK_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const PROVIDER_NATIVE_EFFORTS: Partial<Record<ToolType, ReadonlySet<string>>> = {
-	antigravity: new Set<string>(ANTIGRAVITY_EFFORTS),
-};
-
-function supportedNativeEfforts(toolType: ToolType): ReadonlySet<string> {
-	return PROVIDER_NATIVE_EFFORTS[toolType] ?? NATIVE_SDK_EFFORTS;
-}
 
 const SSH_STORE = { getSshRemotes: () => readSshRemotes() };
 
@@ -168,11 +169,7 @@ function prepareNativeLaunch(
 		sshStore: SSH_STORE,
 		projectKnowledge: options.projectKnowledge,
 	});
-	if (
-		!supportsAcpNativeControl(toolType) &&
-		effort &&
-		!supportedNativeEfforts(toolType).has(effort)
-	) {
+	if (!supportsAcpNativeControl(toolType) && effort && !NATIVE_SDK_EFFORTS.has(effort)) {
 		return { error: `Native SDK does not support effort '${effort}'` };
 	}
 	if (!result.ok) return { error: result.error };
@@ -371,15 +368,6 @@ export async function spawnNativeSdkAgent(
 				agentSessionId,
 				nativeOptions,
 				command,
-				prepared.env
-			);
-		}
-		if (toolType === 'antigravity') {
-			return spawnAntigravityNative(
-				cwd,
-				effectivePrompt,
-				agentSessionId,
-				nativeOptions,
 				prepared.env
 			);
 		}
@@ -801,9 +789,17 @@ async function spawnAcpNative(
 			: options.permissionMode === 'standard'
 				? 'standard'
 				: 'full';
-	const baseArgs = buildNativeAcpBaseArgs(launchDefinition(definition), mode);
+	const baseArgs = buildNativeAcpBaseArgs(
+		launchDefinition(definition),
+		mode,
+		options.additionalDirectories?.map((dir) => dir.path)
+	);
 	if (!baseArgs) return spawnFailureResult(`No native ACP launch for ${toolType}`);
-	const args = applyAgentConfigOverrides(launchDefinition(definition), baseArgs, {
+	const choosesOverAcp = selectsOverAcpProtocol(toolType);
+	// Maestro's blanket approval must not override the user's own OpenCode deny rules.
+	const agentEnv =
+		toolType === 'opencode' ? await withOpenCodeUserDenyRules(nativeEnv, cwd) : nativeEnv;
+	const overridden = applyAgentConfigOverrides(launchDefinition(definition), baseArgs, {
 		agentConfigValues: options.agentConfigValues,
 		sessionCustomModel: options.customModel,
 		sessionCustomEffort: options.customEffort,
@@ -811,6 +807,7 @@ async function spawnAcpNative(
 		sessionCustomArgs: options.customArgs,
 		readOnlyMode: mode === 'readonly',
 	}).args;
+	const args = choosesOverAcp ? baseArgs : overridden;
 	let ssh: AcpSshLaunch | undefined;
 	if (options.sshRemoteConfig?.enabled) {
 		const { querySource } = options;
@@ -831,7 +828,7 @@ async function spawnAcpNative(
 			args: spawnPlan.args,
 			// The agent's own directory is on the remote. This one is of the ssh process.
 			cwd: ssh ? os.homedir() : cwd,
-			env: ssh ? buildChildProcessEnv() : nativeEnv,
+			env: ssh ? buildChildProcessEnv() : agentEnv,
 			shell: 'shell' in spawnPlan ? spawnPlan.shell : undefined,
 		},
 		{},
@@ -851,6 +848,8 @@ async function spawnAcpNative(
 	const capture = new TurnCapture(toolType, parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
 	const record = nativeOnly ? new AcpSessionRecord(agentSessionId) : undefined;
+	// What the session offers, for a provider whose launch names no model, effort or mode.
+	const offers = record ?? (choosesOverAcp ? new AcpSessionRecord(agentSessionId) : undefined);
 	const translator = record
 		? new AcpAgentEventTranslator(record, options.acpPresetId)
 		: createAcpEventTranslator(toolType);
@@ -882,7 +881,7 @@ async function spawnAcpNative(
 				signal
 			),
 		onSessionUpdate: (notification) => {
-			record?.observe(notification);
+			offers?.observe(notification);
 			if (!promptSent || (providerSessionId && notification.sessionId !== providerSessionId))
 				return;
 			for (const line of translator.handle(notification).lines) {
@@ -918,7 +917,9 @@ async function spawnAcpNative(
 		assertAcpProtocolVersion(initialized);
 		const support = acpAgentSupport(initialized);
 		const images = acpImageBlocks(options.images, support.imagePrompts);
-		const additionalDirectories = nativeOnly
+		// Antigravity got them as launch arguments.
+		const takesRoots = nativeOnly || (choosesOverAcp && toolType !== 'antigravity');
+		const additionalDirectories = takesRoots
 			? assertAcpDirectoryRoots(
 					// Only the remote can tell which of its directories are there.
 					ssh ? options.additionalDirectories : presentDirectories(options.additionalDirectories),
@@ -943,7 +944,7 @@ async function spawnAcpNative(
 			limitMs: nativeOnly ? ACP_SESSION_TIMEOUT_MS : undefined,
 		});
 		providerSessionId = opened.sessionId;
-		record?.open(opened.sessionId, opened.response);
+		offers?.open(opened.sessionId, opened.response);
 		if (mcpServers && opened.mcpServersRefused) {
 			console.error(`[maestro-cli] ${acpMcpRefusedNotice(mcpServers, options.acpPresetId)}`);
 		}
@@ -956,16 +957,22 @@ async function spawnAcpNative(
 				presetId: options.acpPresetId,
 				limitMs: ACP_SESSION_TIMEOUT_MS,
 			}));
-		if (record) {
-			const notices = await applyAcpTurnSelection(sdk, connection, {
+		if (offers) {
+			const session = {
 				sessionId: opened.sessionId,
-				record,
-				modelId: options.customModel,
-				effort: options.customEffort,
-				presetId: options.acpPresetId,
+				record: offers,
 				limitMs: ACP_SESSION_TIMEOUT_MS,
+			};
+			const namedMode = toolType === 'opencode' ? readOpenCodeAgentArg(options.customArgs) : '';
+			const notices = namedMode ? await applyAcpNamedMode(sdk, connection, session, namedMode) : [];
+			const unmet = await applyAcpTurnSelection(sdk, connection, {
+				...session,
+				...acpModelSelection(toolType, options.customModel, options.customEffort),
+				presetId: options.acpPresetId,
+				agentName: nativeOnly ? undefined : getAgentDisplayName(toolType),
 				settingsOf: 'agent',
 			});
+			notices.push(...unmet);
 			for (const notice of notices) console.error(`[maestro-cli] ${notice}`);
 		}
 		captureEvent(capture, parser, { type: 'acp.init', sessionId: providerSessionId });
@@ -1202,147 +1209,6 @@ async function spawnRpcNative(
 	}
 	return settleNativeResult(
 		toolType,
-		parser,
-		capture,
-		failure ? 1 : exitCode,
-		failure ?? exit.spawnError
-	);
-}
-
-async function spawnAntigravityNative(
-	cwd: string,
-	prompt: string,
-	agentSessionId: string | undefined,
-	options: SpawnAgentOptions,
-	nativeEnv: NodeJS.ProcessEnv
-): Promise<AgentResult> {
-	if (agentSessionId) {
-		return spawnFailureResult('Antigravity SDK resume is not supported; use the current transport');
-	}
-	const fallback = createOutputParser('antigravity');
-	if (!fallback) return spawnFailureResult('No Antigravity output parser is registered');
-	const parser = new AcpOutputParser('antigravity', fallback);
-	const capture = new TurnCapture('antigravity', parser, { classifyInBandErrors: false });
-	const broker = ownerBroker(options);
-	const python = options.customEnvVars?.ANTIGRAVITY_PYTHON || 'python';
-	const args = ['-u', '-c', ANTIGRAVITY_SDK_SIDECAR];
-	const spawnPlan = planSpawnShell(python, args, { runInShell: false });
-	const turn = startTurn(
-		{
-			command: spawnPlan.command,
-			args: spawnPlan.args,
-			cwd,
-			env: nativeEnv,
-			shell: spawnPlan.shell,
-		},
-		{},
-		{
-			stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-			keepStdinOpen: true,
-			stdoutTailLimit: 0,
-			stderrTailLimit: 0,
-			label: 'cli-antigravity-sdk',
-		}
-	);
-	const settled = Promise.withResolvers<number>();
-	const connection = new NdJsonConnection(turn.child, {
-		protocol: 'jsonrpc',
-		onNotification: (record) => {
-			const params = (record.params ?? {}) as Record<string, unknown>;
-			if (record.method === 'text') {
-				captureEvent(capture, parser, { type: 'acp.text', text: params.text ?? '' });
-			} else if (record.method === 'error') {
-				captureEvent(capture, parser, { type: 'acp.error', message: params.message });
-			} else if (record.method === 'complete') {
-				captureEvent(capture, parser, { type: 'acp.result', stopReason: 'end_turn' });
-				settled.resolve(typeof params.code === 'number' ? params.code : 0);
-				turn.child.stdin?.end();
-			}
-		},
-		onServerRequest: async (record) => {
-			const params = (record.params ?? {}) as Record<string, unknown>;
-			const opened = broker.open({
-				sessionId: options.nativeSessionId ?? `cli-antigravity-${Date.now()}`,
-				tabId: options.nativeTabId,
-				spawnGeneration: 1,
-				kind: 'permission',
-				provider: 'antigravity',
-				title: `Antigravity wants to use ${String(params.tool ?? 'a tool')}`,
-				toolName: typeof params.tool === 'string' ? params.tool : undefined,
-				input:
-					params.input && typeof params.input === 'object'
-						? (params.input as Record<string, unknown>)
-						: undefined,
-				options: [
-					{ optionId: 'allow', label: 'Allow once', kind: 'allow-once' },
-					{ optionId: 'deny', label: 'Deny', kind: 'reject-once' },
-				],
-			});
-			const resolution = await opened.completion;
-			return {
-				kind: 'result',
-				value: { allow: resolution.outcome === 'selected' && resolution.optionId === 'allow' },
-			};
-		},
-	});
-	const abort = () => {
-		void connection.request('interrupt').catch(() => undefined);
-		stopProcess(
-			{ child: turn.child },
-			{
-				from: 'interrupt',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				label: 'cli-antigravity-interrupt',
-			}
-		);
-	};
-	let failure: unknown;
-	try {
-		options.signal?.addEventListener('abort', abort, { once: true });
-		if (options.signal?.aborted) abort();
-		const selection = antigravitySdkSelection(options.customModel, options.customEffort);
-		await connection.request('start', {
-			cwd,
-			prompt,
-			model: selection.model,
-			effort: selection.effort,
-			permission_mode:
-				options.readOnlyMode || options.permissionMode === 'readonly'
-					? 'readonly'
-					: options.permissionMode === 'standard'
-						? 'standard'
-						: 'full',
-		});
-		if (options.signal?.aborted) throw new Error('Native turn interrupted');
-	} catch (error) {
-		failure = error;
-		settled.resolve(1);
-		turn.child.stdin?.end();
-	}
-	const exitCode = await Promise.race([
-		settled.promise,
-		turn.done.then((exit) => exit.exitCode ?? 1),
-	]);
-	options.signal?.removeEventListener('abort', abort);
-	if (failure) {
-		stopProcess(
-			{ child: turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				label: 'cli-antigravity-error',
-			}
-		);
-	}
-	connection.close();
-	turn.child.stdin?.end();
-	broker.closeAll();
-	const exit = await turn.done;
-	if (options.signal?.aborted) {
-		return settleNativeResult('antigravity', parser, capture, exitCode, failure, true);
-	}
-	return settleNativeResult(
-		'antigravity',
 		parser,
 		capture,
 		failure ? 1 : exitCode,

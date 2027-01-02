@@ -112,7 +112,7 @@ export function getSteerSupport(
 			kind: 'fixable',
 			reason: 'native-local-only',
 			detail:
-				'Native control runs only on this machine, so it cannot run this agent over SSH. Select the current transport in the agent settings to run and steer it.',
+				'This agent is set to a connection that runs only on this machine, so it cannot run over SSH. Set Drive with to CLI in the agent settings.',
 		};
 	}
 	// Codex: app-server steers wherever the agent runs, so its gap is its
@@ -131,7 +131,7 @@ export function getSteerSupport(
 			kind: 'fixable',
 			reason: 'antigravity-transport',
 			detail:
-				'Antigravity takes a message while a turn runs only on its ACP transport. Turn on OMP Workbench in Settings > Encore Features, with native control on for this agent, to steer it. Read-only turns cannot be steered.',
+				'Antigravity takes a message while a turn runs only over ACP. Set Drive with to ACP in the agent settings to steer it. Read-only turns cannot be steered.',
 		};
 	}
 	if (session.toolType === 'claude-code') {

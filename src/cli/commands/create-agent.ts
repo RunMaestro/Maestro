@@ -193,11 +193,11 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		codexTransport = normalized;
 	}
 
-	// Validate --control-mode (the New Agent dialog's Control Mode; only for a
+	// Validate --control-mode (the New Agent dialog's Drive with; only for a
 	// provider with native control). `current` is the default and is not sent.
 	let controlMode: HarnessControlMode | undefined;
 	if (options.controlMode !== undefined) {
-		let msg = controlModeRefusal(options.type, `"${name}"`);
+		let msg = controlModeRefusal(options.type, `"${name}"`, options.controlMode);
 		if (!msg) {
 			try {
 				controlMode = parseControlMode(options.controlMode);
