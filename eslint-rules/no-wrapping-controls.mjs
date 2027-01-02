@@ -19,6 +19,15 @@
  * exemption.
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const PLUGIN_VERSION = createHash('sha256')
+	.update(fs.readFileSync(fileURLToPath(import.meta.url)))
+	.digest('hex')
+	.slice(0, 12);
+
 const WRAP_CLASS =
 	/(?:^|\s)(?:[\w-]+:)*(?:whitespace-(?:normal|pre-wrap|pre-line|break-spaces)|break-words|break-all)(?=\s|$)/;
 const WRAP_STYLE = /^(?:normal|pre-wrap|pre-line|break-spaces)$/;
@@ -92,6 +101,10 @@ const noWrappingControls = {
 };
 
 export default {
+	meta: {
+		name: 'maestro-one-line',
+		version: PLUGIN_VERSION,
+	},
 	rules: {
 		'no-wrapping-controls': noWrappingControls,
 	},

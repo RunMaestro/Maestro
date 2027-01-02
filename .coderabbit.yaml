@@ -4,8 +4,6 @@ reviews:
   poem: false
   collapse_walkthrough: true
   path_filters:
-    - '!docs/**'
-    - 'docs/agent-guides/**'
     - '!Plans/**'
     - '!package-lock.json'
     - '!**/*.snap'

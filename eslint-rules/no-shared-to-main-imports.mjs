@@ -27,7 +27,15 @@
  * resolve into `src/`, so it is out of scope by construction.
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PLUGIN_VERSION = createHash('sha256')
+	.update(fs.readFileSync(fileURLToPath(import.meta.url)))
+	.digest('hex')
+	.slice(0, 12);
 
 function toPosix(value) {
 	return value.split(path.sep).join('/');
@@ -136,6 +144,10 @@ const noMainToRendererImports = createBoundaryRule({
 });
 
 export default {
+	meta: {
+		name: 'maestro-shared-boundary',
+		version: PLUGIN_VERSION,
+	},
 	rules: {
 		'no-shared-to-main-imports': noSharedToMainImports,
 		'no-main-to-renderer-imports': noMainToRendererImports,

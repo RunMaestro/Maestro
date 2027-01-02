@@ -16,10 +16,11 @@ on:
   # GitHub's merge queue tests each PR combined with the latest base branch.
   merge_group:
 
-# Cancel superseded PR runs immediately on follow-up pushes; never cancel
-# protected branch pushes or merge_group validation runs.
+# Cancel superseded PR runs immediately on follow-up pushes; keep non-PR
+# (main/rc push and merge_group) concurrency groups unique per run so rapid
+# protected-branch pushes never cancel a pending run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
@@ -29,36 +30,7 @@ env:
   MAESTRO_SERVER_INSTALL: '1'
 
 jobs:
-  # On `push` to main/rc, skip redundant full CI only if GitHub's merge queue
-  # already ran `ci.yml` for this exact commit SHA and succeeded. Direct pushes
-  # and admin/non-queue merges have no successful `merge_group` run and still
-  # run full CI. Skipped with zero runner overhead on pull_request/merge_group.
-  push-gate:
-    name: Check prior merge-queue CI
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      skip: ${{ steps.check.outputs.skip }}
-    steps:
-      - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -u
-          if count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${GITHUB_SHA}&per_page=10" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length' 2>/dev/null) && [[ "${count:-0}" =~ ^[0-9]+$ ]] && [ "${count:-0}" -gt 0 ]; then
-            echo "Found ${count} successful merge_group CI run(s) for ${GITHUB_SHA}; skipping redundant push CI."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No confirmed successful merge_group CI run for ${GITHUB_SHA}; running full push CI."
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
   lint-and-format:
-    needs: [push-gate]
-    if: ${{ !cancelled() && (needs.push-gate.result == 'skipped' || needs.push-gate.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,7 +46,6 @@ jobs:
           key: lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-${{ github.sha }}
           restore-keys: |
             lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-
-            lint-cache-${{ runner.os }}-
       - name: Run Prettier, ESLint, TypeScript, and doc-refs in parallel
         run: |
           npm run format:check:all &
@@ -94,8 +65,6 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
-    needs: [push-gate]
-    if: ${{ !cancelled() && (needs.push-gate.result == 'skipped' || needs.push-gate.outputs.skip != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,8 +122,6 @@ jobs:
 
   integration:
     name: Integration tests
-    needs: [push-gate]
-    if: ${{ !cancelled() && (needs.push-gate.result == 'skipped' || needs.push-gate.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -178,17 +145,15 @@ jobs:
   # above never leaves the queue waiting for a check that no longer exists.
   ci-passed:
     name: CI passed
-    if: ${{ always() && needs.push-gate.outputs.skip != 'true' }}
-    needs: [push-gate, lint-and-format, test, integration]
+    if: always()
+    needs: [lint-and-format, test, integration]
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to succeed
         env:
-          LINT_RESULT: ${{ needs.lint-and-format.result }}
-          TEST_RESULT: ${{ needs.test.result }}
-          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "Job results: lint=$LINT_RESULT test=$TEST_RESULT integration=$INTEGRATION_RESULT"
-          for result in "$LINT_RESULT" "$TEST_RESULT" "$INTEGRATION_RESULT"; do
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
             [ "$result" = "success" ] || exit 1
           done

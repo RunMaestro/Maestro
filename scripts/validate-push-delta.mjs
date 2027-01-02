@@ -88,12 +88,17 @@ if (!base) {
 	process.exit(fallback.status ?? 1);
 }
 
-// Use NUL-separated output (-z) without --diff-filter so non-ASCII/quoted paths
-// are never mangled and deleted source files still trigger typecheck + affected tests.
-const changedResult = spawnSync('git', ['diff', '--name-only', '-z', `${base}...${sha}`], {
-	cwd: rootDir,
-	encoding: 'utf8',
-});
+// Use NUL-separated --name-status --no-renames (-z) so non-ASCII/quoted paths
+// are never mangled and deleted/renamed files are detected accurately (Vitest
+// --changed misses unchanged tests that import a deleted/renamed module).
+const changedResult = spawnSync(
+	'git',
+	['diff', '--name-status', '--no-renames', '-z', `${base}...${sha}`],
+	{
+		cwd: rootDir,
+		encoding: 'utf8',
+	}
+);
 if (changedResult.status !== 0) {
 	console.log('[pre-push:delta] git diff failed; falling back to full validate:push.');
 	const fallback = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', 'validate:push'], {
@@ -103,7 +108,33 @@ if (changedResult.status !== 0) {
 	});
 	process.exit(fallback.status ?? 1);
 }
-const allChanged = (changedResult.stdout || '').split('\0').filter((f) => f.length > 0);
+const rawTokens = (changedResult.stdout || '').split('\0');
+const allChanged = [];
+const deletedChanged = [];
+for (let i = 0; i + 1 < rawTokens.length; ) {
+	const status = rawTokens[i];
+	if (!status) {
+		i += 1;
+		continue;
+	}
+	if (status.startsWith('R') || status.startsWith('C')) {
+		const oldPath = rawTokens[i + 1];
+		const newPath = rawTokens[i + 2];
+		if (oldPath) {
+			allChanged.push(oldPath);
+			deletedChanged.push(oldPath);
+		}
+		if (newPath) allChanged.push(newPath);
+		i += 3;
+	} else {
+		const filePath = rawTokens[i + 1];
+		if (filePath) {
+			allChanged.push(filePath);
+			if (status === 'D') deletedChanged.push(filePath);
+		}
+		i += 2;
+	}
+}
 
 if (allChanged.length === 0) {
 	console.log(`[pre-push:delta] No changed files vs ${base.slice(0, 10)}; nothing to validate.`);
@@ -133,6 +164,7 @@ const prettierFiles = existingChanged.filter((f) => PRETTIER_EXT.test(f));
 const eslintSrcFiles = existingChanged.filter((f) => ESLINT_SRC.test(f));
 const eslintDashFiles = existingChanged.filter((f) => ESLINT_DASH.test(f));
 const needsCodeChecks = allChanged.some((f) => CODE_OR_TEST.test(f));
+const hasDeletedCodeFile = deletedChanged.some((f) => CODE_OR_TEST.test(f));
 
 const inCI = Boolean(process.env.CI) && !['0', 'false'].includes(process.env.CI);
 const lock = inCI
@@ -267,24 +299,29 @@ try {
 				process.exitCode = nativeCode;
 			} else {
 				const testStart = Date.now();
-				const vitestCode = await new Promise((resolve) => {
-					const child = spawn(
-						process.execPath,
-						[
-							'--max-old-space-size=8192',
-							'--no-experimental-webstorage',
-							VITEST_BIN,
-							'run',
-							'--changed',
-							base,
-							'--passWithNoTests',
-						],
-						{
-							cwd: rootDir,
-							stdio: 'inherit',
-							env: childEnv,
-						}
+				const vitestArgs = hasDeletedCodeFile
+					? ['run']
+					: ['run', '--changed', base, '--passWithNoTests'];
+				if (hasDeletedCodeFile) {
+					console.log(
+						'[pre-push:delta] Deleted or renamed code file(s) detected; running full Vitest suite.'
 					);
+				}
+				const requiredNodeFlags = ['--max-old-space-size=8192', '--no-experimental-webstorage'];
+				const currentNodeOptions = (childEnv.NODE_OPTIONS || '').trim();
+				const missingNodeFlags = requiredNodeFlags.filter(
+					(flag) => !currentNodeOptions.includes(flag.split('=')[0])
+				);
+				const vitestEnv = {
+					...childEnv,
+					NODE_OPTIONS: [currentNodeOptions, ...missingNodeFlags].filter(Boolean).join(' '),
+				};
+				const vitestCode = await new Promise((resolve) => {
+					const child = spawn(process.execPath, [VITEST_BIN, ...vitestArgs], {
+						cwd: rootDir,
+						stdio: 'inherit',
+						env: vitestEnv,
+					});
 					child.once('error', () => resolve(1));
 					child.once('close', (code) => resolve(code ?? 1));
 				});
