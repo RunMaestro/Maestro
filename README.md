@@ -130,7 +130,7 @@ npm run dev
 
 ### Development Builds
 
-**[Download Pedram's Build](https://pedramamini.com/dropbox/maestro.zip)**, an unofficial development build for **macOS on Apple Silicon only**. It may include unfinished features.
+**[Download the Improv Build](https://pedramamini.com/dropbox/maestro.zip)**, an unofficial development build for **macOS on Apple Silicon only**. It may include unfinished features.
 
 ### Requirements
 
