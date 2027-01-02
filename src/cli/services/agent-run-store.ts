@@ -609,6 +609,23 @@ function writeRunsSnapshot(entries: unknown[]): void {
 	atomicWriteJson(AGENT_RUNS_FILE, { runs: kept });
 }
 
+/**
+ * The live entries with `run` written over the one at `index`, or, for a run
+ * that is not among them (-1), over its archived entry. It is written over the
+ * RAW entry, so fields a newer version added survive. An archived entry that is
+ * not strictly valid is left behind: every write validates the live file
+ * strictly, so one bad field carried into it would fail them all.
+ */
+function withRunWritten(entries: unknown[], index: number, run: AgentRun): unknown[] {
+	const over = (entry: unknown): unknown => ({ ...(isRecord(entry) ? entry : {}), ...run });
+	if (index !== -1) return entries.map((entry, i) => (i === index ? over(entry) : entry));
+	const archived = readRunsArchiveEntries().find((entry) => rawRunId(entry) === run.id);
+	return [
+		...entries,
+		over(validateMemoized(validateAgentRunStrict, archived) ? archived : undefined),
+	];
+}
+
 /** What {@link compactAgentRunLedger} found and did. */
 export interface AgentRunLedgerCompaction {
 	/** Entries rewritten within the bounds, across both files. */
@@ -742,16 +759,13 @@ export function updateAgentRun(
 		if (existingIndex !== -1) {
 			const current = snapshot.validatedEntries[existingIndex];
 			const updated = assertAgentRun(updater(current));
-			const nextRuns = snapshot.entries.map((entry, index) =>
-				index === existingIndex ? { ...(isRecord(entry) ? entry : {}), ...updated } : entry
-			);
-			writeRunsSnapshot(nextRuns);
+			writeRunsSnapshot(withRunWritten(snapshot.entries, existingIndex, updated));
 			return updated;
 		}
 		const archived = readArchivedRuns().find((entry) => entry.id === runId);
 		if (!archived) return undefined;
 		const updated = assertAgentRun(updater(archived));
-		writeRunsSnapshot([...snapshot.entries, updated]);
+		writeRunsSnapshot(withRunWritten(snapshot.entries, -1, updated));
 		return updated;
 	});
 }
@@ -845,18 +859,12 @@ export function appendAgentRunEvent(
 			existingRun.updatedAt === stamped.timestamp &&
 			nextStatus === existingRun.status;
 		if (existingRun !== undefined && !runUnchanged) {
-			const updated = {
+			const updated: AgentRun = {
 				...existingRun,
 				updatedAt: stamped.timestamp,
 				...(nextStatus ? { status: nextStatus } : {}),
 			};
-			writeRunsSnapshot(
-				existingIndex === -1
-					? [...snapshot.entries, updated]
-					: snapshot.entries.map((entry, index) =>
-							index === existingIndex ? { ...(isRecord(entry) ? entry : {}), ...updated } : entry
-						)
-			);
+			writeRunsSnapshot(withRunWritten(snapshot.entries, existingIndex, updated));
 		}
 		const line = `${JSON.stringify(stamped)}\n`;
 		const eventsPath = getStorePath(AGENT_RUN_EVENTS_FILE);

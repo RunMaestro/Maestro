@@ -160,6 +160,26 @@ describe('agent-run store watcher: onRunsChanged', () => {
 		expect(mocks.readAgentRuns).not.toHaveBeenCalled();
 	});
 
+	// The store reports a foreign write once, so the watcher must not drop it.
+	it('announces a change at the next check when the runs could not be read', () => {
+		let calls = 0;
+		handle = startAgentRunStoreWatcher({ onRunsChanged: () => (calls += 1) });
+		mocks.readAgentRuns.mockImplementationOnce(() => {
+			throw new Error('EACCES');
+		});
+		const event = { id: 'event-cli', runId: 'a' };
+		mocks.foreign.events = [event];
+
+		changeLedger();
+		expect(calls).toBe(1); // The one at start.
+		expect(mocks.broadcastEventAppended.mock.calls).toEqual([[event]]);
+
+		reportChange();
+		expect(calls).toBe(2);
+		expect(mocks.broadcastRunUpdated).toHaveBeenCalledTimes(1);
+		expect(mocks.broadcastEventAppended).toHaveBeenCalledTimes(1);
+	});
+
 	it('tells the listener once for a burst of changes', () => {
 		let calls = 0;
 		handle = startAgentRunStoreWatcher({ onRunsChanged: () => (calls += 1) });

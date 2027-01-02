@@ -55,22 +55,28 @@ export function startAgentRunStoreWatcher(options: StoreWatcherOptions = {}): St
 	};
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	const foreignWrites = trackForeignWrites();
+	// Kept until a read succeeds: the store reports a foreign write only once, so
+	// a read that fails must leave it for the next check.
+	let runsToAnnounce = false;
 
 	const flush = (): void => {
 		timer = null;
 		try {
 			const { runsChanged, events } = foreignWrites.take();
-			if (runsChanged) {
+			runsToAnnounce ||= runsChanged;
+			// First, because they do not depend on the read below.
+			for (const event of events) broadcastEventAppended(event);
+			if (runsToAnnounce) {
 				// Broadcast the most-recently-updated run so the renderer coalesces a
 				// refresh; the hook debounces and re-lists, so one signal is enough.
 				const runs = readAgentRuns();
+				runsToAnnounce = false;
 				if (runs.length > 0) {
 					const newest = runs.reduce((a, b) => (a.updatedAt >= b.updatedAt ? a : b));
 					broadcastRunUpdated(newest);
 				}
 				notifyRunsChanged(() => runs);
 			}
-			for (const event of events) broadcastEventAppended(event);
 		} catch (error) {
 			logger.warn('store watch flush failed', LOG_CONTEXT, { error: String(error) });
 		}

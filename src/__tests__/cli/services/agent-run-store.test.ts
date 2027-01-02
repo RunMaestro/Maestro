@@ -743,8 +743,9 @@ describe('agent-run-store', () => {
 				'an event',
 				() => appendAgentRunEvent(event({ runId: 'run-0000', status: 'merged', timestamp: 9000 })),
 			],
-		])('applies %s to an archived run', (_name, change) => {
-			seedAndFlush(terminalRuns(750));
+		])('applies %s to an archived run and keeps its future fields', (_name, change) => {
+			const [oldest, ...rest] = terminalRuns(750);
+			seedAndFlush([{ ...oldest, futureField: 'keep-me' } as AgentRun, ...rest]);
 			expect(idsIn(runsPath)).not.toContain('run-0000');
 
 			change();
@@ -752,6 +753,20 @@ describe('agent-run-store', () => {
 			expect(idsIn(runsPath)).toContain('run-0000');
 			expect(readAgentRuns()).toHaveLength(750);
 			expect(getAgentRun('run-0000')).toMatchObject({ status: 'merged', updatedAt: 9000 });
+			const stored = JSON.parse(mockFs.files.get(runsPath) ?? '{}').runs as AgentRun[];
+			expect(stored.find((entry) => entry.id === 'run-0000')).toMatchObject({
+				futureField: 'keep-me',
+			});
+		});
+
+		// Writes validate the live file strictly, reads of the archive do not.
+		it('does not carry a malformed archived field into the live file', () => {
+			mockFs.files.set(archivePath, JSON.stringify({ runs: [{ ...run(), branch: 42 }] }));
+
+			appendAgentRunEvent(event({ status: 'completed' }));
+
+			expect(getAgentRun('run-1')?.status).toBe('completed');
+			expect(() => upsertAgentRun(run({ id: 'run-2' }))).not.toThrow();
 		});
 
 		it('keeps an archived Pianola run closed to events from a worker', () => {
