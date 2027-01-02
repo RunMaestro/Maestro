@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, ScanSearch } from 'lucide-react';
+import { Search, Clock, MessageSquare, ScanSearch } from 'lucide-react';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
@@ -56,6 +56,15 @@ function CountPill({
 			aria-label={ariaLabel}
 		>
 			{count}
+		</span>
+	);
+}
+
+/** What a search row covers, dimmed after the label so the label scans first. */
+function SearchScope({ theme, children }: { theme: Theme; children: string }) {
+	return (
+		<span className="whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+			{children}
 		</span>
 	);
 }
@@ -186,6 +195,17 @@ export const SearchPopover = memo(function SearchPopover({
 							}
 						}}
 					>
+						{/* Narrow to wide: this tab, this agent, all agents */}
+						<button
+							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+							onClick={() => closeAndDo(onSearchMessages)}
+						>
+							<MessageSquare className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+							Search Messages
+							<SearchScope theme={theme}>this tab</SearchScope>
+							<ShortcutHint theme={theme} keys={searchOutputKeys} />
+						</button>
 						<button
 							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
@@ -193,6 +213,7 @@ export const SearchPopover = memo(function SearchPopover({
 						>
 							<Search className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 							Search Tabs
+							<SearchScope theme={theme}>this agent</SearchScope>
 							{popoverCount != null && (
 								<CountPill
 									theme={theme}
@@ -205,19 +226,11 @@ export const SearchPopover = memo(function SearchPopover({
 						<button
 							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
 							style={{ color: theme.colors.textMain }}
-							onClick={() => closeAndDo(onSearchMessages)}
-						>
-							<Clock className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							Search Messages (this tab)
-							<ShortcutHint theme={theme} keys={searchOutputKeys} />
-						</button>
-						<button
-							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textMain }}
 							onClick={() => closeAndDo(onSearchAllAgents)}
 						>
 							<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							Search (all agents)
+							Search Everything
+							<SearchScope theme={theme}>all agents</SearchScope>
 							{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
 						</button>
 

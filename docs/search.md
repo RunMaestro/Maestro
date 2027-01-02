@@ -17,7 +17,7 @@ Search is built in: there is nothing to turn on. It was called Recall while it w
 | Shortcut        | `Opt+Cmd+F` (macOS) or `Alt+Ctrl+F` (Windows and Linux)                               |
 | Command palette | `Cmd+K`, then **Search**. Or type your query in `Cmd+K` and pick **Search for "..."** |
 | Menu            | The hamburger menu, then **Search**                                                   |
-| Tab bar         | The magnifying glass, then **Search (all agents)**                                    |
+| Tab bar         | The magnifying glass, then **Search Everything**                                      |
 | CLI             | `maestro-cli open search`                                                             |
 
 `Opt+Cmd+F` is the step up from `Cmd+F`: `Cmd+F` finds text in the tab you are in, and `Opt+Cmd+F` searches every tab of every agent. It also works while a tab's Find bar is open.
