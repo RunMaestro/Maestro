@@ -4,8 +4,9 @@ import os from 'os';
 import path from 'path';
 import { rendererJsdomTs } from './vitest.node-renderer.mts';
 
-// Directories and heavy qualification suites excluded from the default unit-test
-// run (each has its own dedicated Vitest config run in the `integration` CI job).
+// Directories and heavy POSIX qualification suites excluded from the default unit-test
+// run (on Ubuntu they run in `test:integration:grok` inside the `integration` CI job;
+// on Windows they stay in unit shards so Windows-only cleanup assertions still run in CI).
 const sharedExclude = [
 	'node_modules',
 	'dist',
@@ -13,8 +14,12 @@ const sharedExclude = [
 	'src/__tests__/integration/**',
 	'src/__tests__/e2e/**',
 	'src/__tests__/performance/**',
-	'src/__tests__/scripts/grok-qualification-harness.test.ts',
-	'src/__tests__/scripts/grok-qualification-spend.test.ts',
+	...(process.platform === 'win32'
+		? []
+		: [
+				'src/__tests__/scripts/grok-qualification-harness.test.ts',
+				'src/__tests__/scripts/grok-qualification-spend.test.ts',
+			]),
 ];
 
 // Renderer/web .ts test globs. By default these run in the fast `node-renderer`

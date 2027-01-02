@@ -17,6 +17,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { acquireHeavyLock } from './lib/heavy-lock.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
 const cacheDir = path.join(rootDir, 'node_modules', '.cache');
@@ -24,6 +25,7 @@ fs.mkdirSync(cacheDir, { recursive: true });
 
 const sha = process.argv[2] || 'HEAD';
 const isWin = process.platform === 'win32';
+const TOKEN_VAR = 'MAESTRO_HEAVY_LOCK_TOKEN';
 
 const PRETTIER_BIN = path.join(rootDir, 'node_modules', 'prettier', 'bin', 'prettier.cjs');
 const ESLINT_BIN = path.join(rootDir, 'node_modules', 'eslint', 'bin', 'eslint.js');
@@ -75,171 +77,199 @@ if (!base) {
 	process.exit(fallback.status ?? 1);
 }
 
-const changedRaw = git('diff', '--name-only', '--diff-filter=ACMR', `${base}...${sha}`);
-const changed = changedRaw
-	.split(/\r?\n/)
-	.map((f) => f.trim())
-	.filter((f) => f && fs.existsSync(path.join(rootDir, f)));
+// Use NUL-separated output (-z) without --diff-filter so non-ASCII/quoted paths
+// are never mangled and deleted source files still trigger typecheck + affected tests.
+const changedResult = spawnSync('git', ['diff', '--name-only', '-z', `${base}...${sha}`], {
+	cwd: rootDir,
+	encoding: 'utf8',
+});
+if (changedResult.status !== 0) {
+	console.log('[pre-push:delta] git diff failed; falling back to full validate:push.');
+	const fallback = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', 'validate:push'], {
+		cwd: rootDir,
+		stdio: 'inherit',
+		shell: isWin,
+	});
+	process.exit(fallback.status ?? 1);
+}
+const allChanged = (changedResult.stdout || '').split('\0').filter((f) => f.length > 0);
 
-if (changed.length === 0) {
+if (allChanged.length === 0) {
 	console.log(`[pre-push:delta] No changed files vs ${base.slice(0, 10)}; nothing to validate.`);
 	process.exit(0);
 }
+
+const existingChanged = allChanged.filter((f) => fs.existsSync(path.join(rootDir, f)));
 
 const PRETTIER_EXT = /\.(?:[cm]?[jt]sx?|json|css|scss|less|md|ya?ml|html)$/i;
 const ESLINT_SRC = /^src\/(?!__tests__\/).*\.[cm]?[jt]sx?$/;
 const ESLINT_DASH = /^(?:src\/__tests__|scripts|src\/shared\/dataview\/vendor)\/.*\.[cm]?[jt]sx?$/;
 const CODE_OR_TEST = /\.(?:[cm]?[jt]sx?|css|json|yml|yaml)$/;
 
-const prettierFiles = changed.filter((f) => PRETTIER_EXT.test(f));
-const eslintSrcFiles = changed.filter((f) => ESLINT_SRC.test(f));
-const eslintDashFiles = changed.filter((f) => ESLINT_DASH.test(f));
-const needsCodeChecks = changed.some((f) => CODE_OR_TEST.test(f));
+const prettierFiles = existingChanged.filter((f) => PRETTIER_EXT.test(f));
+const eslintSrcFiles = existingChanged.filter((f) => ESLINT_SRC.test(f));
+const eslintDashFiles = existingChanged.filter((f) => ESLINT_DASH.test(f));
+const needsCodeChecks = allChanged.some((f) => CODE_OR_TEST.test(f));
 
-console.log(
-	`[pre-push:delta] Checking ${changed.length} changed file(s) vs ${base.slice(0, 10)} (set MAESTRO_FULL_PREPUSH=1 for full suite)...`
-);
+const inCI = Boolean(process.env.CI) && !['0', 'false'].includes(process.env.CI);
+const lock = inCI
+	? null
+	: await acquireHeavyLock({
+			label: 'pre-push:delta',
+			cwd: rootDir,
+			port: Number(process.env.MAESTRO_HEAVY_LOCK_PORT) || undefined,
+			heldToken: process.env[TOKEN_VAR],
+		});
+const childEnv = lock?.token ? { ...process.env, [TOKEN_VAR]: lock.token } : process.env;
 
-const started = Date.now();
-const staticTasks = [];
-
-if (prettierFiles.length > 0) {
-	staticTasks.push(
-		(async () => {
-			for (const batch of chunk(prettierFiles, 100)) {
-				const r = await runNode(
-					PRETTIER_BIN,
-					[
-						'--check',
-						'--ignore-unknown',
-						'--cache',
-						'--cache-location',
-						path.join(cacheDir, 'prettier'),
-						'--cache-strategy',
-						'content',
-						'--',
-						...batch,
-					],
-					{ label: 'prettier' }
-				);
-				if (r.code !== 0) return r;
-			}
-			return { label: 'prettier', code: 0, out: '' };
-		})()
+try {
+	console.log(
+		`[pre-push:delta] Checking ${allChanged.length} changed file(s) vs ${base.slice(0, 10)} (set MAESTRO_FULL_PREPUSH=1 for full suite)...`
 	);
-}
 
-if (eslintSrcFiles.length > 0) {
-	staticTasks.push(
-		(async () => {
-			for (const batch of chunk(eslintSrcFiles, 80)) {
-				const r = await runNode(
-					ESLINT_BIN,
-					[
-						'--no-warn-ignored',
-						'--concurrency',
-						'auto',
-						'--cache',
-						'--cache-location',
-						path.join(cacheDir, 'eslint'),
-						'--cache-strategy',
-						'content',
-						'--',
-						...batch,
-					],
-					{ label: 'eslint:src' }
-				);
-				if (r.code !== 0) return r;
-			}
-			return { label: 'eslint:src', code: 0, out: '' };
-		})()
-	);
-}
+	const started = Date.now();
+	const staticTasks = [];
 
-if (eslintDashFiles.length > 0) {
-	staticTasks.push(
-		(async () => {
-			for (const batch of chunk(eslintDashFiles, 80)) {
-				const r = await runNode(
-					ESLINT_BIN,
-					[
-						'--no-warn-ignored',
-						'--concurrency',
-						'auto',
-						'--cache',
-						'--cache-location',
-						path.join(cacheDir, 'eslint-dashes'),
-						'--cache-strategy',
-						'content',
-						'-c',
-						'eslint.dashes.config.mjs',
-						'--',
-						...batch,
-					],
-					{ label: 'eslint:dashes' }
-				);
-				if (r.code !== 0) return r;
-			}
-			return { label: 'eslint:dashes', code: 0, out: '' };
-		})()
-	);
-}
-
-if (needsCodeChecks) {
-	staticTasks.push(
-		runNode(path.join(rootDir, 'scripts', 'run-typechecks.mjs'), [], {
-			label: 'typecheck',
-		})
-	);
-}
-
-const staticResults = await Promise.all(staticTasks);
-const staticFailed = staticResults.filter((r) => r.code !== 0);
-if (staticFailed.length > 0) {
-	for (const r of staticFailed) {
-		console.error(`\n[pre-push:delta] ${r.label} failed:\n${r.out.trim()}`);
+	if (prettierFiles.length > 0) {
+		staticTasks.push(
+			(async () => {
+				for (const batch of chunk(prettierFiles, 100)) {
+					const r = await runNode(
+						PRETTIER_BIN,
+						[
+							'--check',
+							'--ignore-unknown',
+							'--cache',
+							'--cache-location',
+							path.join(cacheDir, 'prettier'),
+							'--cache-strategy',
+							'content',
+							'--',
+							...batch,
+						],
+						{ env: childEnv, label: 'prettier' }
+					);
+					if (r.code !== 0) return r;
+				}
+				return { label: 'prettier', code: 0, out: '' };
+			})()
+		);
 	}
-	process.exit(1);
-}
-console.log(
-	`[pre-push:delta] Static checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`
-);
 
-if (!needsCodeChecks) {
-	process.exit(0);
-}
-
-const native = spawnSync(
-	process.execPath,
-	[path.join(rootDir, 'scripts', 'ensure-native-runtime.mjs'), 'node'],
-	{ cwd: rootDir, stdio: 'inherit' }
-);
-if (native.status !== 0) {
-	process.exit(native.status ?? 1);
-}
-
-const testStart = Date.now();
-const vitest = spawnSync(
-	process.execPath,
-	[
-		'--max-old-space-size=8192',
-		'--no-experimental-webstorage',
-		VITEST_BIN,
-		'run',
-		'--changed',
-		base,
-		'--passWithNoTests',
-	],
-	{
-		cwd: rootDir,
-		stdio: 'inherit',
-		env: process.env,
+	if (eslintSrcFiles.length > 0) {
+		staticTasks.push(
+			(async () => {
+				for (const batch of chunk(eslintSrcFiles, 80)) {
+					const r = await runNode(
+						ESLINT_BIN,
+						[
+							'--no-warn-ignored',
+							'--concurrency',
+							'auto',
+							'--cache',
+							'--cache-location',
+							path.join(cacheDir, 'eslint'),
+							'--cache-strategy',
+							'content',
+							'--',
+							...batch,
+						],
+						{ env: childEnv, label: 'eslint:src' }
+					);
+					if (r.code !== 0) return r;
+				}
+				return { label: 'eslint:src', code: 0, out: '' };
+			})()
+		);
 	}
-);
-if (vitest.status !== 0) {
-	process.exit(vitest.status ?? 1);
-}
 
-console.log(
-	`[pre-push:delta] Affected tests passed in ${((Date.now() - testStart) / 1000).toFixed(1)}s (total ${((Date.now() - started) / 1000).toFixed(1)}s).`
-);
+	if (eslintDashFiles.length > 0) {
+		staticTasks.push(
+			(async () => {
+				for (const batch of chunk(eslintDashFiles, 80)) {
+					const r = await runNode(
+						ESLINT_BIN,
+						[
+							'--no-warn-ignored',
+							'--concurrency',
+							'auto',
+							'--cache',
+							'--cache-location',
+							path.join(cacheDir, 'eslint-dashes'),
+							'--cache-strategy',
+							'content',
+							'-c',
+							'eslint.dashes.config.mjs',
+							'--',
+							...batch,
+						],
+						{ env: childEnv, label: 'eslint:dashes' }
+					);
+					if (r.code !== 0) return r;
+				}
+				return { label: 'eslint:dashes', code: 0, out: '' };
+			})()
+		);
+	}
+
+	if (needsCodeChecks) {
+		staticTasks.push(
+			runNode(path.join(rootDir, 'scripts', 'run-typechecks.mjs'), [], {
+				env: childEnv,
+				label: 'typecheck',
+			})
+		);
+	}
+
+	const staticResults = await Promise.all(staticTasks);
+	const staticFailed = staticResults.filter((r) => r.code !== 0);
+	if (staticFailed.length > 0) {
+		for (const r of staticFailed) {
+			console.error(`\n[pre-push:delta] ${r.label} failed:\n${r.out.trim()}`);
+		}
+		process.exitCode = 1;
+	} else {
+		console.log(
+			`[pre-push:delta] Static checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`
+		);
+
+		if (needsCodeChecks) {
+			const native = spawnSync(
+				process.execPath,
+				[path.join(rootDir, 'scripts', 'ensure-native-runtime.mjs'), 'node'],
+				{ cwd: rootDir, env: childEnv, stdio: 'inherit' }
+			);
+			if (native.status !== 0) {
+				process.exitCode = native.status ?? 1;
+			} else {
+				const testStart = Date.now();
+				const vitest = spawnSync(
+					process.execPath,
+					[
+						'--max-old-space-size=8192',
+						'--no-experimental-webstorage',
+						VITEST_BIN,
+						'run',
+						'--changed',
+						base,
+						'--passWithNoTests',
+					],
+					{
+						cwd: rootDir,
+						stdio: 'inherit',
+						env: childEnv,
+					}
+				);
+				if (vitest.status !== 0) {
+					process.exitCode = vitest.status ?? 1;
+				} else {
+					console.log(
+						`[pre-push:delta] Affected tests passed in ${((Date.now() - testStart) / 1000).toFixed(1)}s (total ${((Date.now() - started) / 1000).toFixed(1)}s).`
+					);
+				}
+			}
+		}
+	}
+} finally {
+	lock?.release?.();
+}
