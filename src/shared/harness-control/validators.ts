@@ -17,7 +17,6 @@ const PROTOCOLS: Record<string, true> = {
 	'pi-rpc': true,
 	'omp-rpc': true,
 	'droid-jsonrpc': true,
-	'antigravity-sdk': true,
 	legacy: true,
 };
 const OPTION_KINDS: Record<string, true> = {

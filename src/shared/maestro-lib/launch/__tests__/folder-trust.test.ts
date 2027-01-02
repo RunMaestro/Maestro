@@ -51,8 +51,6 @@ describe('folderTrustStoreFor', () => {
 		expect(folderTrustStoreFor('C:\\tools\\qwen.cmd')).toBe('qwen-trusted-folders');
 		expect(folderTrustStoreFor('antigravity')).toBe('antigravity-trusted-workspaces');
 		expect(folderTrustStoreFor('agy')).toBe('antigravity-trusted-workspaces');
-		// The SDK spawns a Python sidecar: only its label names the provider.
-		expect(folderTrustStoreFor('antigravity-sdk', 'python')).toBe('antigravity-trusted-workspaces');
 	});
 
 	it('is null for a provider whose trust is not a file', () => {

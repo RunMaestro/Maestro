@@ -47,10 +47,8 @@ import {
 import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
 import { setLargeTranscriptStreamingPredicate } from '../../storage/omp-session-storage';
 import { setUniversalWorkbenchObserver } from '../../process-manager/handlers/StdoutHandler';
-import {
-	buildAntigravityAcpArgs,
-	warmAcpSessionManager,
-} from '../../process-manager/spawners/WarmAcpSessionManager';
+import { warmAcpSessionManager } from '../../process-manager/spawners/WarmAcpSessionManager';
+import { buildAntigravityAcpArgs } from '../../../shared/maestro-lib/providers/native-control';
 import { logger } from '../../utils/logger';
 import { foldPathCase } from '../../utils/real-path-containment';
 import { resolveAgentAccountDir } from '../../agents/provider-account-dirs';

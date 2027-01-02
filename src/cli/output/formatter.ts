@@ -574,7 +574,7 @@ export interface AgentDetailDisplay {
 	codexTransport?: string | null;
 	/** Only for an agent on another machine. */
 	browserTunnel?: boolean;
-	/** Control Mode (current | native); null for a provider without native control. */
+	/** Drive with (current | native); null for a provider without native control. */
 	harnessControlMode?: string | null;
 	acpPresetId?: string | null;
 	/** What an ACP agent said it can do; null when it was never connected. */

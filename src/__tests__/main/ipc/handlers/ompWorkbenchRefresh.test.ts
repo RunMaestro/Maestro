@@ -73,7 +73,6 @@ vi.mock('../../../../main/process-manager/spawners/OmpRpcSessionManager', () => 
 }));
 
 vi.mock('../../../../main/process-manager/spawners/WarmAcpSessionManager', () => ({
-	buildAntigravityAcpArgs: vi.fn(() => ['--acp']),
 	warmAcpSessionManager: {
 		preloadCommands: vi.fn().mockResolvedValue([]),
 		getLeaseBySessionOrTab: vi.fn(() => undefined),

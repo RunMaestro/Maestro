@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-	buildAntigravityAcpArgs,
 	parseAcpAvailableCommands,
 	shouldRecycleWarmAcpLeaseForSelection,
 	WarmAcpSessionManager,
@@ -10,6 +9,7 @@ import {
 	parseAcpConfigOptions,
 	parseAcpSessionBootstrap,
 } from '../../shared/maestro-lib/harness/acp/session-config';
+import { buildAntigravityAcpArgs } from '../../shared/maestro-lib/providers/native-control';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../shared/maestro-lib/providers/definitions';
 import { getHarnessWorkbenchCapabilities } from '../../shared/ompWorkbench';
 

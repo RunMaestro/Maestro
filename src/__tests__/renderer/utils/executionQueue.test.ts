@@ -1230,11 +1230,11 @@ describe('getSteerEligibility', () => {
 			workbench(true);
 			expect(getSteerEligibility(agent(), item).canSteer).toBe(true);
 
-			// Native control without Workbench runs the SDK sidecar, which takes no steer.
 			workbench(false);
-			expect(getSteerEligibility(agent({ harnessControlMode: 'native' }), item).blockedReason).toBe(
-				'antigravity-transport'
+			expect(getSteerEligibility(agent({ harnessControlMode: 'native' }), item).canSteer).toBe(
+				true
 			);
+			expect(getSteerEligibility(agent(), item).blockedReason).toBe('antigravity-transport');
 		});
 
 		it('blocks a read-only turn, which runs in print mode', () => {

@@ -648,12 +648,25 @@ describe('update-agent command', () => {
 			agentOf('hermes');
 			const sendCommand = connect();
 
-			await updateAgent('agent-1', { controlMode: 'sdk' });
+			await updateAgent('agent-1', { controlMode: 'grpc' });
 
 			expect(formatError).toHaveBeenCalledWith(
-				expect.stringContaining('--control-mode expects current or native, got "sdk"')
+				expect.stringContaining(
+					'--control-mode expects cli, acp, rpc, sdk, current or native, got "grpc"'
+				)
 			);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(sendCommand).not.toHaveBeenCalled();
+		});
+
+		it('refuses a transport this provider does not have', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('antigravity');
+			const sendCommand = connect();
+
+			await updateAgent('agent-1', { controlMode: 'sdk' });
+
+			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('offers cli and acp'));
 			expect(sendCommand).not.toHaveBeenCalled();
 		});
 

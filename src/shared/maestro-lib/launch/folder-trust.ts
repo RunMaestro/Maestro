@@ -45,8 +45,6 @@ const PROVIDER_BY_NAME: Readonly<Record<string, FolderTrustProvider>> = {
 	qwen: 'qwen3-coder',
 	antigravity: 'antigravity',
 	agy: 'antigravity',
-	'antigravity-sdk': 'antigravity',
-	'cli-antigravity-sdk': 'antigravity',
 	'gemini-cli': 'gemini-cli',
 	gemini: 'gemini-cli',
 	'copilot-cli': 'copilot-cli',

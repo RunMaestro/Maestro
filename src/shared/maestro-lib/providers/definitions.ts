@@ -5,6 +5,7 @@
  * This includes CLI arguments, configuration options, and default settings.
  */
 
+import { ANTIGRAVITY_READ_ONLY_SETTINGS } from './antigravity-read-only';
 import type {
 	AdditionalDirectory,
 	AgentCapabilities,
@@ -322,15 +323,7 @@ const CODEX_REASONING_SUMMARIES = ['auto', 'concise', 'detailed', 'none'];
  */
 const CODEX_REASONING_SUMMARY_INHERIT = 'inherit';
 
-/**
- * Session-only agy settings (`--settings`) that deny every mutating action:
- * shell commands, file writes, URL execution and MCP tools. Rule grammar is
- * `action(target)` from agy's settings schema; deny beats ask and allow in
- * every permission mode.
- */
-export const ANTIGRAVITY_READ_ONLY_SETTINGS = JSON.stringify({
-	permissions: { deny: ['command(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'] },
-});
+export { ANTIGRAVITY_READ_ONLY_SETTINGS } from './antigravity-read-only';
 
 /** {@link ANTIGRAVITY_READ_ONLY_SETTINGS} plus file and URL reads: no tool can run. */
 export const ANTIGRAVITY_NO_TOOLS_SETTINGS = JSON.stringify({

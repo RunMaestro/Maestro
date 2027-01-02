@@ -10,7 +10,6 @@ export type HarnessProtocol =
 	| 'pi-rpc'
 	| 'omp-rpc'
 	| 'droid-jsonrpc'
-	| 'antigravity-sdk'
 	| 'legacy';
 
 /** `follow-up` is queue support, not a claim that a running turn can be steered. */
