@@ -787,6 +787,9 @@ export class MemoryEngine {
 					req.actor === 'agent'
 				);
 			case 'approve': {
+				if (req.actor === 'agent') {
+					throw new Error('Agents cannot approve memories without human confirmation');
+				}
 				const config = this.store.config();
 				await this.prepareVisibility(config);
 				if (!this.platformEnabled() || !config.enabled)

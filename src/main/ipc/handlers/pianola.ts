@@ -291,8 +291,11 @@ export function registerPianolaHandlers(deps: PianolaHandlerDependencies): void 
 		const mods = await loadPianolaModules();
 		return { ...(await read), canConfigure: isOwnerCaller(event, mods) };
 	};
-	ipcMain.handle('pianola:memory', async (_event, request: MemoryRequest) => {
+	ipcMain.handle('pianola:memory', async (event, request: MemoryRequest) => {
 		if (!isPianolaEnabled(settingsStore)) throw new Error('PianolaDisabled');
+		if (request.action === 'approve' && !isNativeOwnerTransport(event)) {
+			throw new Error('Only the desktop owner can approve memories');
+		}
 		const { memoryHost } = await loadPianolaModules();
 		return memoryHost.getPianolaMemory().request(request);
 	});

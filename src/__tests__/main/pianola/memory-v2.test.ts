@@ -1647,6 +1647,10 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			})) as MemoryPacket;
 			expect(searchPacket.memories[0]?.text.length).toBeLessThanOrEqual(2000);
 
+			await expect(
+				engine.request({ action: 'approve', id: longProposed.id, actor: 'agent' })
+			).rejects.toThrow(/human confirmation/i);
+
 			const approvedLong = (await engine.request({
 				action: 'approve',
 				id: longProposed.id,

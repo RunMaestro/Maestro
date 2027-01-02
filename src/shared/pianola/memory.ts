@@ -255,7 +255,7 @@ export type MemoryRequest =
 	| { action: 'evidence'; id: string }
 	| { action: 'remember'; text: string; projectPath?: string; kind?: MemoryKind; actor?: 'agent' }
 	| { action: 'correct'; id: string; text: string; projectPath?: string; actor?: 'agent' }
-	| { action: 'approve'; id: string }
+	| { action: 'approve'; id: string; actor?: 'agent' }
 	| { action: 'pin'; id: string; pinned: boolean }
 	| { action: 'forget'; id: string }
 	| { action: 'export' };

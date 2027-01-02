@@ -27,7 +27,9 @@ export async function requestPianolaMemory<T>(request: MemoryRequest): Promise<T
 				type: 'bridge.invoke',
 				channel: 'pianola:memory',
 				args: [
-					(request.action === 'remember' || request.action === 'correct') &&
+					(request.action === 'remember' ||
+						request.action === 'correct' ||
+						request.action === 'approve') &&
 					process.env.MAESTRO_AGENT_ID
 						? { ...request, actor: 'agent' }
 						: request,

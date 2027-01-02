@@ -261,7 +261,7 @@ export function MemoryPage({ theme }: { theme: Theme }) {
 				activeCount={progress.activeMemories ?? progress.memories}
 				proposedCount={progress.proposedMemories ?? 0}
 				bankRevision={`${progress.memories}:${progress.completed}`}
-				onMutated={() => void refresh().catch(() => undefined)}
+				onMutated={() => void refresh().catch((cause) => setError(ipcErrorMessage(cause)))}
 				request={request}
 			/>
 			{sources.length > 0 && <Reading theme={theme} progress={progress} sources={sources} />}
