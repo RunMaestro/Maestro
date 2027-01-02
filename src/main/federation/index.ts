@@ -21,6 +21,7 @@ import {
 import type { SafeSendFn } from '../utils/safe-send';
 import { PeerMirrorService, type PeerMirrorServiceDeps } from './peer-mirror-service';
 import { followHostingSetting, type HostingSetting } from './hosting-gate';
+import { getFederationStationsStore } from './stations-store';
 import {
 	autoFederationSnapshot,
 	emitMirrorPush,
@@ -108,6 +109,10 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 	return {
 		readRemotes: deps.readRemotes,
 		watchRemotes: deps.watchRemotes,
+		isLinkedStation: async (remoteId) =>
+			(await getFederationStationsStore().list()).some(
+				(station) => station.linked && station.remoteId === remoteId
+			),
 		...(deps.readPairedStations ? { readPairedStations: deps.readPairedStations } : {}),
 		...(deps.watchPairedStations ? { watchPairedStations: deps.watchPairedStations } : {}),
 		...(deps.acquirePairedTransport ? { acquirePairedTransport: deps.acquirePairedTransport } : {}),

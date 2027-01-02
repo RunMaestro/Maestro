@@ -79,15 +79,17 @@ import {
 	type PeerAgentActionResult,
 } from '../../shared/maestro-lib/client/peer-actions';
 import type { SshForwardLease } from '../../shared/maestro-lib/client/ssh-forward';
-import type {
-	AgentCreateInput,
-	AgentPatchField,
-	ClientErrorCode,
-	MaestroClient,
-	ProviderInfo,
-	MaestroEvent,
-	TurnEvent,
+import {
+	MAX_TURN_AGENT_TEXT_CHARS,
+	type AgentCreateInput,
+	type AgentPatchField,
+	type ClientErrorCode,
+	type MaestroClient,
+	type ProviderInfo,
+	type MaestroEvent,
+	type TurnEvent,
 } from '../../shared/maestro-lib/client/types';
+import { PROMPT_LAYER_SEPARATOR } from '../../shared/maestro-lib/turns/prompt';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import type { HistoryEntry } from '../../shared/types';
@@ -143,6 +145,8 @@ export interface PeerMirrorServiceDeps {
 	readRemotes(): SshRemoteConfig[];
 	/** Call `onChange` when the stored SSH remotes change. Returns the unsubscribe. */
 	watchRemotes?(onChange: () => void): () => void;
+	/** Is this exact SSH remote linked in the sending desktop? */
+	isLinkedStation?(remoteId: string): Promise<boolean>;
 	/** Optional paired (zero-SSH) Federation stations. Read on every reconcile when provided. */
 	readPairedStations?(): DirectStationConfig[];
 	/** Call `onChange` when the stored paired stations change. Returns the unsubscribe. */
@@ -797,9 +801,21 @@ export class PeerMirrorService {
 				error: `Agent "${agent.name || agentId}" on peer "${peerId}" is a remote pointer and cannot be driven across another Federation hop.`,
 			};
 		}
-		const result = await runPeerAgentAction(client, agent, this.withShellEnv(entry, action), {
-			originHost: this.deps.originHost ?? os.hostname(),
-		});
+		// Native Grok slash commands must reach the provider exactly as typed.
+		const contextualAction =
+			action.kind === 'send' &&
+			!action.automated &&
+			!(agent.toolType === 'grok' && action.text.trimStart().startsWith('/'))
+				? await this.withLinkedStationContext(entry, client, action)
+				: action;
+		const result = await runPeerAgentAction(
+			client,
+			agent,
+			this.withShellEnv(entry, contextualAction),
+			{
+				originHost: this.deps.originHost ?? os.hostname(),
+			}
+		);
 		if (!result.ok) {
 			return {
 				ok: false,
@@ -810,6 +826,42 @@ export class PeerMirrorService {
 			};
 		}
 		return { ok: true, result: result.value };
+	}
+
+	/** Describe this sender's terminal access without changing the message or the host's settings. */
+	private async withLinkedStationContext(
+		entry: PeerEntry,
+		client: MaestroClient,
+		action: Extract<PeerAgentAction, { kind: 'send' }>
+	): Promise<Extract<PeerAgentAction, { kind: 'send' }>> {
+		const source = entry.source;
+		if (source.kind === 'paired' && isLocalStation(source.station)) return action;
+		const paired = source.kind === 'paired';
+		try {
+			if (!paired && !(await this.deps.isLinkedStation?.(entry.id))) return action;
+			// Older hosts embed agent-only text in the message itself. Only add this optional
+			// context when the host can keep the typed message intact.
+			const capabilities = await client.connection.capabilities?.();
+			if (!capabilities?.ok || !capabilities.value.includes('turn-agent-text')) return action;
+		} catch (error) {
+			this.deps.onError?.(error, 'linked-station-turn-context');
+			return action;
+		}
+
+		const terminal = paired
+			? 'This station is paired without SSH. The connected desktop cannot open a terminal on this host. If interactive input is unavoidable, explain that it needs a terminal on the host.'
+			: 'This station is linked over SSH. If interactive input is needed, give the command in a shell code block and tell the user to choose the terminal icon (Run in terminal) if available, or run the command in New Terminal Tab in this agent’s Linked Station view.';
+		const context = [
+			'## Maestro Linked Station Context',
+			'This message came from a Maestro desktop connected to this agent through a Linked Station.',
+			'A terminal opened on the host (including with the host’s maestro-cli) is only visible on the host. Do not tell the user it is open in their connected desktop.',
+			terminal,
+		].join('\n\n');
+		const agentContext = action.agentContext
+			? `${context}${PROMPT_LAYER_SEPARATOR}${action.agentContext}`
+			: context;
+		if (agentContext.length > MAX_TURN_AGENT_TEXT_CHARS) return action;
+		return { ...action, agentContext };
 	}
 
 	/**
