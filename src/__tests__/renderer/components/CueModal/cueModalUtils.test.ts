@@ -146,6 +146,18 @@ describe('agentRunNowPlan', () => {
 		expect(plan!.subscriptionNames).toEqual(['digest', 'sweep']);
 	});
 
+	it('fires every chained subscription, because the engine never groups those', () => {
+		const chained = { pipeline_name: 'Release', event: 'agent.completed', source_session: 'Build' };
+		const plan = agentRunNowPlan(
+			graph([
+				sub('notes', chained as Partial<CueSubscription>),
+				sub('announce', chained as Partial<CueSubscription>),
+			]),
+			true
+		);
+		expect(plan!.subscriptionNames).toEqual(['notes', 'announce']);
+	});
+
 	it('fires subscriptions without a pipeline one by one', () => {
 		const plan = agentRunNowPlan(graph([sub('one'), sub('two')]), true);
 		expect(plan!.subscriptionNames).toEqual(['one', 'two']);

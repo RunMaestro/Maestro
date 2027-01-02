@@ -49,7 +49,7 @@ describe('partitionForeignSubscriptions', () => {
 });
 
 describe('collectPromptFileRefs', () => {
-	it('collects every relative prompt reference and skips absolute paths', () => {
+	it('collects every prompt reference, relative or absolute', () => {
 		const refs = collectPromptFileRefs([
 			{
 				prompt_file: '.maestro/prompts/a.md',
@@ -64,6 +64,9 @@ describe('collectPromptFileRefs', () => {
 			'.maestro/prompts/a-out.md',
 			'.maestro/prompts/a.md',
 			'.maestro/prompts/f1.md',
+			'/abs/f2.md',
+			'/etc/abs.md',
+			'C:\\prompts\\win.md',
 		]);
 	});
 });

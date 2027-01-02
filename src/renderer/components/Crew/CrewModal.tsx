@@ -484,140 +484,14 @@ export function CrewModal({
 				headerIcon={<Compass className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 				showCloseButton={false}
 				headerActions={
-					<div className="flex flex-wrap items-center gap-2">
-						<nav aria-label="Crew sections">
-							<SegmentedControl<CrewModalTab>
-								value={activeTab}
-								onChange={setActiveTab}
-								theme={theme}
-								ariaLabel="Crew HQ tabs"
-								testId="crew-modal-tabs"
-								options={[
-									{
-										value: 'stage',
-										label: 'Live Stage',
-										shortLabel: 'Stage',
-										icon: <Activity className="w-3.5 h-3.5" aria-hidden="true" />,
-									},
-									{
-										value: 'roster',
-										label: 'Team Roster',
-										shortLabel: 'Roster',
-										icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
-									},
-									{
-										value: 'models',
-										label: 'Model Efficacy',
-										shortLabel: 'Models',
-										icon: <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />,
-									},
-									{
-										value: 'watercooler',
-										label: 'Watercooler',
-										shortLabel: 'Team',
-										icon: <Coffee className="w-3.5 h-3.5" aria-hidden="true" />,
-									},
-								]}
-							/>
-						</nav>
-
-						<SegmentedControl<CrewWorkspaceScope>
-							value={workspaceScope}
-							onChange={setWorkspaceScope}
-							theme={theme}
-							ariaLabel="Workspace scope"
-							testId="crew-workspace-scope"
-							options={[
-								{
-									value: 'current',
-									label: 'Current Workspace',
-									shortLabel: 'Current',
-									icon: <Shield className="w-3 h-3" aria-hidden="true" />,
-								},
-								{
-									value: 'all',
-									label: 'All Workspaces',
-									shortLabel: 'All',
-									icon: <Globe className="w-3 h-3" aria-hidden="true" />,
-								},
-							]}
-						/>
-
-						<CrewPostureControls
-							theme={theme}
-							colorBlindMode={colorBlindMode}
-							posture={posture}
-							loading={postureLoading}
-							saving={postureSaving}
-							error={postureError}
-							variant="compact"
-							onUpdatePosture={setPosture}
-							onRetry={() => loadPosture()}
-							readOnly={Boolean(selectedPeerId)}
-							readOnlyReason={
-								selectedHostedPeer
-									? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
-									: undefined
-							}
-						/>
-
-						{setupBannerDismissed &&
-							((setupReadiness && !setupReadiness.ready) || Boolean(setupError)) && (
-								<button
-									type="button"
-									onClick={() => setSetupBannerDismissed(false)}
-									title="Show Crew setup readiness banner"
-									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.warning,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-restore-setup-banner-btn"
-								>
-									<Download className="w-3 h-3" aria-hidden="true" />
-									Show Setup
-								</button>
-							)}
-
-						<button
-							type="button"
-							onClick={() => setStandupModalOpen(true)}
-							title="Open Shift Handoff / Crew Standup ($0 deterministic)"
-							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-							data-testid="crew-open-standup-btn"
-						>
-							<FileText className="w-3 h-3" aria-hidden="true" />
-							Standup
-						</button>
-
-						<button
-							type="button"
-							onClick={() => setYearbookModalOpen(true)}
-							title="Open Executive Impact Review & Crew Yearbook"
-							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-							data-testid="crew-open-yearbook-btn"
-						>
-							<Award className="w-3 h-3" aria-hidden="true" />
-							Yearbook
-						</button>
-
+					<>
 						<GhostIconButton
 							onClick={() => void forceRefresh()}
 							disabled={loading}
 							ariaLabel="Refresh Crew telemetry"
 							title="Refresh Crew snapshot"
 							color={theme.colors.textDim}
+							className="phone:min-h-[44px] phone:min-w-[44px]"
 							testId="crew-refresh-btn"
 						>
 							<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'motion-safe:animate-spin' : ''}`} />
@@ -632,6 +506,7 @@ export function CrewModal({
 									: 'Pop out into a floating window and keep using Maestro'
 							}
 							color={theme.colors.textDim}
+							className="phone:min-h-[44px] phone:min-w-[44px]"
 							testId="crew-float-toggle"
 						>
 							{floating ? (
@@ -641,8 +516,13 @@ export function CrewModal({
 							)}
 						</GhostIconButton>
 
-						<EscCloseButton theme={theme} onClose={onClose} testId="crew-modal-esc" />
-					</div>
+						<EscCloseButton
+							theme={theme}
+							onClose={onClose}
+							testId="crew-modal-esc"
+							className="phone:min-h-[44px] phone:min-w-[44px]"
+						/>
+					</>
 				}
 				zIndex={9000}
 				resizeKey={CREW_HQ_RESIZE_KEY}
@@ -653,6 +533,140 @@ export function CrewModal({
 				floating={floating ? { position, onMovePointerDown } : null}
 				portal
 			>
+				<div
+					className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2 phone:[&_button]:min-h-[44px] phone:[&_button]:min-w-[44px]"
+					style={{ borderColor: theme.colors.border }}
+				>
+					<nav
+						aria-label="Crew sections"
+						className="max-w-full phone:[&_.segmented-label-full]:hidden phone:[&_.segmented-label-short]:inline"
+					>
+						<SegmentedControl<CrewModalTab>
+							value={activeTab}
+							onChange={setActiveTab}
+							theme={theme}
+							ariaLabel="Crew HQ tabs"
+							testId="crew-modal-tabs"
+							options={[
+								{
+									value: 'stage',
+									label: 'Live Stage',
+									shortLabel: 'Stage',
+									icon: <Activity className="w-3.5 h-3.5" aria-hidden="true" />,
+								},
+								{
+									value: 'roster',
+									label: 'Team Roster',
+									shortLabel: 'Roster',
+									icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+								},
+								{
+									value: 'models',
+									label: 'Model Efficacy',
+									shortLabel: 'Models',
+									icon: <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />,
+								},
+								{
+									value: 'watercooler',
+									label: 'Watercooler',
+									shortLabel: 'Team',
+									icon: <Coffee className="w-3.5 h-3.5" aria-hidden="true" />,
+								},
+							]}
+						/>
+					</nav>
+
+					<SegmentedControl<CrewWorkspaceScope>
+						value={workspaceScope}
+						onChange={setWorkspaceScope}
+						theme={theme}
+						ariaLabel="Workspace scope"
+						testId="crew-workspace-scope"
+						options={[
+							{
+								value: 'current',
+								label: 'Current Workspace',
+								shortLabel: 'Current',
+								icon: <Shield className="w-3 h-3" aria-hidden="true" />,
+							},
+							{
+								value: 'all',
+								label: 'All Workspaces',
+								shortLabel: 'All',
+								icon: <Globe className="w-3 h-3" aria-hidden="true" />,
+							},
+						]}
+					/>
+
+					<CrewPostureControls
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						posture={posture}
+						loading={postureLoading}
+						saving={postureSaving}
+						error={postureError}
+						variant="compact"
+						onUpdatePosture={setPosture}
+						onRetry={() => loadPosture()}
+						readOnly={Boolean(selectedPeerId)}
+						readOnlyReason={
+							selectedHostedPeer
+								? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
+								: undefined
+						}
+					/>
+
+					{setupBannerDismissed &&
+						((setupReadiness && !setupReadiness.ready) || Boolean(setupError)) && (
+							<button
+								type="button"
+								onClick={() => setSetupBannerDismissed(false)}
+								title="Show Crew setup readiness banner"
+								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.warning,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-restore-setup-banner-btn"
+							>
+								<Download className="w-3 h-3" aria-hidden="true" />
+								Show Setup
+							</button>
+						)}
+
+					<button
+						type="button"
+						onClick={() => setStandupModalOpen(true)}
+						title="Open Shift Handoff / Crew Standup ($0 deterministic)"
+						className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						data-testid="crew-open-standup-btn"
+					>
+						<FileText className="w-3 h-3" aria-hidden="true" />
+						Standup
+					</button>
+
+					<button
+						type="button"
+						onClick={() => setYearbookModalOpen(true)}
+						title="Open Executive Impact Review & Crew Yearbook"
+						className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						data-testid="crew-open-yearbook-btn"
+					>
+						<Award className="w-3 h-3" aria-hidden="true" />
+						Yearbook
+					</button>
+				</div>
 				{setupBannerSlot ?? <CrewSetupCard theme={theme} compactBanner />}
 
 				<main className="flex-1 min-h-0 overflow-hidden">

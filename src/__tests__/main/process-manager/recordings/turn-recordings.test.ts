@@ -505,8 +505,9 @@ describe('captured turn recordings (real Claude Code, OpenCode, Antigravity and 
 		const events = await runRecording(RECORDINGS['captured-antigravity-normal']);
 
 		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
-		// agy ends its answer with a newline (the last text delta is "\n").
-		expect(events.data.join('')).toBe('The capital of France is Paris.\n');
+		// agy ends its answer with a newline (the last text delta is "\n"); the parser
+		// replies with the last model step's text, trimmed of it.
+		expect(events.data.join('')).toBe('The capital of France is Paris.');
 		expect(events.usages).toHaveLength(1);
 		expect(events.usages[0]).toMatchObject({
 			inputTokens: 11697,
@@ -523,7 +524,7 @@ describe('captured turn recordings (real Claude Code, OpenCode, Antigravity and 
 		const events = await runRecording(RECORDINGS['captured-antigravity-resumed']);
 
 		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
-		expect(events.data.join('')).toBe('Paris\n');
+		expect(events.data.join('')).toBe('Paris');
 		expect(events.agentErrors).toEqual([]);
 		// The result reports the whole conversation (num_turns 2, input 14006); the
 		// agent_response step counts this turn alone, and that is what is reported.

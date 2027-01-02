@@ -1873,6 +1873,7 @@ registerSubcommands(
 			{
 				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
 				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+				'--sort <order>': ['Order by name, or creation (most recently created first)', 'name'],
 			},
 			cueSuspendCmd.cuePipelines,
 		],

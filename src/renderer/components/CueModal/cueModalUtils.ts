@@ -125,7 +125,8 @@ export function agentCueState(
  * both the pipeline and the trigger config (its anchor group), so firing each
  * sibling would run the group several times; keying on the pipeline alone
  * would drop distinct trigger groups inside one pipeline (a heartbeat and a
- * file watcher). Subscriptions without a pipeline fire one by one.
+ * file watcher). Subscriptions without a pipeline, and chained ones
+ * (`agent.completed`), have no anchor group and fire one by one.
  *
  * Null when there is nothing to run: no enabled subscription, or Cue is off.
  */
@@ -138,7 +139,7 @@ export function agentRunNowPlan(
 	const seenGroups = new Set<string>();
 	const subscriptionNames: string[] = [];
 	for (const sub of subs) {
-		if (sub.pipeline_name) {
+		if (sub.pipeline_name && sub.event !== 'agent.completed') {
 			const key = `${sub.pipeline_name}\u0000${triggerGroupKey(sub)}`;
 			if (seenGroups.has(key)) continue;
 			seenGroups.add(key);

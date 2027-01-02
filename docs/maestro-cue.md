@@ -83,10 +83,10 @@ The Dashboard tab answers one question: is anything wrong right now?
 
 The actions for one agent are on the **Pipeline List** tab. Group the list **By agent**, and each agent's header has four:
 
-- **Run Now** - Manually trigger a subscription on demand, bypassing its normal event conditions. Useful for testing new subscriptions or re-running a failed automation without waiting for the next event.
+- **Run Now** - Run every enabled subscription of that agent now, without waiting for its events. Subscriptions in the same pipeline with the same trigger run as a group. To run one subscription and its group, use `maestro-cli cue trigger <name>`.
 - **Edit YAML** - Open the inline YAML editor for that agent.
 - **Graph** - Jump to the Pipeline Graph tab, scoped to that agent.
-- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. Subscriptions that belong to another Maestro install are kept.
+- **Remove** (trash icon) - Delete the `cue.yaml` in that agent's project. Agents that share the project share this file, so their subscriptions go too. This also deletes the prompt files in `.maestro/prompts/`. Subscriptions that belong to another Maestro install are kept, with the prompt files they use.
 
 **Active Runs** lists every run in progress. Each row shows what the agent last said it was doing, and how long the run has gone against the median of its recent completed runs. The bar turns to the warning color past that usual time. It is a pace, not a percent done. Expand a row for one of three views:
 
@@ -276,11 +276,14 @@ The toolbar narrows the list three ways. All three combine.
 
 | Sort         | Orders by                                                                         |
 | ------------ | --------------------------------------------------------------------------------- |
+| **Creation** | Most recently created first (default)                                             |
 | **Health**   | Worst first: Needs attention, Failing, Running, No recent runs, Disabled, Healthy |
 | **Name**     | Alphabetical, ignoring any leading emoji                                          |
 | **Last run** | Most recently finished first; pipelines that have not run land at the bottom      |
 
-Health is the default so anything needing a human sits at the top rather than being buried under a couple dozen working pipelines.
+Creation is the default because the pipeline you just built is the one you are most likely to be debugging. `cue.yaml` holds no creation date, so Maestro records when it first loads each pipeline. For pipelines that are older than that record, it uses the first recorded run or the last change to the file, whichever is earlier. A rename keeps the date. `maestro-cli cue pipelines --sort creation` prints the same order.
+
+To find what needs a human, sort by **Health** or filter by **Attention**.
 
 ### Row actions
 

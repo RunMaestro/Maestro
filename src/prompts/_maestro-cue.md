@@ -416,7 +416,7 @@ Presence is measured on the machine running Maestro, never on an SSH remote. Rea
 
 # Suspend or resume whole pipelines: by name, every pipeline an agent owns,
 # or every pipeline owned by an agent in a Left Bar group (names or ids)
-{{MAESTRO_CLI_PATH}} cue pipelines [--agent <agent>] [--group <group>] [--json]
+{{MAESTRO_CLI_PATH}} cue pipelines [--agent <agent>] [--group <group>] [--sort name|creation] [--json]
 {{MAESTRO_CLI_PATH}} cue suspend [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
 {{MAESTRO_CLI_PATH}} cue resume  [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
 
