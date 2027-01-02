@@ -242,6 +242,7 @@ import {
 import { pluginInit, pluginValidate, pluginSign, pluginPack } from './commands/plugin';
 import {
 	agentRunAppendEvent,
+	agentRunImport,
 	agentRunList,
 	agentRunRecord,
 	agentRunShow,
@@ -307,6 +308,8 @@ agentRun
 	.option('--status <status>', 'Filter by run status')
 	.option('--campaign <id>', 'Filter by campaign id')
 	.option('--limit <n>', 'Maximum number of runs to show')
+	.option('--offset <n>', 'Skip this many of the newest runs')
+	.option('--history', 'Include every older run on disk (slower; use with --limit)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(agentRunList);
 
@@ -315,6 +318,12 @@ agentRun
 	.description('Show an agent run and its events')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((runId, options) => agentRunShow(runId, options));
+
+agentRun
+	.command('import <file>')
+	.description('Copy agent runs from a JSONL file (one run per line) into the run history')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((file, options) => agentRunImport(file, options));
 
 const campaign = program.command('campaign').description('Record and inspect agent campaigns');
 

@@ -36,16 +36,26 @@ Append an event to an agent run
 
 List recent agent runs
 
-| Option              | Description                    | Default |
-| ------------------- | ------------------------------ | ------- |
-| `--status <status>` | Filter by run status           | -       |
-| `--campaign <id>`   | Filter by campaign id          | -       |
-| `--limit <n>`       | Maximum number of runs to show | -       |
-| `--json`            | Output as JSON (for scripting) | -       |
+| Option              | Description                                                | Default |
+| ------------------- | ---------------------------------------------------------- | ------- |
+| `--status <status>` | Filter by run status                                       | -       |
+| `--campaign <id>`   | Filter by campaign id                                      | -       |
+| `--limit <n>`       | Maximum number of runs to show                             | -       |
+| `--offset <n>`      | Skip this many of the newest runs                          | -       |
+| `--history`         | Include every older run on disk (slower; use with --limit) | -       |
+| `--json`            | Output as JSON (for scripting)                             | -       |
 
 ## `maestro-cli agent-run show <run-id>`
 
 Show an agent run and its events
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli agent-run import <file>`
+
+Copy agent runs from a JSONL file (one run per line) into the run history
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
