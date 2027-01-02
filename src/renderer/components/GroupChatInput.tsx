@@ -12,7 +12,14 @@
  * - Disabled state when moderator/agent is working
  */
 
-import React, { useState, useRef, useCallback, useMemo, useEffect } from 'react';
+import React, {
+	useState,
+	useRef,
+	useCallback,
+	useMemo,
+	useEffect,
+	useImperativeHandle,
+} from 'react';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { GroupChatQueueState } from '../../shared/group-chat-types';
@@ -48,6 +55,7 @@ import { getAtMentionTrigger } from './InputArea/utils/inputTriggers';
 import { useScrollIntoView } from '../hooks/ui/useScrollIntoView';
 import { StagedImagesStrip } from './InputArea/components/StagedImagesStrip';
 import { moveStagedImage } from '../utils/stagedImageOrder';
+import { appendQuoteToDraft, focusComposerAfterQuote } from '../utils/quoteSelection';
 import { useUIStore } from '../stores/uiStore';
 import { groupChatOutputSearchKey } from '../utils/outputSearch';
 import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../hooks/ui/useOutputSearchLayer';
@@ -83,6 +91,8 @@ interface GroupChatInputProps {
 	onDraftChange?: (draft: string, groupChatId: string) => void;
 	onOpenPromptComposer?: () => void;
 	draftFlushRef?: React.MutableRefObject<(() => void) | null>;
+	/** Filled with a function that appends a transcript passage to the draft as a quote. */
+	quoteRef?: React.Ref<(text: string) => void>;
 	// Lifted state for sync with PromptComposer
 	stagedImages?: string[];
 	setStagedImages?: React.Dispatch<React.SetStateAction<string[]>>;
@@ -123,6 +133,7 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 	onDraftChange,
 	onOpenPromptComposer,
 	draftFlushRef,
+	quoteRef,
 	stagedImages: stagedImagesProp,
 	setStagedImages: setStagedImagesProp,
 	readOnlyMode: readOnlyModeProp,
@@ -435,6 +446,21 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 			}
 		},
 		[persistDraft, groupChatId]
+	);
+
+	// "Quote in Message" from the transcript. It lives here because the text on
+	// screen is this component's own state, newer than the saved draft until the
+	// debounced write-back runs.
+	useImperativeHandle(
+		quoteRef,
+		() => (text: string) => {
+			const next = appendQuoteToDraft(message, text);
+			setMessage(next);
+			persistDraft(next, groupChatId);
+			setAtMentionOpen(false);
+			focusComposerAfterQuote(() => inputRef.current);
+		},
+		[message, persistDraft, groupChatId, inputRef]
 	);
 
 	// Wrapped paste handler: text pastes land verbatim (native paste, no

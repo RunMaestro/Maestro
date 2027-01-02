@@ -51,6 +51,23 @@ export function appendBlockToDraft(draft: string, block: string): string {
 	return `${prefix}${body}\n\n`;
 }
 
+/**
+ * After a quote was appended: drop the transcript selection and park the caret
+ * at the end of the composer, on the blank line below the quote. Waits a frame
+ * so the controlled textarea has rendered the new value.
+ */
+export function focusComposerAfterQuote(getInput: () => HTMLTextAreaElement | null): void {
+	window.getSelection()?.removeAllRanges();
+	requestAnimationFrame(() => {
+		const input = getInput();
+		if (!input) return;
+		input.focus();
+		const end = input.value.length;
+		input.setSelectionRange(end, end);
+		input.scrollTop = input.scrollHeight;
+	});
+}
+
 /** A passage of a file, as the File Preview editor hands it to an agent. */
 export interface FileSelectionReference {
 	/** Project-relative path when the file sits under the agent's folder, else absolute. */

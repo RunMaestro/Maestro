@@ -426,7 +426,8 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     it means carrying a target through `open_modal` into `CueModal`'s
     `pendingGraphTarget`.
 13. **File editor selection and find-bar actions** (right-click a selection
-    in the File Preview editor: Quote in Message, Send to Agent, Copy; the find
+    in the File Preview editor, or in an AI or group chat transcript: Quote in
+    Message, Send to Agent, Copy; the find
     bar's Replace / Replace All; a click on a find hit's scrollbar tick, in any
     find bar). Each acts on a live text selection or match in the user's view,
     which the CLI has no handle on. The capabilities are

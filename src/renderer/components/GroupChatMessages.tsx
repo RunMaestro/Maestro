@@ -15,6 +15,7 @@ import {
 	useImperativeHandle,
 	memo,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { Eye, FileText, Copy, ChevronDown, ChevronUp, Share2 } from 'lucide-react';
 import type { GroupChatMessage, GroupChatParticipant, GroupChatState, Theme } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -31,6 +32,8 @@ import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
 import { JumpToMessageTopButton } from './JumpToMessageTopButton';
+import { TerminalSelectionContextMenu } from './TerminalSelectionContextMenu';
+import { useTranscriptSelectionMenu } from '../hooks/ui/useTranscriptSelectionMenu';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
 interface GroupChatMessagesProps {
@@ -64,6 +67,8 @@ interface GroupChatMessagesProps {
 	searchActive?: boolean;
 	/** Optional external ref to the scroll container (used by group Find). */
 	scrollContainerRef?: React.MutableRefObject<HTMLDivElement | null>;
+	/** Append the selected transcript text to the group chat composer as a quote. */
+	onQuoteSelection?: (text: string) => void;
 }
 
 /** Handle exposed via ref for scrolling to messages */
@@ -89,6 +94,7 @@ export const GroupChatMessages = memo(
 			onPublishGist,
 			searchActive = false,
 			scrollContainerRef: externalScrollRef,
+			onQuoteSelection,
 		},
 		ref
 	) {
@@ -207,6 +213,10 @@ export const GroupChatMessages = memo(
 			await safeClipboardWrite(text);
 		}, []);
 
+		// Right-click on selected text: Quote in Message / Copy, same as the AI transcript.
+		const { selectionMenu, closeSelectionMenu, handleContextMenu } =
+			useTranscriptSelectionMenu(containerRef);
+
 		const publishedGists = useMessageGistStore((s) => s.published);
 		const groupChatAutoScroll = useSettingsStore((s) => s.groupChatAutoScroll);
 
@@ -239,11 +249,14 @@ export const GroupChatMessages = memo(
 		// swap without a remount), so reset the one-time initial-scroll flag when
 		// the chat identity changes. Done during render (before the scroll effect
 		// runs) so each newly opened chat still lands at its newest message even
-		// when auto-scroll is disabled.
+		// when auto-scroll is disabled. The selection menu holds the previous chat's
+		// passage, so it closes here too: a keyboard chat switch never dismisses it,
+		// and Quote would otherwise write that passage into the new chat's draft.
 		const prevChatIdRef = useRef(chatId);
 		if (prevChatIdRef.current !== chatId) {
 			prevChatIdRef.current = chatId;
 			hasAutoScrolledRef.current = false;
+			closeSelectionMenu();
 		}
 
 		// Auto-scroll to the newest message. The first scroll for a loaded chat
@@ -330,6 +343,7 @@ export const GroupChatMessages = memo(
 				// code fences nested several components deep all pick it up without
 				// being touched.
 				style={{ fontFamily: chatFontFamily, fontSize: `${chatFontSize}px` }}
+				onContextMenu={handleContextMenu}
 				onKeyDown={(e) => {
 					if (
 						(e.key !== 'ArrowUp' && e.key !== 'ArrowDown') ||
@@ -726,6 +740,18 @@ export const GroupChatMessages = memo(
 				{messages.length === 0 && state !== 'idle' && (
 					<div className="flex gap-4 px-6 py-2">{typingIndicatorContent}</div>
 				)}
+
+				{selectionMenu &&
+					createPortal(
+						<TerminalSelectionContextMenu
+							menu={selectionMenu}
+							theme={theme}
+							onDismiss={closeSelectionMenu}
+							onQuote={onQuoteSelection}
+							onCopy={copyToClipboard}
+						/>,
+						document.body
+					)}
 			</div>
 		);
 	})

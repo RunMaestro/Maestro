@@ -145,6 +145,7 @@ The Group Chat input supports the same features as direct agent conversations:
 
 - **Read-only mode** - Toggle to prevent agents from modifying files (participants receive the mode flag)
 - **Image attachments** - Attach images to include in your message
+- **Quote a passage** - Select text in the conversation, right-click it, and choose **Quote in Message** to add it to your message as a quote. Repeat it to quote several passages
 - **Prompt Composer** - Open the full prompt composer with `Cmd+Shift+P` / `Ctrl+Shift+P`
 - **Enter/Cmd+Enter toggle** - Switch between send behaviors
 - **Message queuing** - Messages are queued if the moderator or agents are busy

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent } from '@testing-library/react';
 import { createRef } from 'react';
 
 import {
@@ -324,6 +324,33 @@ describe('GroupChatMessages auto-scroll setting', () => {
 		);
 
 		expect(scroll.scrollTop).toBe(0);
+	});
+});
+
+describe('GroupChatMessages selection menu', () => {
+	it('closes the Quote menu when the chat changes, so the old passage cannot reach the new draft', async () => {
+		const onQuoteSelection = vi.fn();
+		const props = { theme: mockTheme, participants, state: 'idle' as const, onQuoteSelection };
+		const { rerender, getByText, queryByText } = render(
+			<GroupChatMessages {...props} messages={makeMessages(3)} chatId="chat-a" />
+		);
+
+		// Select the text of message 0 in chat A, then right-click it.
+		const textNode = (await waitFor(() => getByText('message 0'))).firstChild as Text;
+		const range = document.createRange();
+		range.selectNodeContents(textNode);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		fireEvent.contextMenu(textNode.parentElement as HTMLElement);
+		expect(queryByText('Quote in Message')).not.toBeNull();
+
+		// A keyboard chat switch reuses the component. The menu holds chat A's
+		// passage, so it must close.
+		rerender(<GroupChatMessages {...props} messages={makeMessages(3)} chatId="chat-b" />);
+
+		expect(queryByText('Quote in Message')).toBeNull();
+		selection.removeAllRanges();
 	});
 });
 

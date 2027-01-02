@@ -137,6 +137,8 @@ export function GroupChatPanel({
 	} = useOutputSearchSlot(searchKey);
 
 	const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+	const quoteRef = useRef<((text: string) => void) | null>(null);
+	const handleQuoteSelection = useCallback((text: string) => quoteRef.current?.(text), []);
 	const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 
 	const closeSearch = useCallback(() => {
@@ -246,6 +248,7 @@ export function GroupChatPanel({
 				onPublishGist={onPublishMessageGist}
 				searchActive={outputSearchOpen}
 				scrollContainerRef={messagesScrollRef}
+				onQuoteSelection={handleQuoteSelection}
 			/>
 
 			{outputSearchOpen && totalMatches > 0 && (
@@ -272,6 +275,7 @@ export function GroupChatPanel({
 				onDraftChange={onDraftChange}
 				onOpenPromptComposer={onOpenPromptComposer}
 				draftFlushRef={draftFlushRef}
+				quoteRef={quoteRef}
 				stagedImages={stagedImages}
 				setStagedImages={setStagedImages}
 				readOnlyMode={readOnlyMode}
