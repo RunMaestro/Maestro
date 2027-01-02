@@ -15,9 +15,19 @@ import {
 	Merge,
 } from 'lucide-react';
 import { useFocusOnMount, useFocusOnClose } from '../hooks/utils/useFocusAfterRender';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import type { Session, Theme, QueuedItem, ModalSaveOutcome, QueuedItemEditPatch } from '../types';
 import { formatRelativeTime } from '../../shared/formatters';
+import { splitFilterTerms } from '../../shared/stringUtils';
+import {
+	matchesQueueFilter,
+	queueFilterNameIndices,
+	queueFilterPreview,
+} from '../../shared/queueFilter';
+import { highlightMatches } from '../utils/highlightMatches';
+import { renderFuzzyHighlight } from '../utils/search';
+import { isImeComposing } from '../utils/ime';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -36,6 +46,8 @@ import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
+import { queuedTurnPills } from '../utils/providerTabSessions';
+import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { useIsHeldRetryItem } from '../stores/retryStore';
@@ -49,10 +61,11 @@ import {
 } from './queue/queueDrag';
 import { AgentScopeToggle, type AgentScope } from './queue/AgentScopeToggle';
 import { HelpHoverIcon } from './ui/HelpHoverIcon';
+import { FilterInput } from './ui/FilterInput';
 
 /** How the queue behaves, shown from the help icon in the scope bar. */
 const EXECUTION_QUEUE_HELP =
-	'Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now to run one out of turn. Items are otherwise processed sequentially per agent to prevent file conflicts.';
+	'Up/Down selects a message, Enter opens its actions. Drag and drop to reorder (off while a filter is on), or Send Now to run one out of turn. Items are otherwise processed sequentially per agent to prevent file conflicts.';
 
 interface ExecutionQueueBrowserProps {
 	isOpen: boolean;
@@ -77,7 +90,7 @@ interface ExecutionQueueBrowserProps {
 
 /**
  * Modal for browsing and managing the execution queue across all sessions.
- * Supports filtering by current project vs global view.
+ * Supports filtering by current project vs global view, and by text.
  */
 export function ExecutionQueueBrowser({
 	isOpen,
@@ -122,28 +135,53 @@ export function ExecutionQueueBrowser({
 	const { dragState, dropIndicator, isAnyDragging, startDrag, overDrag, endDrag, cancelDrag } =
 		useQueueReorder(onReorderItems);
 	const modalRef = useRef<HTMLDivElement>(null);
+	// One query for both scopes, so switching tabs keeps it.
+	const [filterQuery, setFilterQuery] = useState('');
+	const filterTerms = useMemo(() => splitFilterTerms(filterQuery), [filterQuery]);
+	const isFiltering = filterTerms.length > 0;
+	const filterInputRef = useRef<HTMLInputElement>(null);
 
 	// Sessions with queued items, and the subset this view mode draws.
 	const sessionsWithQueues = useMemo(
 		() => sessions.filter((s) => s.executionQueue && s.executionQueue.length > 0),
 		[sessions]
 	);
-	const filteredSessions = useMemo(
+	// The rows the filter keeps, in run order. `index` stays the item's place in the
+	// whole queue: it is the #N on the card and what reordering counts in.
+	const matchedQueues = useMemo(
+		() =>
+			sessionsWithQueues
+				.map((session) => ({
+					session,
+					rows: (session.executionQueue ?? [])
+						.map((item, index) => ({
+							item,
+							index,
+							tabLabel: resolveQueuedItemTabName(session, item),
+						}))
+						.filter(({ item, tabLabel }) =>
+							matchesQueueFilter(
+								{ ...item, agentName: session.name, tabName: tabLabel },
+								filterTerms
+							)
+						),
+				}))
+				.filter(({ rows }) => rows.length > 0),
+		[sessionsWithQueues, filterTerms]
+	);
+	const visibleQueues = useMemo(
 		() =>
 			viewMode === 'current'
-				? sessionsWithQueues.filter((s) => s.id === activeSessionId)
-				: sessionsWithQueues,
-		[sessionsWithQueues, viewMode, activeSessionId]
+				? matchedQueues.filter(({ session }) => session.id === activeSessionId)
+				: matchedQueues,
+		[matchedQueues, viewMode, activeSessionId]
 	);
 	// Every visible row, flattened in RENDER order - arrow-key navigation walks
 	// this, so it has to be built from the same list the body maps over or the
 	// cursor moves somewhere the user is not looking.
 	const flatItems = useMemo(
-		() =>
-			filteredSessions.flatMap((session) =>
-				(session.executionQueue ?? []).map((item) => ({ session, item }))
-			),
-		[filteredSessions]
+		() => visibleQueues.flatMap(({ session, rows }) => rows.map(({ item }) => ({ session, item }))),
+		[visibleQueues]
 	);
 	const flatIndexById = useMemo(() => {
 		const map = new Map<string, number>();
@@ -157,9 +195,10 @@ export function ExecutionQueueBrowser({
 		[sessionsWithQueues]
 	);
 
-	const currentSessionItems = activeSessionId
-		? sessions.find((s) => s.id === activeSessionId)?.executionQueue?.length || 0
-		: 0;
+	// What each scope pill counts: the rows it would show under the filter.
+	const matchedItems = matchedQueues.reduce((sum, { rows }) => sum + rows.length, 0);
+	const currentSessionItems =
+		matchedQueues.find(({ session }) => session.id === activeSessionId)?.rows.length ?? 0;
 
 	// Clamp at read time rather than in an effect: an item removed from the
 	// queue must not leave the cursor pointing past the end for a render.
@@ -170,12 +209,12 @@ export function ExecutionQueueBrowser({
 	const navRef = useRef<{ count: number; index: number }>({ count: 0, index: -1 });
 	navRef.current = { count: flatItems.length, index: activeIndex };
 
-	// Reopening the browser, or switching between Current Agent / All Agents,
-	// puts the cursor back on the first row of what is now on screen.
+	// Reopening the browser, switching between Current Agent / All Agents, or
+	// changing the filter puts the cursor back on the first row of what is now on screen.
 	useEffect(() => {
 		setSelectedIndex(0);
 		if (!isOpen) setActionMenuOpen(false);
-	}, [isOpen, viewMode]);
+	}, [isOpen, viewMode, filterQuery]);
 
 	// Row navigation is handled on the card itself, not on `window`: whatever
 	// had focus when the browser opened (the composer textarea, a tab strip)
@@ -219,6 +258,22 @@ export function ExecutionQueueBrowser({
 	// take focus from controls or child surfaces.
 	useFocusOnMount(modalRef, 0, isOpen);
 	useFocusOnClose(modalRef, hasChildSurface);
+
+	// Cmd/Ctrl+F. Capture on `window`, because Modal stops keydown at its overlay
+	// and focus can be on <body> after a focused row button is removed.
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+			if (e.key.toLowerCase() !== 'f') return;
+			e.preventDefault();
+			e.stopPropagation();
+			filterInputRef.current?.focus();
+			filterInputRef.current?.select();
+		},
+		{ enabled: isOpen && !hasChildSurface, capture: true }
+	);
 	if (!isOpen) return null;
 
 	// Send now. A plain queue jump goes straight through; running alongside
@@ -355,6 +410,8 @@ export function ExecutionQueueBrowser({
 				title="Execution Queue"
 				priority={MODAL_PRIORITIES.EXECUTION_QUEUE_BROWSER || 50}
 				onClose={onClose}
+				// The layer stack takes Escape before the filter box sees it.
+				onEscape={() => (filterQuery ? setFilterQuery('') : onClose())}
 				closeOnBackdropClick
 				zIndex={50}
 				surfaceColor="bgMain"
@@ -398,8 +455,26 @@ export function ExecutionQueueBrowser({
 					scope={viewMode}
 					onScopeChange={setViewMode}
 					currentCount={currentSessionItems}
-					globalCount={totalQueuedItems}
+					globalCount={matchedItems}
 					cycleShortcutEnabled={isOpen && !hasChildSurface}
+					filter={
+						<FilterInput
+							ref={filterInputRef}
+							theme={theme}
+							value={filterQuery}
+							onChange={setFilterQuery}
+							placeholder="Filter queue..."
+							ariaLabel="Filter queued messages by agent, tab or text"
+							width="100%"
+							className="max-w-[200px] phone:max-w-none"
+							onKeyDown={(e) => {
+								// Down leaves the box for the list, on the row already highlighted.
+								if (e.key !== 'ArrowDown' || isImeComposing(e)) return;
+								e.preventDefault();
+								modalRef.current?.focus();
+							}}
+						/>
+					}
 					trailing={
 						<HelpHoverIcon
 							theme={theme}
@@ -412,12 +487,13 @@ export function ExecutionQueueBrowser({
 
 				{/* Queue List */}
 				<div className="flex-1 overflow-y-auto p-4 space-y-4">
-					{filteredSessions.length === 0 ? (
+					{visibleQueues.length === 0 ? (
 						<div className="text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
-							No items queued{viewMode === 'current' ? ' for this agent' : ''}
+							{isFiltering ? 'No queued messages match' : 'No items queued'}
+							{viewMode === 'current' ? ' for this agent' : ''}
 						</div>
 					) : (
-						filteredSessions.map((session) => (
+						visibleQueues.map(({ session, rows }) => (
 							<div key={session.id} className="space-y-2">
 								{/* Session Header - only show in global view */}
 								{viewMode === 'global' && (
@@ -431,7 +507,10 @@ export function ExecutionQueueBrowser({
 									>
 										<Folder className="w-3.5 h-3.5" />
 										<span className="truncate" title={session.name}>
-											{session.name}
+											{renderFuzzyHighlight(
+												session.name,
+												queueFilterNameIndices(session.name, filterTerms)
+											)}
 										</span>
 										<span
 											className="text-xs px-1.5 py-0.5 rounded"
@@ -440,14 +519,14 @@ export function ExecutionQueueBrowser({
 												color: theme.colors.textDim,
 											}}
 										>
-											{session.executionQueue?.length || 0}
+											{rows.length}
 										</span>
 									</button>
 								)}
 
 								{/* Queue Items */}
 								<div className="space-y-0">
-									{session.executionQueue?.map((item, index) => {
+									{rows.map(({ item, index, tabLabel }) => {
 										// A hosted agent's items offer every action a local one does; the
 										// queue services route each to the host. Same rule as QueuedItemsList.
 										const forceSend = onForceSendItem
@@ -470,7 +549,8 @@ export function ExecutionQueueBrowser({
 													theme={theme}
 													isSelected={flatIndex >= 0 && flatIndex === activeIndex}
 													onSelect={() => setSelectedIndex(flatIndex)}
-													tabLabel={resolveQueuedItemTabName(session, item)}
+													tabLabel={tabLabel}
+													filterTerms={filterTerms}
 													forceSend={forceSend}
 													onForceSend={forceSendAction(session, item, forceSend)}
 													onRemove={() => onRemoveItem(session.id, item.id)}
@@ -493,7 +573,13 @@ export function ExecutionQueueBrowser({
 													isDragging={
 														dragState?.key === session.id && dragState?.fromIndex === index
 													}
-													canDrag={!!onReorderItems && (session.executionQueue?.length || 0) > 1}
+													// A drop between two visible rows is ambiguous when hidden
+													// rows sit between them, so a filter turns reordering off.
+													canDrag={
+														!!onReorderItems &&
+														!isFiltering &&
+														(session.executionQueue?.length || 0) > 1
+													}
 													isAnyDragging={isAnyDragging}
 													onDragStart={() => startDrag(session.id, index)}
 													onDragEnd={endDrag}
@@ -651,6 +737,8 @@ interface QueueItemRowProps {
 	onSelect?: () => void;
 	/** Live tab name, resolved now rather than read off the item's stale snapshot */
 	tabLabel?: string;
+	/** Words of the active filter, highlighted in the tab name and the text */
+	filterTerms: string[];
 	/** Null when the browser has no Force Send handler wired */
 	forceSend?: ForceSendEligibility | null;
 	/** Sends when allowed; opens the Forced Parallel explainer when that is the only block */
@@ -678,6 +766,7 @@ function QueueItemRow({
 	isSelected = false,
 	onSelect,
 	tabLabel,
+	filterTerms,
 	forceSend,
 	onForceSend,
 	onRemove,
@@ -718,7 +807,9 @@ function QueueItemRow({
 	// Read up to the first 4k characters and let CSS line-clamp cap the card at
 	// three lines. The native ellipsis fills the space without wrapping past the
 	// card, so longer messages show as much as fits rather than a hard 100-char cut.
-	const displayText = isCommand ? item.command : item.text?.slice(0, 4000);
+	const displayText =
+		(isCommand ? item.command : queueFilterPreview(item.text ?? '', filterTerms).slice(0, 4000)) ??
+		'';
 
 	// formatRelativeTime steps up through m / h / d and finally a date, so an
 	// item that has sat in the queue for days reads "3d ago" instead of "4340m ago".
@@ -769,14 +860,7 @@ function QueueItemRow({
 								: theme.colors.border,
 					boxShadow: isSelected && !isDragging ? `0 0 0 1px ${theme.colors.accent}` : undefined,
 					cursor: canDrag ? (isDragging ? 'grabbing' : 'grab') : 'default',
-					...queueDragCardStyle(theme, { isDragging, showGrabbed }),
-					opacity: isDragging
-						? 0.95
-						: isPaused || isWaitingForConnection || isAwaitingConsult
-							? 0.45
-							: isDimmed
-								? 0.5
-								: 1,
+					...queueDragCardStyle(theme, { isDragging, showGrabbed, isDimmed }),
 				}}
 				{...cardHandlers}
 			>
@@ -828,7 +912,7 @@ function QueueItemRow({
 								}}
 								title="Jump to this session"
 							>
-								{tabLabel}
+								{renderFuzzyHighlight(tabLabel, queueFilterNameIndices(tabLabel, filterTerms))}
 							</button>
 						)}
 						<span
@@ -838,34 +922,47 @@ function QueueItemRow({
 							<Clock className="w-3 h-3" />
 							{timeDisplay}
 						</span>
-						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
-						{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
-						{isWaitingForConnection && (
-							<MiniBadge
-								label="WAITING FOR CONNECTION"
-								theme={theme}
-								color={theme.colors.warning}
-								title="This message will run after Maestro reconnects"
-							/>
-						)}
-						{isAwaitingConsult && (
-							<MiniBadge
-								label="WAITING FOR CONSULT"
-								theme={theme}
-								color={theme.colors.warning}
-								title="This turn finishes once the agent it consulted replies"
-							/>
-						)}
+						{/* Status badges sit on the card's right edge, over the action
+						    buttons, so they line up down the list whatever the tab name's
+						    length. */}
+						<div className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden">
+							{item.autoDrive && (
+								<MiniBadge
+									label={AUTO_DRIVE_LABEL}
+									theme={theme}
+									color={theme.colors.accent}
+									title={AUTO_DRIVE_QUEUED_TITLE}
+								/>
+							)}
+							{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
+							{isPaused && <MiniBadge label="HELD" theme={theme} color={theme.colors.warning} />}
+							{isWaitingForConnection && (
+								<MiniBadge
+									label="WAITING FOR CONNECTION"
+									theme={theme}
+									color={theme.colors.warning}
+									title="This message will run after Maestro reconnects"
+								/>
+							)}
+							{isAwaitingConsult && (
+								<MiniBadge
+									label="WAITING FOR CONSULT"
+									theme={theme}
+									color={theme.colors.warning}
+									title="This turn finishes once the agent it consulted replies"
+								/>
+							)}
+						</div>
 					</div>
 					<div
 						className={`mt-1 text-sm line-clamp-3 break-words ${isCommand ? 'font-mono' : ''}`}
 						style={{ color: theme.colors.textMain }}
 					>
-						{displayText}
+						{highlightMatches(displayText, filterTerms, theme.colors.accent)}
 					</div>
 					{isCommand && item.commandDescription && (
 						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							{item.commandDescription}
+							{highlightMatches(item.commandDescription, filterTerms, theme.colors.accent)}
 						</div>
 					)}
 					{item.images && item.images.length > 0 && (
@@ -913,8 +1010,8 @@ function QueueItemRow({
 						<FittingPillRow>
 							<TurnSettingPills
 								theme={theme}
-								model={item.turnSettings?.model}
-								effort={item.turnSettings?.effort}
+								providerLast
+								{...queuedTurnPills(item.turnSettings)}
 							/>
 						</FittingPillRow>
 						<div className="flex items-center justify-end gap-1">

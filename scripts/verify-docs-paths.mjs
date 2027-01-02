@@ -21,9 +21,11 @@
 //
 // SIZE exists because the per-line cap does not bound the whole: every new
 // entry passes on its own, and the file grew past the 150k characters Claude
-// Code loads in full (170k on rc, December 2026). When it fails, move one
-// domain's index lines into that domain's guide and list the guide in
-// SPILL_DOCS.
+// Code loads in full (170k on rc, December 2026). At 144k it was still 45% of
+// every session's start, so every domain's lines moved to its guide and only the
+// most-rewritten helpers stay. Find a line with `npm run -s utils:find -- <word>`
+// (scripts/find-utility.mjs, which shares this parser). When SIZE fails, move the
+// new lines into the guide of their domain.
 import { readFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,20 +37,12 @@ export const INDEX_HEADING = '### Commonly-reimplemented functions';
 /** Room for a title, a handful of symbols, and two paths. Not for a paragraph. */
 export const MAX_INDEX_LINE = 320;
 /**
- * Keep CLAUDE.md lean so every agent session loads quickly without paying tens
- * of thousands of tokens for domain-specific utility catalogs. Counted with LF
- * line endings so Windows and Unix checkouts measure identically.
+ * Every session pays for CLAUDE.md before any work, at about 2.3 characters a
+ * token. Counted with LF line endings, so a CRLF checkout measures the same.
  */
-export const MAX_INDEX_DOC_CHARS = 35_000;
+export const MAX_INDEX_DOC_CHARS = 60_000;
 /** Guides that hold a domain's index lines, so CLAUDE.md stays under budget. */
 export const SPILL_DOCS = [
-	'docs/agent-guides/SHARED-UTILS.md',
-	'docs/agent-guides/MAIN-LIFECYCLE.md',
-	'docs/agent-guides/PROCESS-SYSTEM.md',
-	'docs/agent-guides/STATE-PATTERNS.md',
-	'docs/agent-guides/REMAINING-SYSTEMS.md',
-	'docs/agent-guides/UI-PATTERNS.md',
-	'docs/agent-guides/WIDGET-LIBRARY.md',
 	'docs/agent-guides/FEDERATION.md',
 	'docs/agent-guides/SQLITE-VIEWER.md',
 	'docs/agent-guides/STATS-ANALYTICS.md',
@@ -56,15 +50,27 @@ export const SPILL_DOCS = [
 	'docs/agent-guides/GROUP-CHAT.md',
 	'docs/agent-guides/DATAVIEW.md',
 	'docs/agent-guides/WEB-MOBILE.md',
+	'docs/agent-guides/LOCAL-MODELS.md',
 	'docs/agent-guides/AGENT-INFRA.md',
+	'docs/agent-guides/PEER-AGENTS.md',
+	'docs/agent-guides/UI-PATTERNS.md',
 	'docs/agent-guides/CLI-PLAYBOOKS.md',
+	'docs/agent-guides/PROCESS-SYSTEM.md',
+	'docs/agent-guides/SHARED-UTILS.md',
+	'docs/agent-guides/MAIN-LIFECYCLE.md',
+	'docs/agent-guides/STATE-PATTERNS.md',
+	'docs/agent-guides/RENDERER-SERVICES.md',
 	'docs/agent-guides/PARKED-TRANSCRIPTS.md',
 ];
 /** A spill guide's index section: `## Commonly-reimplemented functions: <domain>`. */
 export const SPILL_HEADING = '## Commonly-reimplemented functions';
 
-/** `- **Title:** ...` entries, as [title, line]. */
-function entryLines(text) {
+/**
+ * `- **Title:** ...` entries, as [title, line]. Splits on CRLF as well as LF:
+ * a Windows checkout has CRLF endings, and a trailing `\r` would count toward
+ * the line length and fail an index line that is exactly at the limit.
+ */
+export function entryLines(text) {
 	return text
 		.split(/\r?\n/)
 		.map((line) => [line.match(/^- \*\*(.+?):\*\*/)?.[1], line])
@@ -78,6 +84,29 @@ function sectionFrom(text, heading) {
 	const rest = text.slice(start);
 	const end = rest.slice(heading.length).search(/\r?\n## /);
 	return end === -1 ? rest : rest.slice(0, heading.length + end);
+}
+
+/** The index section CLAUDE.md itself holds, up to its next top-level section, or null. */
+export function mainIndexSection(text) {
+	return sectionFrom(text, INDEX_HEADING);
+}
+
+/** Each spill guide's index section by doc. `null`: no such section; `undefined`: no such file. */
+export function readSpillSections(root) {
+	return Object.fromEntries(
+		SPILL_DOCS.map((doc) => {
+			const file = resolve(root, doc);
+			if (!existsSync(file)) return [doc, undefined];
+			return [doc, sectionFrom(readFileSync(file, 'utf8'), SPILL_HEADING)];
+		})
+	);
+}
+
+/** Every index entry as [title, line, doc], from CLAUDE.md and then the guides. */
+export function indexEntries(mainSection, spillSections) {
+	return [[INDEX_DOC, mainSection], ...Object.entries(spillSections)].flatMap(([doc, section]) =>
+		section ? entryLines(section).map((entry) => [...entry, doc]) : []
+	);
 }
 
 function duplicateTitles(list) {
@@ -104,19 +133,12 @@ export function verifyDocs(root) {
 	const findings = [];
 	// A spill guide is path-checked only inside its index section: the rest of
 	// a guide is prose and history, not a claim about where a utility lives.
-	const spillSections = {};
-	for (const doc of SPILL_DOCS) {
-		if (!existsSync(resolve(root, doc))) {
-			findings.push(`INDEX: spill guide ${doc} does not exist`);
-			continue;
-		}
-		const section = sectionFrom(readFileSync(resolve(root, doc), 'utf8'), SPILL_HEADING);
-		if (section === null) {
+	const spillSections = readSpillSections(root);
+	for (const [doc, section] of Object.entries(spillSections)) {
+		if (section === undefined) findings.push(`INDEX: spill guide ${doc} does not exist`);
+		else if (section === null) {
 			findings.push(`INDEX: "${SPILL_HEADING}: <domain>" heading not found in ${doc}`);
-			continue;
-		}
-		spillSections[doc] = section;
-		pathTexts[doc] = section;
+		} else pathTexts[doc] = section;
 	}
 	for (const name of readdirSync(root)
 		.filter((n) => /^CLAUDE.*\.md$/.test(n))
@@ -141,29 +163,17 @@ export function verifyDocs(root) {
 	if (indexDocChars > MAX_INDEX_DOC_CHARS) {
 		findings.push(
 			`SIZE: ${INDEX_DOC} is ${indexDocChars} chars (max ${MAX_INDEX_DOC_CHARS}). ` +
-				`Move one domain's index lines into its guide and add the guide to SPILL_DOCS.`
+				`Move index lines into the guide of their domain (SPILL_DOCS).`
 		);
 	}
 
 	// --- INDEX
-	const indexStart = texts[INDEX_DOC].indexOf(INDEX_HEADING);
-	if (indexStart === -1) {
+	const mainSection = mainIndexSection(texts[INDEX_DOC]);
+	if (mainSection === null) {
 		findings.push(`INDEX: "${INDEX_HEADING}" heading not found in ${INDEX_DOC}`);
 		return { findings, checkedPaths, indexEntries: 0, canonEntries: 0, indexDocChars };
 	}
-	// The index runs to the next top-level section.
-	const rest = texts[INDEX_DOC].slice(indexStart);
-	const sectionEnd = rest.search(/\r?\n## /);
-	// Each entry as [title, line, doc]: the CLAUDE.md index, then every spill.
-	const index = [
-		...entryLines(sectionEnd === -1 ? rest : rest.slice(0, sectionEnd)).map((e) => [
-			...e,
-			INDEX_DOC,
-		]),
-		...Object.entries(spillSections).flatMap(([doc, section]) =>
-			entryLines(section).map((e) => [...e, doc])
-		),
-	];
+	const index = indexEntries(mainSection, spillSections);
 	const canon = entryLines(texts[CANON_DOC]);
 
 	for (const [title, line, doc] of index) {

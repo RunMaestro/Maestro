@@ -2,13 +2,27 @@
  * Cue domain WebSocket message handlers.
  *
  * Handles: get_cue_status, get_cue_subscriptions, toggle_cue_subscription,
- * get_cue_activity, get_cue_fleet, trigger_cue_subscription, cue_pipeline_*, cue_bundle_*,
- * cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
+ * set_cue_subscription_gate, set_cue_subscription_injection_screen,
+ * set_cue_subscription_on_battery, get_cue_battery, get_cue_activity, get_cue_fleet,
+ * trigger_cue_subscription, cue_pipeline_*, cue_bundle_*, cue_policy_*, cue_susfactor_*, and Cue CLI parity messages.
  */
 
 import { logger } from '../../../utils/logger';
 import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+import {
+	cueGateConditionProblem,
+	parseCueGateOnUnavailable,
+	type CueGateSetting,
+} from '../../../../shared/cue/gate';
+import {
+	CUE_INJECTION_SCREEN_MODES,
+	cueInjectionThresholdProblem,
+	parseCueInjectionScreenMode,
+	type CueInjectionScreenSetting,
+} from '../../../../shared/cue/injection-screen';
+import { CUE_ON_BATTERY, parseCueOnBattery } from '../../../../shared/cue/battery-hold';
+import { parseCueTriggerOrigin } from '../../../../shared/cue/trigger-origin';
 
 export function handleGetCueStatus(
 	ctx: MessageHandlerContext,
@@ -26,6 +40,7 @@ export function handleGetCueStatus(
 		formatReply: (status) => ({
 			enabled: status.enabled,
 			leaseBlockedReason: status.leaseBlockedReason,
+			battery: status.battery,
 			timestamp: Date.now(),
 		}),
 		errorPrefix: 'Failed to get Cue status',
@@ -91,6 +106,222 @@ export function handleToggleCueSubscription(
 	});
 }
 
+/**
+ * Handle set_cue_subscription_gate message - set or remove a subscription's
+ * gate. `gate: null` removes it; `gate: "<condition>"` sets it, with an
+ * optional `gateOnUnavailable` (`run` | `skip`).
+ *
+ * The message is checked here, before the engine is asked: the bridge is the
+ * boundary, and a frame that is neither a removal nor a usable condition is
+ * refused by name instead of being read as one of them. `gate` absent is NOT
+ * a removal: a caller that dropped the field must not erase a gate.
+ */
+export function handleSetCueSubscriptionGate(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const subscriptionId = message.subscriptionId;
+	if (typeof subscriptionId !== 'string' || subscriptionId.length === 0) {
+		ctx.sendError(client, 'Missing subscriptionId', { requestId: message.requestId });
+		return;
+	}
+
+	let gate: CueGateSetting | null;
+	if (message.gate === null) {
+		gate = null;
+	} else if (typeof message.gate === 'string') {
+		const problem = cueGateConditionProblem(message.gate);
+		if (problem) {
+			ctx.sendError(client, problem, { requestId: message.requestId });
+			return;
+		}
+		gate = { condition: message.gate };
+		if (message.gateOnUnavailable !== undefined) {
+			const onUnavailable = parseCueGateOnUnavailable(message.gateOnUnavailable);
+			if (!onUnavailable) {
+				ctx.sendError(client, 'Invalid gateOnUnavailable: must be "run" or "skip"', {
+					requestId: message.requestId,
+				});
+				return;
+			}
+			gate.onUnavailable = onUnavailable;
+		}
+	} else {
+		ctx.sendError(client, 'Missing gate: pass a condition, or null to remove the gate', {
+			requestId: message.requestId,
+		});
+		return;
+	}
+
+	if (!ctx.callbacks.setCueSubscriptionGate) {
+		ctx.sendError(client, 'Cue gate editing is not available', { requestId: message.requestId });
+		return;
+	}
+
+	ctx.callbacks
+		.setCueSubscriptionGate(subscriptionId, gate)
+		.then((result) => {
+			ctx.send(client, {
+				type: 'set_cue_subscription_gate_result',
+				success: result.ok,
+				subscriptionId,
+				...(result.ok ? { updated: result.updated } : { error: result.error }),
+				gate: gate ? gate.condition.trim() : null,
+				...(gate?.onUnavailable ? { gateOnUnavailable: gate.onUnavailable } : {}),
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to set the Cue gate: ${error.message}`, {
+				requestId: message.requestId,
+			});
+		});
+}
+
+/**
+ * Handle set_cue_subscription_injection_screen message - set a subscription's
+ * prompt-injection screen: `mode` (`auto` | `on` | `off`) and an optional
+ * `threshold` (above 0, at most 1).
+ *
+ * `mode` is required. A frame without it is refused instead of being read as
+ * `auto`: that would turn off a screen someone set to `on`, on a caller's
+ * dropped field.
+ */
+export function handleSetCueSubscriptionInjectionScreen(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const subscriptionId = message.subscriptionId;
+	if (typeof subscriptionId !== 'string' || subscriptionId.length === 0) {
+		ctx.sendError(client, 'Missing subscriptionId', { requestId: message.requestId });
+		return;
+	}
+
+	const mode = parseCueInjectionScreenMode(message.mode);
+	if (!mode) {
+		ctx.sendError(client, `Invalid mode: must be one of ${CUE_INJECTION_SCREEN_MODES.join(', ')}`, {
+			requestId: message.requestId,
+		});
+		return;
+	}
+	const setting: CueInjectionScreenSetting = { mode };
+	if (message.threshold !== undefined) {
+		const problem = cueInjectionThresholdProblem(message.threshold);
+		if (problem) {
+			ctx.sendError(client, problem, { requestId: message.requestId });
+			return;
+		}
+		setting.threshold = message.threshold as number;
+	}
+
+	if (!ctx.callbacks.setCueSubscriptionInjectionScreen) {
+		ctx.sendError(client, 'Cue injection screen editing is not available', {
+			requestId: message.requestId,
+		});
+		return;
+	}
+
+	ctx.callbacks
+		.setCueSubscriptionInjectionScreen(subscriptionId, setting)
+		.then((result) => {
+			ctx.send(client, {
+				type: 'set_cue_subscription_injection_screen_result',
+				success: result.ok,
+				subscriptionId,
+				...(result.ok ? { updated: result.updated } : { error: result.error }),
+				mode: setting.mode,
+				...(setting.threshold !== undefined ? { threshold: setting.threshold } : {}),
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to set the Cue injection screen: ${error.message}`, {
+				requestId: message.requestId,
+			});
+		});
+}
+
+/**
+ * Handle set_cue_subscription_on_battery message - set or remove whether a
+ * subscription waits for power: `onBattery` is `run`, `hold`, or `null` to
+ * follow the Save battery setting. A frame without the field is refused, not
+ * read as a removal.
+ */
+export function handleSetCueSubscriptionOnBattery(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const reply = { requestId: message.requestId };
+	const { subscriptionId } = message;
+	if (typeof subscriptionId !== 'string' || subscriptionId.length === 0) {
+		ctx.sendError(client, 'Missing subscriptionId', reply);
+		return;
+	}
+	const onBattery = parseCueOnBattery(message.onBattery);
+	if (!onBattery && message.onBattery !== null) {
+		ctx.sendError(
+			client,
+			`Invalid onBattery: must be one of ${CUE_ON_BATTERY.join(', ')}, or null to follow the setting`,
+			reply
+		);
+		return;
+	}
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'setCueSubscriptionOnBattery',
+		notConfigured: 'Cue battery editing is not available',
+		replyType: 'set_cue_subscription_on_battery_result',
+		invoke: (cb) => cb(subscriptionId, onBattery),
+		formatReply: (result) => ({
+			success: result.ok,
+			subscriptionId,
+			...(result.ok ? { updated: result.updated } : { error: result.error }),
+			onBattery,
+			timestamp: Date.now(),
+		}),
+		errorPrefix: 'Failed to set the Cue battery choice',
+		errorExtra: reply,
+	});
+}
+
+/**
+ * Handle get_cue_battery message - what every subscription does on battery, and
+ * why (`maestro-cli cue battery`).
+ */
+export function handleGetCueBattery(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	const reply = { requestId: message.requestId };
+	if (!ctx.callbacks.getCueBattery) {
+		ctx.sendError(client, 'Cue battery list not available', reply);
+		return;
+	}
+	ctx.callbacks
+		.getCueBattery()
+		.then((list) => {
+			if (!list) {
+				ctx.sendError(client, 'Cue engine is not running in the app', reply);
+				return;
+			}
+			ctx.send(client, { type: 'cue_battery', list, ...reply, timestamp: Date.now() });
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to get the Cue battery list: ${error.message}`, reply);
+		});
+}
+
+/**
+ * Handle get_cue_activity message - fetch Cue activity log
+ */
 export function handleGetCueActivity(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -187,8 +418,13 @@ export function handleTriggerCueSubscription(
 		notConfigured: 'Cue trigger not available',
 		replyType: 'trigger_cue_subscription_result',
 		invoke: (cb) =>
-			cb(subscriptionName, prompt as string | undefined, rawSourceAgentId as string | undefined),
-		formatReply: (success) => ({ success, subscriptionName, timestamp: Date.now() }),
+			cb(
+				subscriptionName,
+				prompt as string | undefined,
+				rawSourceAgentId as string | undefined,
+				parseCueTriggerOrigin(message.startedByCue)
+			),
+		formatReply: (outcome) => ({ ...outcome, subscriptionName, timestamp: Date.now() }),
 		errorPrefix: 'Failed to trigger Cue subscription',
 		logErrorContext: 'WebSocket',
 	});
@@ -473,6 +709,7 @@ const CUE_POLICY_TYPES = [
 ] as const;
 
 const CUE_PARITY_TYPES = [
+	'cue_screen_status',
 	'cue_settings_get',
 	'cue_settings_set',
 	'cue_engine_enable',
@@ -496,7 +733,11 @@ export const CUE_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_cue_status: handleGetCueStatus,
 	get_cue_subscriptions: handleGetCueSubscriptions,
 	toggle_cue_subscription: handleToggleCueSubscription,
+	set_cue_subscription_gate: handleSetCueSubscriptionGate,
+	set_cue_subscription_injection_screen: handleSetCueSubscriptionInjectionScreen,
+	set_cue_subscription_on_battery: handleSetCueSubscriptionOnBattery,
 	get_cue_activity: handleGetCueActivity,
+	get_cue_battery: handleGetCueBattery,
 	get_cue_fleet: handleGetCueFleet,
 	trigger_cue_subscription: handleTriggerCueSubscription,
 	cue_pipeline_list: handleCuePipelineList,

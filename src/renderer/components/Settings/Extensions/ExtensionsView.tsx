@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, FolderPlus, Puzzle, ChevronLeft } from 'lucide-react';
-import type { EncoreFeatureFlags, Theme } from '../../../types';
+import type { Theme } from '../../../types';
 import type { ReactNode } from 'react';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { usePersistedChoice } from '../../../hooks/ui/usePersistedChoice';
@@ -25,7 +25,6 @@ import {
 	EXTENSION_SORT_STORAGE_KEY,
 	EXTENSION_SORT_VALUES,
 	SORT_OPTIONS,
-	builtinExtensionKey,
 	availableCategoryFilters,
 	countByCategoryFilter,
 	filterExtensions,
@@ -38,10 +37,10 @@ import {
 
 interface ExtensionsViewProps {
 	theme: Theme;
-	/** Config bodies for first-party tiles' Settings sub-tab, keyed by Encore
-	 * flag. Supplied by the Plugins tab; absent when mounted standalone. */
-	settingsBodies?: Partial<Record<keyof EncoreFeatureFlags, ReactNode>>;
-	/** Open this built-in tile's details pane (a deep link into its settings). */
+	/** Config bodies for tiles' Settings sub-tab, keyed by `UnifiedExtension.key`.
+	 * Supplied by the Plugins tab; absent when mounted standalone. */
+	settingsBodies?: Partial<Record<string, ReactNode>>;
+	/** Open this tile's details pane (a deep link into its settings). */
 	tileRequest?: EncoreTileRequest | null;
 }
 
@@ -70,7 +69,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 	const [selectedKey, setSelectedKey] = useState<string | null>(null);
 	// A cleared request (the user picked a tab) returns to the grid too.
 	useEffect(() => {
-		setSelectedKey(tileRequest ? builtinExtensionKey(tileRequest.flag) : null);
+		setSelectedKey(tileRequest?.extensionKey ?? null);
 	}, [tileRequest]);
 	// Remembered rather than reset per visit: which order the grid reads in is a
 	// standing preference, and Settings unmounts this view on every tab switch.
@@ -184,6 +183,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 			<span data-setting-id="encore-pianola" aria-hidden="true" />
 			<span data-setting-id="encore-concerto" aria-hidden="true" />
 			<span data-setting-id="encore-groups-plus" aria-hidden="true" />
+			<span data-setting-id="encore-a-cappella" aria-hidden="true" />
 			<span data-setting-id="encore-web-login" aria-hidden="true" />
 			<span data-setting-id="encore-studio" aria-hidden="true" />
 			<span data-setting-id="encore-omp-workbench" aria-hidden="true" />
@@ -266,8 +266,8 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 					onUpdate={updatePlugin}
 					onRevoke={revokePlugin}
 					getGrants={getGrants}
-					settingsBody={selected.flag ? settingsBodies?.[selected.flag] : undefined}
-					settingsRequest={tileRequest?.flag === selected.flag ? tileRequest : null}
+					settingsBody={settingsBodies?.[selected.key]}
+					settingsRequest={tileRequest?.extensionKey === selected.key ? tileRequest : null}
 				/>
 			) : (
 				<>
@@ -328,7 +328,7 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 						</div>
 						<div className="flex items-center gap-1.5 flex-shrink-0">
 							<span className="text-xs" style={{ color: theme.colors.textDim }}>
-								Sort
+								Sort by
 							</span>
 							<SegmentedControl
 								value={sort}

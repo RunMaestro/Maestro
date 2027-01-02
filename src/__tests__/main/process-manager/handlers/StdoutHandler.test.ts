@@ -70,6 +70,7 @@ import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-outp
 import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
+import { REFUSAL_LOG_CONTEXT } from '../../../../shared/modelRefusal';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
 import {
 	setOmpModelCatalog,
@@ -1043,22 +1044,104 @@ describe('StdoutHandler', () => {
 			},
 		};
 
-		it('shows the refusal once on stderr, even when Claude repeats the message', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+		const refusedResult = {
+			type: 'result',
+			subtype: 'success',
+			is_error: true,
+			stop_reason: 'refusal',
+			session_id: 'claude-session',
+			result: 'API Error: refused',
+		};
+
+		it('words a refusal that stands once, when the turn ends', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
 			const stderrSpy = vi.fn();
 			emitter.on('stderr', stderrSpy);
 
 			sendJsonLine(handler, sessionId, refusal);
 			sendJsonLine(handler, sessionId, refusal);
+			expect(stderrSpy).not.toHaveBeenCalled();
+			sendJsonLine(handler, sessionId, refusedResult);
 
 			expect(stderrSpy).toHaveBeenCalledTimes(1);
 			const text = stderrSpy.mock.calls[0][1] as string;
 			expect(text).toMatch(/cyber safeguards refused the request/);
 			expect(text).toMatch(/did not report an active Cyber Verification Program grant/);
+		});
+
+		it('reports the refused turn when it ends, ahead of any error it also ends on', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
+			const heard: string[] = [];
+			const refusalSpy = vi.fn(() => heard.push('refusal'));
+			emitter.on('model-refusal', refusalSpy);
+			emitter.on('agent-error', () => heard.push('error'));
+
+			sendJsonLine(handler, sessionId, refusal);
+			expect(refusalSpy).not.toHaveBeenCalled();
+			sendJsonLine(handler, sessionId, refusedResult);
+
+			expect(refusalSpy).toHaveBeenCalledTimes(1);
+			expect(refusalSpy).toHaveBeenCalledWith(
+				sessionId,
+				expect.objectContaining({ model: 'claude-opus-5-5', category: 'cyber' })
+			);
+			expect(heard[0]).toBe('refusal');
+			// Findable in the System Logs under one context, side-stepped or not.
+			expect(logger.info).toHaveBeenCalledWith(
+				'Model refused the turn',
+				REFUSAL_LOG_CONTEXT,
+				expect.objectContaining({ sessionId, model: 'claude-opus-5-5', category: 'cyber' })
+			);
+		});
+
+		it('puts a refusal the fallback answered on record, and tells the chat nothing', () => {
+			const { handler, emitter, sessionId } = createClaudeContext();
+			const chat = vi.fn();
+			const record = vi.fn();
+			emitter.on('model-refusal', chat);
+			emitter.on('stderr', chat);
+			emitter.on('turn-refused', record);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					id: 'msg_fallback',
+					model: 'claude-sonnet-5-5',
+					stop_reason: 'end_turn',
+					content: [{ type: 'text', text: 'Sure.' }],
+				},
+			});
+			sendJsonLine(handler, sessionId, { type: 'result', result: 'Sure.' });
+
+			expect(chat).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledTimes(1);
+			expect(record).toHaveBeenCalledWith(
+				sessionId,
+				'claude-code',
+				expect.objectContaining({ recovered: true }),
+				expect.any(Number)
+			);
+		});
+
+		it('reports nothing for a turn the user stopped, and still puts it on record', () => {
+			const { handler, emitter, sessionId } = createClaudeContext({ interrupted: true });
+			const refusalSpy = vi.fn();
+			const record = vi.fn();
+			emitter.on('model-refusal', refusalSpy);
+			emitter.on('stderr', refusalSpy);
+			emitter.on('turn-refused', record);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, refusedResult);
+
+			expect(refusalSpy).not.toHaveBeenCalled();
+			expect(record).toHaveBeenCalledTimes(1);
+			expect(logger.info).not.toHaveBeenCalledWith(
+				'Model refused the turn',
+				expect.anything(),
+				expect.anything()
+			);
 		});
 	});
 
@@ -1161,6 +1244,20 @@ describe('StdoutHandler', () => {
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(proc.errorEmitted).toBe(false);
 			expect(proc.resultEmitted).toBe(true);
+		});
+
+		it('marks a reconnect notice as a retry notice, not as model output', () => {
+			const { handler, emitter, sessionId, proc } = createCodexContext();
+			const thinkingSpy = vi.fn();
+			const errorSpy = vi.fn();
+			emitter.on('thinking-chunk', thinkingSpy);
+			emitter.on('agent-error', errorSpy);
+
+			sendJsonLine(handler, sessionId, { type: 'error', message: 'Reconnecting... 2/5' });
+
+			expect(thinkingSpy.mock.calls).toEqual([[sessionId, 'Reconnecting... 2/5', false, true]]);
+			expect(proc.streamedText).toBe('');
+			expect(errorSpy).not.toHaveBeenCalled();
 		});
 
 		it('does not turn a warning-only completed turn into an assistant answer', () => {
@@ -1267,6 +1364,33 @@ describe('StdoutHandler', () => {
 		});
 	});
 
+	describe('served model', () => {
+		it('emits the model the provider names at init, and nothing when it names none', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const servedSpy = vi.fn();
+			emitter.on('served-model', servedSpy);
+
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+				model: 'claude-opus-5',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+			});
+
+			expect(servedSpy).toHaveBeenCalledTimes(1);
+			expect(servedSpy).toHaveBeenCalledWith(sessionId, 'claude-opus-5');
+		});
+	});
+
 	describe('chat steering verdicts (maestro-p stdout)', () => {
 		function steeringContext() {
 			const ctx = createClaudeContext();
@@ -1334,6 +1458,8 @@ describe('StdoutHandler', () => {
 		// Captured live: Claude Code emitted this mid-turn, retried the call itself,
 		// and kept working. Raising it at once put the tab into the blocking error
 		// state and queued the next message behind a process that was still busy.
+		const noticeText =
+			'API Error: Connection lost mid-response. The response above may be incomplete.';
 		const connectionLost = {
 			type: 'assistant',
 			error: 'server_error',
@@ -1344,7 +1470,7 @@ describe('StdoutHandler', () => {
 				content: [
 					{
 						type: 'text',
-						text: 'API Error: Connection lost mid-response. The response above may be incomplete.',
+						text: noticeText,
 					},
 				],
 			},
@@ -1375,7 +1501,7 @@ describe('StdoutHandler', () => {
 
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(proc.errorEmitted).toBe(false);
-			expect(proc.provisionalError?.message).toBe('server_error');
+			expect(proc.provisionalError?.message).toBe(noticeText);
 		});
 
 		it('drops the notice when the model keeps working', () => {
@@ -1396,7 +1522,7 @@ describe('StdoutHandler', () => {
 			sendJsonLine(handler, sessionId, { type: 'system', subtype: 'api_retry', attempt: 1 });
 
 			expect(errorSpy).not.toHaveBeenCalled();
-			expect(proc.provisionalError?.message).toBe('server_error');
+			expect(proc.provisionalError?.message).toBe(noticeText);
 		});
 
 		// The renderer reads output that arrives after an error as recovery and
@@ -1416,7 +1542,7 @@ describe('StdoutHandler', () => {
 			expect(errorSpy).toHaveBeenCalledTimes(1);
 			expect(errorSpy).toHaveBeenCalledWith(
 				sessionId,
-				expect.objectContaining({ message: 'server_error', sessionId })
+				expect.objectContaining({ message: noticeText, sessionId })
 			);
 			expect(proc.errorEmitted).toBe(true);
 			expect(proc.provisionalError).toBeUndefined();

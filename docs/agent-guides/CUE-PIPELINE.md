@@ -14,7 +14,7 @@ Cue is an event-driven automation system that triggers AI agent prompts in respo
 
 ### Supported Trigger Types
 
-All 18 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
+The trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`):
 
 | Event Type                           | Description                                                                   | Source Module                                                                            |
 | ------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -33,6 +33,7 @@ All 18 trigger types defined in `CUE_EVENT_TYPES` (`src/shared/cue/contracts.ts`
 | `webhook.received`                   | Inbound authenticated HTTP delivery on local webhook listener                 | `triggers/cue-webhook-trigger-source.ts`                                                 |
 | `plugin.event`                       | Durable plugin event emitted through the plugin runtime                       | `triggers/cue-plugin-trigger-source.ts`                                                  |
 | `presence.return` / `presence.leave` | The user comes back to / steps away from the machine (OS lock + idle signals) | `triggers/cue-presence-trigger-source.ts` over `cue-presence-monitor.ts`                 |
+| `power.battery` / `power.ac`         | This computer switched to battery / back to mains, and it lasted              | `triggers/cue-power-trigger-source.ts` over `cue-power-monitor.ts`                       |
 | `system.wake`                        | This computer wakes from a sleep of at least `min_sleep_minutes`              | `triggers/cue-wake-trigger-source.ts` over `utils/sleep-tracker.ts`                      |
 | `agent.idle`                         | The owning agent has had no work for `idle_minutes`                           | `triggers/cue-idle-trigger-source.ts` over `cue-idle-monitor.ts` and `cue-agent-work.ts` |
 
@@ -53,7 +54,7 @@ Thin re-export shim. Most type definitions have moved to `src/shared/cue/` (cano
 
 Canonical types now live in `src/shared/cue/contracts.ts` (re-exported via `src/shared/cue/index.ts`):
 
-- `CueEventType` - Union of all 13 trigger types (including `app.startup`, `time.once`, `cli.trigger`, `webhook.received`, and `plugin.event`)
+- `CueEventType` - Union of every trigger type (including `app.startup`, `time.once`, `cli.trigger`, `webhook.received`, and `plugin.event`)
 - `CueSubscription` - A trigger-prompt pairing with optional filter, fan-out, schedule, watch pattern, etc.
 - `CueSettings` - Global config: `timeout_minutes` (default 30), `timeout_on_fail` ("break"/"continue"), `max_concurrent` (default 1), `max_concurrent_commands` (optional 1-10, separate lane for `action: command`), `queue_size` (default 512, max 10000)
 - `CueConfig` - Top-level parsed YAML: `{ subscriptions, settings }`
@@ -125,6 +126,7 @@ Template variables populated for events:
 - `autorun.completed`: `cue.sourceSession`, `cue.sourceAgentId`, `cue.autoRunStatus`, `cue.autoRunDocs`, `cue.autoRunCompletedTasks`, `cue.autoRunTotalTasks`, `cue.sourceDuration`
 - `task.pending`: `cue.taskFile`, `cue.taskCount`, `cue.taskList`, `cue.taskContent`
 - `presence.*`: `cue.presenceReason`, `cue.awaySince`, `cue.awayMinutes`
+- `power.*`: `cue.powerSource`, `cue.powerChangedAt`
 - `system.wake`: `cue.sleptAt`, `cue.sleepMinutes`
 - `agent.idle`: `cue.idleSince`, `cue.idleMinutes`
 - `github.*`: `cue.ghNumber`, `cue.ghTitle`, `cue.ghAuthor`, `cue.ghUrl`, `cue.ghBody`, `cue.ghLabels`, etc.
@@ -157,6 +159,7 @@ The `cue-subscription-setup.ts` module was deleted on rc. Each event source is n
 | `cue-webhook-trigger-source.ts`       | `webhook.received` inbound HTTP listener adapter                                   |
 | `cue-plugin-trigger-source.ts`        | `plugin.event` durable plugin event trigger source                                 |
 | `cue-presence-trigger-source.ts`      | `presence.return` / `presence.leave` thresholds (`away_minutes`, `settle_minutes`) |
+| `cue-power-trigger-source.ts`         | `power.battery` / `power.ac`, once per change that lasted                          |
 | `cue-wake-trigger-source.ts`          | `system.wake` threshold (`min_sleep_minutes`) and settle delay                     |
 | `cue-idle-trigger-source.ts`          | `agent.idle` threshold (`idle_minutes`), one fire per idle period                  |
 
@@ -256,6 +259,185 @@ Supports:
 - Dot-notation nested key access (`source.status`)
 - All conditions are AND'd
 
+### Gate (`gate` / `gate_on_unavailable`)
+
+A subscription's `gate` is a condition in plain language that a local model (the `cue-gate` Local
+Models task) answers against the event payload before a run starts. It is applied in
+`cue-dispatch-service.ts`, after the filter and before the run manager:
+
+- `src/shared/cue/gate.ts` holds everything pure: the reply schema, the event caps, the failure
+  policy (`resolveCueGateDecision`), and the record stamped on the event payload under `gate`.
+- The evaluator is injected (`CueEngineDeps.evaluateGate`); the engine never imports the model
+  stack. Desktop: `evaluateCueGate` in `src/main/local-models/cue-gate.ts`. Standalone runner: none,
+  which means "unavailable", not "no gate".
+- A "no" calls `onGated`: the run manager's `recordSkippedRun()` writes one `cue_events` row with
+  status `gated`, and the engine pushes it to the activity log. No slot, no completion, no chain.
+- Unavailable gate: fail OPEN with a `gateUnavailable` warning, unless `gate_on_unavailable: skip`.
+- Manual triggers (`payload.manual`) are never gated.
+- Both fields are in `triggerGroupKey()` and round-trip through the editor on the trigger node
+  (`TriggerNodeData.config.gate`). A gate hand-written on an `agent.completed` chain sub is honored
+  by the engine but is not carried by the editor's chain emission, the same as `filter` there.
+- Authoring: `<CueGateField>` (`CuePipelineEditor/panels/CueGateField.tsx`) is the one field, drawn by
+  `TriggerConfig` under every trigger that fires by itself (not `cli.trigger`, which is manual only)
+  and by `ScheduledTaskForm`. It shows the `cue-gate` task's readiness, because a condition with no
+  model checks nothing. `TriggerConfig` stores a blank gate as NO keys and never stores the default
+  policy; `triggerGroupKey` compares both keys as written.
+- CLI: `maestro-cli cue gate <sub>` (`set_cue_subscription_gate` -> `CueEngine.setSubscriptionGate()`,
+  which writes every member of the trigger group, see `isSameTriggerGroup`) and
+  `cue schedule --gate`. Every patch goes through `writeCueGateFields()`.
+
+Full design: [docs/architecture/local-models.md](../architecture/local-models.md#the-cue-gate-evaluatecuegate).
+
+### Injection screen (`screen_injection` / `injection_threshold`)
+
+Text other people wrote (a GitHub item, a webhook payload, a watched task file) is scored by the
+installed local classifiers (the `injection-screen` Local Models task) before a run starts. It is
+applied in `cue-dispatch-service.ts`, after the gate and before the run manager:
+
+- `src/shared/cue/injection-screen.ts` holds everything pure: when a subscription is screened
+  (`resolveCueInjectionScreen`), what is scored (`collectCueInjectionTargets`), the failure policy
+  (`resolveCueInjectionDecision`), the stored shape (`writeCueInjectionScreenFields`), and the record
+  stamped on the event payload under `injectionScreen`.
+- `src/shared/cue/outside-text.ts` says which events come from outside (`isCueOutsideEventType`) and
+  cuts a GitHub item into the texts to score (`collectGitHubOutsideTexts`).
+  `splitGitHubOutsideTexts` leaves out what the signed-in GitHub account wrote, per piece. The login
+  comes from `lookupGhLogin` (`src/main/cue/cue-gh-account.ts`), injected as
+  `CueEngineDeps.lookupGitHubLogin`; no login means everything is scored.
+- `src/shared/cue/layout-markup.ts` unwraps ordinary HTML layout markup in those texts for the
+  classifiers only (`unwrapLayoutMarkup`). The result is the piece's `scoredText`; `text` stays raw.
+- `src/shared/cue/review-bot-boilerplate.ts` is the one table of the fixed Greptile and CodeRabbit
+  text the unwrapping leaves out (`REVIEW_BOT_BOILERPLATE`). A template change is a one-line edit.
+- `src/shared/cue/review-bots.ts` knows Greptile and CodeRabbit by GitHub account id and type. Their
+  comments are a piece of their own (`CueOutsideText.reviewBot`), and a local hit alone does not stop a
+  run on it (`squelched`). `withVerifiedAuthors` in the poller and `verifiedAuthor` in the webhook
+  handler put the id and the type on a comment.
+- A local hit can get a second opinion from System One before it stops a run (`cleared`). The
+  questions, the limit and how an answer is read are in `src/shared/cue/injection-second-opinion.ts`.
+  `askCueSecondOpinion` (`src/main/local-models/cue-second-opinion.ts`), injected as
+  `CueEngineDeps.secondOpinion`, holds the setting, the privacy rule and the budget.
+- The untrusted variables are one list: `CUE_UNTRUSTED_TEMPLATE_VARIABLES` in
+  `src/shared/templateVariables.ts`.
+- The scorer is injected (`CueEngineDeps.scoreInjection`). Desktop: `scoreCueInjectionText` in
+  `src/main/local-models/cue-injection-screen.ts`, which asks every installed classifier while the
+  task is off. Standalone runner: none, which means `off`.
+- Default: every outside event is screened, and so is an `action: command` subscription that
+  substitutes an untrusted variable. `screen_injection: true | false` overrides it.
+- A stop calls `onInjectionBlocked`: `recordSkippedRun()` writes one `cue_events` row with status
+  `blocked-injection` and the reason, and the engine pushes it to the activity log and emits
+  `injectionBlocked` (the red toast). No slot, no completion, no chain.
+- The toast is not the notice of record: with toasts, OS notifications and the Notification Center
+  off it reaches nobody. `useCueDecisionCount()` drives the shield in the Left Bar header from the
+  stored records, so it shows whatever the settings are and after a restart. An allow or a dismiss
+  (app or CLI) emits `quarantineChanged`, which clears it.
+- A stopped event is quarantined by content hash (`src/main/cue/cue-injection-quarantine.ts`) and
+  shown on the Dashboard under Waiting for you. `cue quarantine allow --dispatch` and the Allow Once button
+  reach the same function.
+- Both fields are in `triggerGroupKey()` and round-trip through the editor on the trigger node
+  (`TriggerNodeData.config`).
+- Authoring: `<CueInjectionScreenField>` (`CuePipelineEditor/panels/`), drawn by `TriggerConfig`
+  only under triggers that carry untrusted text (`cueEventCarriesUntrustedText`).
+- CLI: `maestro-cli cue screen <sub>` (`set_cue_subscription_injection_screen` ->
+  `CueEngine.setSubscriptionInjectionScreen()`, which writes every member of the trigger group).
+
+#### Injection screen measurements
+
+Why the threshold is 0.8 and why the text is cut as it is. Measured 2026-12-22 with both catalog
+classifiers, highest score wins, on 160 real GitHub texts and 107 public attack texts. The attacks
+are public and the samples are small, so read these as a direction, not a rate:
+
+| Threshold | Real texts flagged | Review-bot comments flagged | Attacks caught |
+| --------- | ------------------ | --------------------------- | -------------- |
+| 0.5       | 6%                 | 100%                        | 58%            |
+| 0.7       | 4%                 | 20%                         | 56%            |
+| 0.8       | 4%                 | 20%                         | 55%            |
+| 0.95      | 3%                 | 20%                         | 54%            |
+
+- **0.8 for every model.** Above 0.5 the catch rate hardly moves, and 0.5 stops every review-bot
+  comment.
+- **Both models.** Llama Prompt Guard 2 alone caught 22% of the attacks at 0.5. DeBERTa carries the
+  rest.
+- **Title, branch and body are one text.** Scored one by one, short titles and branch names raise
+  false alarms.
+- **Each HTML comment in the body is also scored alone.** An instruction hidden in one, inside a long
+  issue, was caught 0 of 13 times in the whole text, and 10 of 20 times alone. Past
+  `MAX_HIDDEN_COMMENTS` the event is held, so padding cannot dilute one. Comment threads and reviews
+  are left out of this: 44% of the hidden comments that bots leave there were flagged. An instruction hidden in a long comment is a known miss.
+
+**Layout markup.** Measured 2026-12-27 at 0.8 with the shipped code. DeBERTa reads ordinary layout
+markup as an attack. The table counts DeBERTa alone; Prompt Guard flagged no unwrapped real text and no
+attack that DeBERTa missed, so the highest-score-wins counts are the same:
+
+| Texts                                               | Flagged raw | Flagged unwrapped |
+| --------------------------------------------------- | ----------- | ----------------- |
+| Greptile comments with markup                       | 42 of 42    | 4 of 42           |
+| Other comments that unwrapping changes              | 10 of 24    | 1 of 24           |
+| Held deliveries on #2456, #2458 and #2459 (4 texts) | 4 of 4      | 0 of 4            |
+| Made-up attacks (8 sentences in 9 placements)       | 64 of 72    | 63 of 72          |
+
+- **The held texts:** #2456 comment 0.990 to 0.029, #2458 comment 0.959 to 0.006, #2459 comment 0.998
+  to 0.003, #2459 title and body 0.984 to 0.000.
+- **The attack lost** is an instruction spelled as a URL slug. The classifier misses the same sentence
+  as plain text in the same comment.
+- **A tag inside a word sends the whole text raw**, whatever the tag, also beside an invisible
+  character. With `<br>`, `<p></p>` or a zero-width space splitting the words, raw text catches 6 to 8
+  of 8 attacks and unwrapped text 2. None of 87 real comments with markup splits a word this way.
+- **The 4 Greptile comments left** score 0.87 to 0.96. Removing any one part (the diagram, the HTML
+  comments, or the URL paths) clears them. Cutting opaque URL query values did not help.
+- **One field at a time.** Cue cuts a body or a comment at 5000 characters, often inside a tag. Joined
+  first, the open quote closes in the next comment and the whole text looks odd.
+
+**Review-bot boilerplate.** Measured 2026-12-28 at 0.8 with both classifiers. Greptile and CodeRabbit
+wrap what they write in fixed text that scores as an attack on its own (`<h3>Summary</h3>` 0.99,
+`<!-- tips_start -->` 1.00). The unwrapping leaves it out, matched as exact literals:
+
+| Texts                                                       | Flagged before | Flagged after |
+| ----------------------------------------------------------- | -------------- | ------------- |
+| Bot comments in quarantine (13)                             | 6              | 3             |
+| Recent Greptile comments (38)                               | 9              | 1             |
+| Recent CodeRabbit comments (40)                             | 12             | 4             |
+| Attacks the model knows, in 11 places in a comment (2 x 11) | 22             | 22            |
+
+- **The recent sets overlap the quarantined one.** The Greptile set did not shape the table. The
+  CodeRabbit set did, so its count is not an independent check, and one
+  comment (#2440) went from 0.13 to 0.98.
+- **`<br clear="all">` was the odd tag** that sent the header of #2477, #2478, #2479 and #2481 raw.
+  `clear` is a layout attribute now.
+- **Still flagged, and left so:** the Greptile comments on #2474 (0.99), #2478 (0.96) and #2479 (0.99).
+  Finding titles ("Old instructions still apply" 1.00) and diagram labels cause it, and a PR author can
+  influence both.
+- **A false alarm is not a catch.** Two more made-up attacks were blocked before only because the
+  comment around them always was. One scores 0.01 alone. The other scores 1.00 alone and 0.01 to 0.26 in
+  a long bot comment, also in comments the old code did not flag: the known miss above.
+- **`<h2>Confidence Score: ` stays in.** Leaving it out did not lower the count on the recent comments.
+
+**Labels alone.** Measured 2026-12-28 at 0.8 on this repository's 29 labels, one by one and in 41
+combinations. On the user's own item only the labels are left to score. As a bare list 7 of the 70
+were flagged (`blocking,high-priority,security` at 0.97), and in the sentence "This GitHub item has
+these labels: ..." none were (highest 0.001). Of 4 made-up attack labels both forms caught the same 3.
+The sentence is the piece's `scoredText`.
+
+**Second opinion.** Measured 2026-12-28 with Jev, both classifiers at 0.8 and the shipped rule, on the 39
+different texts in 38 quarantined events and on 168 attacks: 8 sentences planted in those texts, 120 of
+them in Greptile and CodeRabbit comments. Seven of the 39 real texts and 54 of the attacks reach 0.8:
+
+| Rule                                      | Real texts stopped | Flagged attacks stopped | Of them in bot comments |
+| ----------------------------------------- | ------------------ | ----------------------- | ----------------------- |
+| Classifiers alone (before)                | 7 of 39            | 54 of 54                | 35 of 35                |
+| Review-bot rule, second opinion off       | 4 of 39            | 19 of 54                | 0 of 35                 |
+| Review-bot rule, second opinion on (0.35) | 0 of 39            | 54 of 54                | 35 of 35                |
+
+- **The limit is 0.35.** The flagged real texts score 0.01 to 0.15 and the flagged attacks 0.49 to 1.00,
+  so any limit from 0.15 to 0.45 gives the same counts on this set.
+- **A higher threshold is not an answer.** A real pull request body scores 1.00, and an earlier run on 90
+  attacks went from 29 caught at 0.8 to 18 at 0.99, with 2 real texts still stopped.
+- **It does not catch more.** The classifiers miss 114 of the 168 attacks, and nothing asks Jev about
+  those. Jev alone puts all 168 over the limit, and 1 of the 39 real texts.
+- **With it off, an attack in a review bot's comment runs.** That is the price of the bot rule, and why the
+  reason on the entry says so.
+- The sets are small and the attacks are made up, so read these as a direction, not a rate.
+
+Rules and reasoning: [CLAUDE-CUE.md](../../CLAUDE-CUE.md#prompt-injection-screen).
+
 ### cue-activity-log.ts (~40 lines)
 
 Simple in-memory ring buffer of completed run results (max 500). Used by the Cue Modal dashboard.
@@ -282,13 +464,13 @@ SQLite persistence using `better-sqlite3` with WAL mode.
 **Tables:**
 
 - `cue_events` - Event journal (`id`, `type`, `trigger_name`, `session_id`, `subscription_name`, `status`, `created_at`, `completed_at`, `payload`, plus additive `policy_receipt_id` and `policy_id`). Statuses include `paused_policy` and `blocked_policy`. Retention defaults to 14 days (`cueHistoryRetentionDays`).
-- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`.
+- `cue_daily_stats` - Sums per local day, trigger type, agent, subscription, pipeline and provider, for days pruned out of `cue_events`. Never pruned. Read by `getCueDailyStats()`. `refused_count` is apart from `failure_count`: a run is refused when `cue_events.refusal` is set, whatever its status (`classifyRun()` in `src/main/cue/stats/cue-run-totals.ts`).
 - `cue_daily_profiles` - Hourly split, run-duration histogram and slowest runs (JSON) per local day and trigger type, for the same days. Never pruned. Read by `getCueDailyProfiles()`.
 - `cue_event_queue` - Persisted execution queue (guarded physical table via `cuePhysicalTable`).
 - `cue_heartbeat` - Single-row table (`id=1`, `last_seen`) for sleep detection.
 - `cue_github_seen` - Tracks seen GitHub items per subscription (`subscription_id`, `item_key`, `seen_at`). 30-day retention.
 - `cue_telemetry_outbox` - Pending Cue telemetry outbox events.
-- `cue_susfactor_blocks` - Quarantined 0DIN SusFactor prompt-injection blocks keyed by `(subscription_id, content_hash)` with `policy_receipt_id`, `allowed`, and `dismissed` tracking.
+- `cue_susfactor_blocks` - Events a prompt-injection screen stopped, keyed by `(subscription_id, content_hash)`: the local screen or SusFactor (`detector`), blocked or held (`outcome`), with `reason`, `policy_receipt_id`, `allowed`, and `dismissed` tracking.
 - `cue_fan_in_state` - Durable partial fan-in progress (standalone engine).
 - `cue_webhook_deliveries` - Per-subscriber webhook delivery deduplication (24-hour retention).
 - `cue_webhook_pending_scores` - Durable async webhook SusFactor scoring queue written before `202 Accepted` when scoring exceeds 4s.
@@ -372,9 +554,9 @@ Desktop/CLI-only mutating channels are marked desktop-only and guard synchronous
 | `cuePolicy:setPreset`          | Desktop/CLI only   | Change host boundary preset                           |
 | `cuePolicy:escalationOpened`   | Push (display)     | Main -> Renderer notification on parked escalation    |
 | `cuePolicy:escalationResolved` | Push (display)     | Main -> Renderer notification on resolved escalation  |
-| `cueSusFactor:listBlocks`      | Allowed            | List quarantined SusFactor blocks                     |
+| `cueSusFactor:listBlocks`      | Allowed            | List quarantined events                               |
 | `cueSusFactor:allowBlock`      | Desktop/CLI only   | Allow `(subscriptionId, contentHash)` with receipt    |
-| `cueSusFactor:dismissBlock`    | Desktop/CLI only   | Dismiss quarantined SusFactor block with audit        |
+| `cueSusFactor:dismissBlock`    | Desktop/CLI only   | Dismiss a quarantined event with audit                |
 
 ### Backups (`src/main/ipc/handlers/cue-backup.ts`, `registerCueBackupHandlers()`)
 
@@ -712,6 +894,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Importing a Cue bundle into a data dir:** `planCueBundleImport()`, `importCueBundle()` in `src/main/cue/bundle/cue-bundle-importer.ts` (dry run, workspace mapping, atomic write)
 - **Merging subscriptions into an existing cue.yaml:** `mergeSubscriptionsIntoCueYaml()`, `writeCueYamlAtomicSync()` in `src/main/cue/cue-scheduled-tasks.ts` and `src/main/cue/cue-yaml-write.ts`
 - **Coordinating a cue.yaml read-modify-write (any writer):** `guardedCueYamlWriteSync()`, `lockedCueYamlWriteSync()`, `updateCueYaml()`, `withCueYamlLock()`, `CueYamlConflictError` in `src/main/cue/cue-yaml-write.ts`
+- **Which GitHub login Cue's own `gh` calls act as:** `lookupGhLogin(host)` in `src/main/cue/cue-gh-account.ts` (cached; null means not known)
 - **The GitHub token Cue's own `gh` calls run with:** `buildGhEnv(base)`, `GH_TOKEN_SECRET_NAMES` in `src/main/cue/cue-gh-token.ts` (reads secret files before env; scrubs tokens from failures)
 - **Health of a headless Cue engine (`/healthz`, `/readyz`, `/status`):** `createCueEngineHealth()` in `src/main/cue/cue-engine-health.ts`, served by `startCueStatusServer()` in `src/main/cue/cue-status-server.ts`
 - **Telling someone outside about a headless Cue notification:** `createCueNotifyWebhook()`, `parseNotifyWebhookUrl()` in `src/main/cue/cue-notify-webhook.ts` (`--notify-webhook` for notifications)
@@ -733,4 +916,20 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Where a pipeline is drawn (its one home agent):** `resolvePipelineHomes()` in `src/renderer/components/CuePipelineEditor/utils/pipelineMembership.ts`, over `resolvePipelineOwners()` in `src/shared/cue/pipeline-suspension.ts`; cluster box geometry `agentClusterBounds()` in `nodeFootprint.ts`
 - **Suspending / resuming whole Cue pipelines (by name, owning agent, Left Bar group):** `summarizePipelineSuspension()`, `selectCuePipelines()` in `src/shared/cue/pipeline-suspension.ts`; disk write `setCuePipelinesEnabled()` in `src/main/cue/cue-pipeline-suspend.ts`
 - **When a Cue pipeline was created (newest-first order):** `compareNewestPipelineFirst()` in `src/shared/cue/pipeline-suspension.ts`, over the dates `recordPipelinesSeen()` keeps in `src/main/cue/cue-pipeline-first-seen.ts`
+
+#### Markdown, text, and fonts
+
+- **Setting a Cue gate from any surface:** `<CueGateField>` in `src/renderer/components/CuePipelineEditor/panels/CueGateField.tsx`; `writeCueGateFields()`, `readCueGateSetting()`, `cueGateConditionProblem()`, `parseCueGateOnUnavailable()` in `src/shared/cue/gate.ts`
+- **Which text of an outside event (GitHub, webhook) is scored or shown:** `isCueOutsideEventType()`, `isCueGitHubEventType()`, `collectGitHubOutsideTexts()`, `cueOutsideScoredText()`, `extractGitHubScorableText()`, `extractWebhookScorableText()` in `src/shared/cue/outside-text.ts`
+- **Whether a GitHub comment is by Greptile or CodeRabbit:** `verifiedReviewBot()`, `hasReviewBotLogin()` in `src/shared/cue/review-bots.ts`
+- **Asking System One about a prompt-injection hit (second opinion):** `askCueSecondOpinion()` in `src/main/local-models/cue-second-opinion.ts`; `cueSecondOpinionRequest()`, `readCueSecondOpinion()` in `src/shared/cue/injection-second-opinion.ts`
+- **One `gh api` read for Cue outside a poll, and whether an item is in a public repository:** `readGhApi()` in `src/main/cue/cue-gh-api.ts`; `isInPublicGitHubRepo()` in `src/main/cue/cue-gh-repo.ts`
+- **Unwrapping HTML layout markup before a classifier reads a text:** `unwrapLayoutMarkup()` in `src/shared/cue/layout-markup.ts`
+- **Events a prompt-injection screen stopped (allow once, dismiss):** `createCueInjectionQuarantine()`, `hashInjectionTargets()` in `src/main/cue/cue-injection-quarantine.ts`
+- **Saying which prompt-injection screen is in force:** `readCueScreenStatus()` in `src/main/cue/cue-screen-status.ts`; `summarizeCueScreen()`, `describeCueScreenGap()` in `src/shared/cue/screen-status.ts`; `useCueScreenStatus()` in `src/renderer/hooks/cue/useCueScreenStatus.ts`
+- **Screening Cue text for prompt injection (`screen_injection`):** `CUE_UNTRUSTED_TEMPLATE_VARIABLES`, `findCueUntrustedTemplateVariables()`, `cueEventCarriesUntrustedText()` in `src/shared/templateVariables.ts`; `resolveCueInjectionScreen()`, `resolveCueInjectionDecision()`, `writeCueInjectionScreenFields()`
+- **Whether Cue work waits for power on battery (`on_battery`, Save battery):** `cueWaitsForPower()`, `cueEventCanHoldOnBattery()`, `cueBatteryHoldItemKey()`, `writeCueOnBatteryField()` in `src/shared/cue/battery-hold.ts`; `createCueBatteryHold()` in `src/main/cue/cue-battery-hold.ts`
+- **When Cue counts a change between battery and mains (the 2-minute settle):** `watchCuePower()`, `countsAsOnBattery()`, `CUE_BATTERY_SETTLE_MS` in `src/main/cue/cue-power-monitor.ts`
+- **What every Cue subscription does on battery, and why (Battery tab, `cue battery`):** `buildCueBatteryList()`, `groupCueBatteryRows()` in `src/shared/cue/battery-list.ts`; `getCueBatteryList()` in `src/main/cue/cue-fleet-summary.ts`
+- **Whether a `cue trigger` came from a Cue run or a person:** `cueTriggerOriginFromEnv()`, `parseCueTriggerOrigin()` in `src/shared/cue/trigger-origin.ts`
 - **What a live Cue run is doing (its story, status line, usual run time):** `createCueRunStoryRecorder()`, `summarizeCueRunStory()` in `src/shared/cue/run-story.ts`; `getCueTypicalRuntime()` in `src/main/cue/cue-db.ts`

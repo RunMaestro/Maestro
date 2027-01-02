@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ImagePlus, PenLine, X } from 'lucide-react';
 import type {
@@ -32,8 +32,19 @@ import {
 	shownModelEffort,
 	useAgentModelEffortOptions,
 } from '../hooks/agent/useAgentModelEffortOptions';
+import { useTabModelSourceBinding } from '../hooks/agent/useTabModelSourceBinding';
+import {
+	captureQueuedTurnSettings,
+	projectTabProvider,
+	queuedTurnPills,
+} from '../utils/providerTabSessions';
+import { withQueuedTurnTarget } from '../../shared/queuedTurnSettings';
+import { isAutoModel } from '../../shared/autoModel';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
+import { useAutoModelChoice } from '../hooks/agent/useAutoModelChoice';
+import { autoTurnLabel, withAutoModelOption } from '../../shared/autoTurn';
+import { getSessionSshRemoteId } from '../utils/sessionHelpers';
 import { useCodexDaybreak } from '../hooks/agent/useCodexDaybreak';
-import { captureQueuedTurnSettings } from '../utils/providerTabSessions';
 import { flashDaybreakOff } from '../services/codexDaybreak';
 import {
 	codexDaybreakPatch,
@@ -101,6 +112,7 @@ export function QueuedItemEditModal({
 		if (item.turnSettings) return item.turnSettings;
 		if (!session) return {};
 		const tab = session.aiTabs?.find((t) => t.id === item.tabId);
+		// The selection, not a resolution of it: an agent on Auto keeps the word.
 		return captureQueuedTurnSettings(tab, session);
 	}, [item.turnSettings, item.tabId, session]);
 	const [turnSettings, setTurnSettings] = useState(initialTurnSettings);
@@ -125,58 +137,97 @@ export function QueuedItemEditModal({
 
 	// Options come from the agent's own provider, never a hardcoded list: Claude
 	// Code's thinking levels and Codex's reasoning efforts are different sets.
+	const tab = session?.aiTabs?.find((t) => t.id === item.tabId);
+	const provider = useMemo(
+		() => (session ? projectTabProvider(session, tab, turnSettings.provider) : undefined),
+		[session, tab, turnSettings.provider]
+	);
+	const nativeAgent = provider?.agent;
 	const discoveryContext = useMemo<AgentDiscoveryRequest['context'] | undefined>(
 		() =>
-			session?.cwd?.trim()
+			nativeAgent?.cwd?.trim()
 				? {
 						kind: 'draft',
-						cwd: session.cwd,
-						customPath: session.customPath,
-						customEnvVars: session.customEnvVars,
+						cwd: nativeAgent.cwd,
+						customPath: nativeAgent.customPath,
+						customEnvVars: nativeAgent.customEnvVars,
 						// A captured undefined value means provider default, even if
 						// the agent or tab has acquired an override since queuing.
 						model: turnSettings.model,
 						effort: turnSettings.effort,
-						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
-						sshRemoteId: session.sshRemoteId,
+						sessionSshRemoteConfig: nativeAgent.sessionSshRemoteConfig,
+						sshRemoteId: nativeAgent.sshRemoteId,
 					}
 				: undefined,
 		[
-			session?.id,
-			session?.toolType,
-			session?.cwd,
-			session?.customPath,
-			session?.customEnvVars,
-			session?.sessionSshRemoteConfig,
-			session?.sshRemoteId,
+			nativeAgent?.id,
+			nativeAgent?.toolType,
+			nativeAgent?.cwd,
+			nativeAgent?.customPath,
+			nativeAgent?.customEnvVars,
+			nativeAgent?.sessionSshRemoteConfig,
+			nativeAgent?.sshRemoteId,
 			item.id,
 			item.tabId,
 			turnSettings.model,
 			turnSettings.effort,
 		]
 	);
-	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session, {
-		// Only this message's own capture. A field it leaves out means the provider
-		// default, not whatever the live agent is set to now.
-		model: turnSettings.model,
-		effort: turnSettings.effort,
-	});
-	const inheritedModel = providerOptions.defaultModel;
-	const shownSettings = shownModelEffort(session?.toolType, {
+	const providerOptions = useAgentModelEffortOptions(
+		nativeAgent?.toolType,
+		getSessionSshRemoteId(session),
+		discoveryContext,
+		session,
+		{
+			// Only this message's own capture. A field it leaves out means the provider
+			// default, not whatever the live agent is set to now.
+			model: turnSettings.model,
+			effort: turnSettings.effort,
+		}
+	);
+	const shownSettings = shownModelEffort(nativeAgent?.toolType, {
 		model: turnSettings.model ?? providerOptions.defaultModel,
 		effort: turnSettings.effort ?? providerOptions.defaultEffort,
 	});
-	const agentProgram = session?.cyberAccessProgram;
+	const agentProgram = nativeAgent?.cyberAccessProgram;
 	const daybreak = useCodexDaybreak(
 		providerOptions.codexAccess,
 		turnSettings.cyberAccessProgram === undefined ? agentProgram : turnSettings.cyberAccessProgram,
 		agentProgram,
-		inheritedModel
+		providerOptions.defaultModel
 	);
 	// This item holds a whole value, not an override, so "follow the agent"
 	// becomes the agent's program as it stands now.
 	const daybreakSettings = (patch: CodexCyberAccessPatch | null) =>
 		patch && { cyberAccessProgram: patch.cyberAccessProgram ?? agentProgram ?? null };
+	const autoModel = useAutoModelChoice(nativeAgent);
+	const offeredModels = daybreak?.models ?? providerOptions.models;
+	const modelOptions = useMemo(
+		() => withAutoModelOption(offeredModels, autoModel),
+		[offeredModels, autoModel]
+	);
+	// The card's own readout of these settings, so the pill and the card name the same thing.
+	const pills = queuedTurnPills(turnSettings);
+	const onAuto = isAutoModel(turnSettings.model);
+	// A source picked here is this message's, never the tab's. It takes the message off Auto,
+	// which would choose the place itself.
+	const pickSource = useCallback(
+		(target: RunOnTarget) =>
+			setTurnSettings((prev) => ({
+				...withQueuedTurnTarget(prev, target),
+				...(target.type === 'source' && isAutoModel(prev.model) ? { model: undefined } : {}),
+			})),
+		[]
+	);
+	const draftAgent = useMemo(
+		() => nativeAgent && { ...nativeAgent, runOn: onAuto ? undefined : turnSettings.runOn },
+		[nativeAgent, onAuto, turnSettings.runOn]
+	);
+	const modelSources = useTabModelSourceBinding(draftAgent, {
+		session,
+		tabId: item.tabId,
+		onChange: pickSource,
+	});
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -403,12 +454,18 @@ export function QueuedItemEditModal({
 						)}
 						<div className="flex items-center gap-2 ml-auto">
 							<ModelEffortPills
-								isVisible={showTurnSettings && session?.toolType !== 'grok'}
+								isVisible={showTurnSettings && nativeAgent?.toolType !== 'grok'}
 								theme={theme}
-								provider={session?.toolType}
+								menuAlign="end"
+								provider={nativeAgent?.toolType}
 								currentModel={shownSettings.model}
+								runOn={pills.auto ? undefined : pills.runOn}
+								autoLabel={pills.auto && autoTurnLabel(pills.auto, pills)}
+								modelSources={modelSources}
+								modelPickLeavesSource
 								currentEffort={shownSettings.effort}
-								availableModels={daybreak?.models ?? providerOptions.models}
+								availableModels={modelOptions}
+								autoModelTitle={autoModel?.title}
 								daybreak={daybreak}
 								onDaybreakChange={(on) =>
 									daybreak &&
@@ -420,8 +477,9 @@ export function QueuedItemEditModal({
 								availableEfforts={providerOptions.efforts}
 								onModelChange={(model) => {
 									const patch = codexDaybreakPatchForModel(daybreak, model);
+									// A frozen source would replace the model picked here, so the pick leaves it.
 									setTurnSettings((prev) => ({
-										...prev,
+										...withQueuedTurnTarget(prev, { type: 'provider' }),
 										model: model || undefined,
 										...daybreakSettings(patch),
 									}));
@@ -436,7 +494,7 @@ export function QueuedItemEditModal({
 							/>
 						</div>
 					</div>
-					{showTurnSettings && session?.toolType === 'grok' && (
+					{showTurnSettings && nativeAgent?.toolType === 'grok' && (
 						<div className="grid grid-cols-2 gap-3 mt-3">
 							{(['model', 'effort'] as const).map((key) => {
 								const options = key === 'model' ? providerOptions.models : providerOptions.efforts;

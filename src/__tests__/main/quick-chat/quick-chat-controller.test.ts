@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain, type BrowserWindow } from 'electron';
 import { createQuickChatController } from '../../../main/quick-chat/quick-chat-controller';
-import { summonAppWindow } from '../../../main/global-hotkey-manager';
+import { summonMainWindow } from '../../../main/global-hotkey-manager';
 import { requestFromRenderer } from '../../../main/web-server/callbacks/remoteRequest';
 import { broadcastBridgeEvent } from '../../../main/web-server/handlers/bridgeHandlers';
 import { EMPTY_QUICK_CHAT_SNAPSHOT, type QuickChatCommand } from '../../../shared/quickChat';
@@ -12,7 +12,7 @@ vi.mock('../../../main/utils/logger', () => ({
 }));
 vi.mock('../../../main/global-hotkey-manager', () => ({
 	setNamedGlobalHotkey: vi.fn(() => true),
-	summonAppWindow: vi.fn(),
+	summonMainWindow: vi.fn(),
 }));
 vi.mock('../../../main/utils/safe-send', () => ({ isWebContentsAvailable: () => true }));
 vi.mock('../../../main/web-server/callbacks/remoteRequest', () => ({
@@ -62,6 +62,6 @@ describe('Quick Chat controller and browser clients', () => {
 		['leaves the desktop alone', { type: 'reveal', background: true }, 0],
 	] as Array<[string, QuickChatCommand, number]>)('%s for %o', async (_name, command, times) => {
 		await controller.runCommand(command);
-		expect(summonAppWindow).toHaveBeenCalledTimes(times);
+		expect(summonMainWindow).toHaveBeenCalledTimes(times);
 	});
 });

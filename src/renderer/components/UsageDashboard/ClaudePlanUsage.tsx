@@ -1,5 +1,5 @@
 /**
- * ClaudePlanUsage - the Anthropic group of the Provider Usage tab: Claude plan quota per account.
+ * ClaudePlanUsage - the Anthropic group of the Providers tab: Claude plan quota per account.
  *
  * One row per canonical `CLAUDE_CONFIG_DIR` account, with a bar for the
  * session window (when the /usage panel paints one), the all-models week, and

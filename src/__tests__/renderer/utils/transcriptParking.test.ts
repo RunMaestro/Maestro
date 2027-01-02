@@ -48,6 +48,7 @@ describe('canParkTranscript', () => {
 		['holding a draft', { inputValue: 'half a thought' }],
 		['a consult tab', { consultOrigin: { sessionId: 'x' } as never }],
 		['a Quick Chat tab', { quickChat: true as never }],
+		['a document chat', { documentOrigin: { path: '/notes/plan.md' } as never }],
 		['on an agent another host runs', {}, { liftedTo: { hostId: 'h' } as never }],
 		['recently active', { logs: [row({ timestamp: NOW - 1000 })] }],
 		['running a shell command', { logs: [row({ shellCommand: { status: 'running' } as never })] }],

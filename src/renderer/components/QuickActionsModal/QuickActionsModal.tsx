@@ -14,7 +14,13 @@ import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useAppStartedAt } from '../../hooks/ui/useAppStartedAt';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { resetProfilingCapture } from '../../services/profilingCapture';
-import { modalOpener, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { openUiSurface } from '../../utils/openUiSurface';
+import {
+	getModalActions,
+	modalOpener,
+	selectModalOpen,
+	useModalStore,
+} from '../../stores/modalStore';
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
 import { buildCrewCommands } from './commands/crewCommands';
@@ -37,6 +43,7 @@ import { revealAgentInSidebar } from '../../services/agentNavigation';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { isImeComposing } from '../../utils/ime';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
+import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
 import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
@@ -75,6 +82,7 @@ import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { openQuickChat } from '../../services/openQuickChat';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
+import { buildDelegationGraphCommands } from './commands/delegationGraphCommands';
 import { buildAgentModalCommands } from './commands/agentModalCommands';
 import { buildCurtainsCommands } from './commands/curtainsCommands';
 import { buildRemoteAccessCommands } from './commands/remoteAccessCommands';
@@ -92,6 +100,7 @@ import { buildDebugCommands } from './commands/debugCommands';
 import { buildFeatureCommands } from './commands/featureCommands';
 import { areToastsEnabled } from '../../../shared/toastDuration';
 import { buildGitWorktreeCommands } from './commands/gitWorktreeCommands';
+import { buildVoiceCommands } from './commands/voiceCommands';
 import {
 	buildGroupChatCommands,
 	buildGroupChatJumpCommands,
@@ -129,9 +138,15 @@ import {
 	useMoveBackTarget,
 } from '../../hooks/federation/useAgentLift';
 import { buildSupportCommands } from './commands/supportCommands';
+import { publishPaletteCommands } from '../../services/paletteCommandRegistry';
+import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useRestartPendingStore } from '../../stores/restartPendingStore';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
+import { buildSketchBookCommands } from './commands/sketchBookCommands';
+import { createSketchInSession, toggleSketchCollaborate } from '../../services/sketchTabs';
+import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
 import { buildWindowCommands } from './commands/windowCommands';
@@ -191,6 +206,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setGroups,
 		shortcuts,
 		initialMode = 'main',
+		headless = false,
 		setQuickActionOpen,
 		setActiveSessionId,
 		setRenameInstanceModalOpen,
@@ -427,6 +443,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		canOpenComputerHistory(s.encoreFeatures)
 	);
 	const openComputerHistory = modalOpener('computerHistory');
+	const sketchBookAvailable = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
 	const dataviewEnabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
 	const openTaskBrowser = modalOpener('taskBrowser');
 	const toggleConcertoStageFloating = useCallback(
@@ -582,6 +599,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// The palette is the third surface for the git action set, after the header
 	// branch pill and the Left Bar right-click menu.
 	const gitActions = useGitAgentActions(activeSession);
+	// Same arrangement for voice - see `buildVoiceCommands`.
+	const voiceActions = useVoiceAgentActions(activeSession);
 	// Output search is scoped per agent+AI-tab; open the active window's slot so
 	// the Find bar doesn't follow the user to other agents/tabs.
 	const openActiveOutputSearch = useCallback(
@@ -626,7 +645,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// keyboard up before this field takes over.
 	// Only re-focus on subsequent mode/rename transitions to avoid duplicating
 	// the initial mount focus already scheduled by useFocusOnMount + Modal.
-	useFocusOnMount(inputRef, 0);
+	useFocusOnMount(inputRef, 0, !headless);
 	const didMountFocusRef = useRef(false);
 	useEffect(() => {
 		if (!didMountFocusRef.current) {
@@ -794,7 +813,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			settingsConflictCount,
 			openSettingsConflicts: () => useHostedAgentSettingsStore.getState().setConflictsOpen(true),
 			addableHostedAgentCount,
-			openAddHostedAgent: () => openModal('addHostedAgent'),
+			openAddHostedAgent: () => openUiSurface({ surface: 'add-hosted-agent' }),
 			openLinkStation: hostedAgentsOn ? () => openModal('linkStation') : undefined,
 			linkStationShortcut: shortcuts.linkFederationStation,
 			linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
@@ -850,6 +869,11 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openQuickChat,
 				setQuickActionOpen,
 			}),
+			...buildDelegationGraphCommands({
+				setQuickActionOpen,
+				openDelegationGraphShortcut: shortcuts.openDelegationGraph,
+				groups,
+			}),
 			...buildAgentModalCommands({
 				waitingCount: waitingAgentModalCount,
 				openAgentModals: () => useModalStore.getState().openModal('agentModals'),
@@ -858,8 +882,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			}),
 			...buildRemoteAccessCommands({
 				available: !isWebDesktop(),
+				openRemoteControl: () => openModal('remoteControl'),
 				openRemoteAccess: () => openModal('remoteDesktopAccess'),
 				setQuickActionOpen,
+				remoteControlShortcut: shortcuts.remoteControl,
 				shortcut: shortcuts.remoteDesktopAccess,
 			}),
 			...buildSeasonReviewCommands({
@@ -1045,6 +1071,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setActiveRightTab,
 		onToggleAutoRunExpanded,
 		onAutoRunResetTasks,
+		groups,
 		shortcuts,
 		restartMode,
 		restartCommitted,
@@ -1167,6 +1194,17 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				newBrowserTabShortcut: tabShortcuts?.newBrowserTab,
 				newTerminalTabShortcut: shortcuts.toggleMode,
 			}),
+			...buildSketchBookCommands({
+				sketchBookAvailable,
+				activeSession,
+				newSketchBook: (sessionId) => void createSketchInSession(sessionId),
+				showSketchBooks: () => useModalStore.getState().openModal('sketchBooks'),
+				setQuickActionOpen,
+				newSketchBookShortcut: shortcuts.newSketchBook,
+				showSketchBooksShortcut: shortcuts.showSketchBooks,
+				toggleCollaborate: toggleSketchCollaborate,
+				collaborateShortcut: FIXED_SHORTCUTS.sketchBookCollaborate,
+			}),
 			...buildSessionManagementCommands({
 				activeSession,
 				activeSessionId,
@@ -1239,6 +1277,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setMode,
 				resetSelectionToFirst,
 				moveToGroupShortcut: shortcuts.moveToGroup,
+				groupSettingsShortcut: shortcuts.openGroupSettings,
 				ungroupedCollapsed,
 				setUngroupedCollapsed,
 				bookmarksCollapsed,
@@ -1275,6 +1314,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					toggleMarkdownMode: shortcuts.toggleMarkdownMode,
 					toggleChatRawText: shortcuts.toggleChatRawText,
 					showSnoozeList: shortcuts.showSnoozeList,
+					tabCleanupSuggestions: shortcuts.tabCleanupSuggestions,
 					focusActiveTab: shortcuts.focusActiveTab,
 					clearTerminal: shortcuts.clearTerminal,
 					openModelEffort: shortcuts.openModelEffort,
@@ -1346,6 +1386,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					agentSessions: shortcuts.agentSessions,
 					openMemoryViewer: shortcuts.openMemoryViewer,
 					switchAccount: shortcuts.switchAccount,
+					signInEverywhere: shortcuts.signInEverywhere,
 					executionQueue: shortcuts.executionQueue,
 					sendAllDrafts: shortcuts.sendAllDrafts,
 					editLastQueuedMessage: shortcuts.editLastQueuedMessage,
@@ -1364,6 +1405,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				activeSessionId,
 				activeGroupChatId,
 				activeTabType,
+				voiceEnabled: voiceActions.enabled,
 				ghCliAvailable,
 				setSessions,
 				setQuickActionOpen,
@@ -1375,7 +1417,16 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				mainPanelRef,
 				toggleTabStarShortcut: shortcuts.toggleTabStar,
 				toggleTabUnreadShortcut: tabShortcuts?.toggleTabUnread,
+				documentChatShortcut: shortcuts.toggleDocumentChat,
 				toggleDesignModeShortcut: tabShortcuts?.toggleBrowserDesignMode,
+			}),
+			...buildVoiceCommands({
+				activeSession,
+				voiceActions,
+				openVoiceSetup: () => getModalActions().setVoiceSetupOpen(true),
+				setQuickActionOpen,
+				tabShortcuts,
+				voiceSetupShortcut: shortcuts.openVoiceSetup,
 			}),
 			...buildGitWorktreeCommands({
 				activeSession,
@@ -1522,6 +1573,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		onNewFileTab,
 		onNewBrowserTab,
 		onNewTerminalTab,
+		sketchBookAvailable,
 		setRenameInstanceModalOpen,
 		setRenameInstanceValue,
 		onEditAgent,
@@ -1589,6 +1641,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		setDebugApplicationStatsOpen,
 		setDebugAgentProbeOpen,
 		onDebugReleaseQueuedItem,
+		voiceActions,
 		shortcuts,
 		tabShortcuts,
 	]);
@@ -1858,6 +1911,28 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		},
 		[mode, setQuickActionOpen]
 	);
+
+	// The headless instance exists for its command list alone (see
+	// `paletteCommandRegistry`). Published on every change, so a command run by
+	// id always closes over this render's props and never a stale agent.
+	useEffect(() => {
+		if (!headless) return;
+		publishPaletteCommands(
+			mainActionsWithPlugins.map((action) => ({
+				id: action.id,
+				label: action.label,
+				keywords: action.keywords,
+				shortcut: action.shortcut ? formatShortcutKeys(action.shortcut.keys) : undefined,
+				run: action.action,
+			}))
+		);
+	}, [headless, mainActionsWithPlugins]);
+	useEffect(() => {
+		if (!headless) return;
+		return () => publishPaletteCommands(null);
+	}, [headless]);
+
+	if (headless) return null;
 
 	return (
 		<SearchPaletteModal

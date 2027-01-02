@@ -13,9 +13,12 @@ import {
 	readLiveSessions,
 	readGroups,
 } from '../services/storage';
+import {
+	hostedTurnTargetRefusal,
+	TARGET_OFF_HOST_CODE,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-client';
 import { emitCodedError, resolveDesktopAgentId } from '../services/session-command';
-import { ExitCode } from '../exit-codes';
 import { errorText } from '../../shared/serializeError';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
 import {
@@ -23,10 +26,12 @@ import {
 	CALLER_RUN_UNAVAILABLE_HINT,
 	CallerRunUnavailableError,
 } from '../services/caller-run-unavailable';
+import { activeAutoDrive } from '../../shared/autoDrive';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
 	callerMessageFields,
+	DISPATCH_CALLBACK_TURN_RULE,
 	readCallerAutoRunId,
 	readCallerIdentity,
 	type CallerIdentity,
@@ -37,6 +42,9 @@ import {
 } from '../../shared/autoRunDelegation';
 import { parseMentionRoutingField, type MentionRouting } from '../../shared/crossAgentContext';
 import { resolveMentionedTargetSessionIds } from '../../shared/maestro-lib/mentions/roster';
+import { admitCliConsult } from '../services/consult-budget-guard';
+import type { ConsultChain } from '../../shared/consultBudget';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	PeerResolveError,
 	peerErrorCode,
@@ -49,6 +57,9 @@ import {
 /** Runs one bridge call: on the local desktop, or on a peer's host (`withBridge`). */
 type BridgeRunner = typeof withMaestroClient;
 import type { ChatShellCommandResult } from '../../shared/chatShellCommands';
+
+/** `--unless-auto-drive` found Auto Drive on for the target, so nothing was sent. */
+export const AUTO_DRIVE_ON_CODE = 'AUTO_DRIVE_ON';
 
 export interface DispatchOptions {
 	dispatchId?: string;
@@ -95,6 +106,11 @@ export interface DispatchOptions {
 	 */
 	ifLastMessage?: string;
 	/**
+	 * Send only if Auto Drive is off for the target agent, read as the prompt goes out.
+	 * For an answer that took a while to write: Auto Drive may have been switched on since.
+	 */
+	unlessAutoDrive?: boolean;
+	/**
 	 * Agent to wake with a real turn when THIS dispatch finishes. The callback is
 	 * correlated to (target agent, target tab) established at dispatch time, so
 	 * other runs of the same agent do not trigger it. Requires --new-tab or --tab.
@@ -109,6 +125,15 @@ export interface DispatchOptions {
 	callbackPrompt?: string;
 	/** Give up and fire a `timeout` callback after this many seconds. */
 	callbackTimeout?: string;
+	/**
+	 * Send without consulting the consult budget. For Pianola's supervisor loops
+	 * only (`pianola watch`, `pianola orchestrate`): one long-lived process
+	 * answers and assigns work for hours under its own rules and autopilot gates.
+	 * That is not a delegation made while working on one user message, and a
+	 * per-message budget would stop the loop at its 25th dispatch. Not a CLI
+	 * flag: the `dispatch` verb never sets it, so an agent cannot ask for it.
+	 */
+	skipConsultBudget?: boolean;
 	/**
 	 * How the prompt's `@mentions` run (`parallel`, `consult-first`, `handoff`,
 	 * `only`), as if the composer's routing strip had been set. Without it the
@@ -559,6 +584,15 @@ export async function runDispatch(
 		}
 	}
 
+	// Auto Drive is read once, at the send, so a prompt that waits in line would outlive the check.
+	if (options.unlessAutoDrive && queue) {
+		return {
+			success: false,
+			error: '--unless-auto-drive cannot be combined with --queue (it checks as it sends)',
+			code: 'INVALID_OPTIONS',
+		};
+	}
+
 	// --force is gated by the `allowConcurrentSend` setting. It's off by default
 	// because a second turn in a tab that is already mid-turn interleaves two
 	// responses in one conversation. An idle tab of a busy agent never needs it.
@@ -578,6 +612,17 @@ export async function runDispatch(
 
 	const route = routeAgentTarget(agentIdArg);
 	if (route.kind === 'peer') {
+		// A hosted agent's turn cannot reach back to a conductor's machine.
+		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
+		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
+		if (options.unlessAutoDrive) {
+			return {
+				success: false,
+				error:
+					"--unless-auto-drive needs an agent of this Maestro: a peer's setting is not known here",
+				code: 'INVALID_OPTIONS',
+			};
+		}
 		return runPeerDispatch(route.target, message, options, queue, routingField.routing);
 	}
 
@@ -585,6 +630,8 @@ export async function runDispatch(
 	try {
 		agentId = await resolveDesktopAgentId(agentIdArg);
 	} catch (error) {
+		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
+		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
 		const msg = error instanceof Error ? error.message : 'Unknown error';
 		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };
 	}
@@ -593,9 +640,17 @@ export async function runDispatch(
 	// desktop, which hands the turn to its host and arms the callback and the routing here (a
 	// callback wakes a local agent, a routing steers local @mentions). Only with no desktop does
 	// the dispatch go straight to the host, below, where those flags cannot apply.
+	const agent = getSessionById(agentId);
+	if (options.unlessAutoDrive && activeAutoDrive(agent?.autoDrive)) {
+		return {
+			success: false,
+			error: 'Nothing was sent: Auto Drive is on for this agent and answers its finished turns',
+			code: AUTO_DRIVE_ON_CODE,
+		};
+	}
 	let hostRoute: PeerTarget | undefined;
 	try {
-		hostRoute = liftedPeerTarget(getSessionById(agentId));
+		hostRoute = liftedPeerTarget(agent);
 	} catch (error) {
 		if (!(error instanceof PeerResolveError)) throw error;
 		return peerFailureResponse(error);
@@ -632,6 +687,27 @@ export async function runDispatch(
 	const callback = buildCallbackFields(options, agentId, callerIdentity, autoRunId);
 	if (!callback.ok) return callback.response;
 
+	// The consult budget, checked last so a dispatch that was never going to
+	// start spends nothing. A dispatch from an agent's shell is a delegation made
+	// while working on some user message: it spends one from that message's
+	// chain, and when the chain is out it is refused here, loudly, because a
+	// silent no-op would read to the calling agent as work that was handed over.
+	// A dispatch the user runs is their own message and always passes. Either
+	// way the target's place in the chain travels in the message, on all three
+	// paths below, and the desktop applies it to the turn the prompt starts, so
+	// what THAT agent asks and delegates is counted against the same budget (see
+	// admitConsult). The spend is made before the desktop is reached, so a
+	// dispatch the desktop then refuses (a busy tab, an app that is not running)
+	// has still spent one: a caller retrying against a refusal is bounded too.
+	let chain: { consultChain?: ConsultChain } = {};
+	if (!options.skipConsultBudget) {
+		const admission = admitCliConsult();
+		if (!admission.allowed) {
+			return { success: false, error: admission.message, code: admission.code };
+		}
+		chain = { consultChain: admission.chain };
+	}
+
 	// --queue routes through the renderer's authoritative execution queue.
 	const result = queue
 		? await runQueueDispatch(
@@ -642,14 +718,14 @@ export async function runDispatch(
 				background,
 				callback.fields,
 				routingFields,
-				caller
+				{ ...caller, ...chain }
 			)
 		: await deliverDispatch(withMaestroClient, agentId, message, options, {
 				background,
 				callbackFields: callback.fields,
 				callerAgentId: callback.callerAgentId,
 				routingFields,
-				caller,
+				caller: { ...caller, ...chain },
 			});
 	// Nothing reached a desktop (it fails at connect), so the host is the one place left to send.
 	if (hostRoute && result.code === MAESTRO_NOT_RUNNING_CODE) {
@@ -914,6 +990,7 @@ async function runQueueDispatch(
 	background: boolean,
 	callbackFields: Record<string, unknown>,
 	routingFields: Record<string, unknown>,
+	/** Who is dispatching and the target's place in the consult chain. */
 	callerFields: Record<string, unknown>
 ): Promise<DispatchResponse> {
 	const dispatchId = options.dispatchId ?? generateUUID();
@@ -1074,6 +1151,15 @@ async function runPeerDispatch(
 		};
 	}
 
+	// A peer dispatch spends from this machine's chain like a local one. The chain id is not
+	// forwarded: the host keeps its own budget ledger.
+	if (!options.skipConsultBudget) {
+		const admission = admitCliConsult();
+		if (!admission.allowed) {
+			return { success: false, error: admission.message, code: admission.code, peer: target.peer };
+		}
+	}
+
 	let resolved;
 	try {
 		resolved = await resolvePeerAgent(target);
@@ -1122,6 +1208,7 @@ const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
 	['routing', '--routing'],
 	['dispatchId', '--dispatch-id'],
 	['ifLastMessage', '--if-last-message'],
+	['unlessAutoDrive', '--unless-auto-drive'],
 	['notifyOnComplete', '--notify-on-complete'],
 	['callbackTab', '--callback-tab'],
 	['callbackPrompt', '--callback-prompt'],
@@ -1198,7 +1285,7 @@ export async function dispatch(
 			(printed.code === MAESTRO_NOT_RUNNING_CODE ? ExitCode.NotRunning : ExitCode.GeneralError);
 		if (printed.unknown || printed.admission) {
 			console.log(JSON.stringify(printed, null, 2));
-			process.exit(finalExit);
+			exitWith(finalExit);
 			return;
 		}
 		return emitCodedError(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN', {
@@ -1230,6 +1317,9 @@ export async function dispatch(
 				...(result.itemId ? { itemId: result.itemId } : {}),
 				...(result.callbackId ? { callbackId: result.callbackId } : {}),
 				...(result.notifyOnComplete ? { notifyOnComplete: result.notifyOnComplete } : {}),
+				// Read by the dispatching agent as it decides its next step: a turn
+				// that waits for the result deadlocks on its own queued callback.
+				...(result.callbackId ? { note: DISPATCH_CALLBACK_TURN_RULE } : {}),
 				...(result.autoRunTracked !== undefined ? { autoRunTracked: result.autoRunTracked } : {}),
 				...(result.peer ? { peer: result.peer } : {}),
 				...(result.runId ? { runId: result.runId, cwd: result.cwd } : {}),

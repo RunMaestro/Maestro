@@ -24,13 +24,16 @@ import { create } from 'zustand';
 
 import { providerAuthKey, type ProviderAuthKey } from '../../shared/providerAuthIdentity';
 import { pairedStationRemoteIdOf } from '../../shared/executionTarget';
-import { resolveAgentAccountKey } from '../../shared/providerProfiles';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById } from './sessionStore';
 import { useAgentStore } from './agentStore';
 import { replayAfterAuth, retryStartupOutagesNow } from './retryStore';
+import type { AITab, Session, ToolType } from '../types';
 import type { ReauthHost } from './modalStore';
-import type { Session } from '../types';
+import { projectTabProvider, resolveTurnProvider } from '../utils/providerTabSessions';
+import { isValidAgentId } from '../../shared/agentIds';
+import { getProviderProfileConfig, resolveAgentAccountKey } from '../../shared/providerProfiles';
+import { getHomeDir } from '../utils/homeDir';
 
 // ============================================================================
 // Types
@@ -67,6 +70,8 @@ export interface AuthOutage {
 	providerKey: ProviderAuthKey;
 	/** Agent id (e.g. `claude-code`) whose credentials expired. */
 	toolType: string;
+	/** Login configuration captured from the failed tab, independent of later switches. */
+	host?: ReauthHost;
 	/** Remote (SSH, or a paired station) whose credentials expired, when the agents run there. */
 	sshRemoteId?: string;
 	/** The provider's own error text from the first failure. */
@@ -148,9 +153,36 @@ function credentialRemoteId(session: CredentialHostFields): string | undefined {
  * failed locally must not be grouped with one that failed on a remote host.
  */
 export function providerKeyForSession(
-	session: Pick<Session, 'toolType'> & CredentialHostFields
+	session: Pick<Session, 'toolType' | 'customEnvVars'> & CredentialHostFields
 ): ProviderAuthKey {
-	return providerAuthKey(session.toolType, credentialRemoteId(session));
+	const config = getProviderProfileConfig(session.toolType);
+	const explicitAccount = config && session.customEnvVars?.[config.envVar]?.trim();
+	const accountKey = explicitAccount
+		? resolveAgentAccountKey(session.toolType, session.customEnvVars ?? {}, getHomeDir())
+		: undefined;
+	return providerAuthKey(session.toolType, credentialRemoteId(session), accountKey);
+}
+
+/** A tab by id, wherever it lives: a failure can land after its tab closed. */
+function findAuthTab(session: Session, tabId: string | undefined): AITab | undefined {
+	if (!tabId) return undefined;
+	return (
+		session.aiTabs.find((candidate) => candidate.id === tabId) ??
+		session.closedTabHistory?.find((entry) => entry.tab.id === tabId)?.tab ??
+		session.orphanedThinkingTabs?.find((candidate) => candidate.id === tabId)
+	);
+}
+
+/**
+ * The agent as a login for one tab sees it: the provider that tab is set to run
+ * on, with that provider's own binary and account variables. Without a tab it is
+ * the agent on its default provider.
+ *
+ * Follows the tab's SELECTED provider, not `turnProvider`: the stamp of the last
+ * turn outlives a switch, so it would name a provider the tab has left.
+ */
+export function authHostForTab(session: Session, tabId?: string): Session {
+	return projectTabProvider(session, findAuthTab(session, tabId)).agent;
 }
 
 /**
@@ -180,6 +212,8 @@ export interface ReportAuthFailureParams {
 	 * cleared as soon as the user acts on the prompt.
 	 */
 	tabId?: string;
+	/** Captured launch owner, including failures whose tab has already closed. */
+	provider?: ToolType;
 	/** True when a Cue pipeline run hit this rather than an interactive turn. */
 	fromPipeline?: boolean;
 	/** The failed agent, when it lives only on a Federation host (see `BlockedAgent.hostAgent`). */
@@ -240,19 +274,37 @@ export function reportAuthFailure({
 	sessionId,
 	message,
 	tabId,
+	provider,
 	fromPipeline,
 	hostAgent,
 	shownBefore,
 }: ReportAuthFailureParams): { opened: boolean; providerKey: ProviderAuthKey | null } {
-	const session = hostAgent ?? selectSessionById(sessionId)(useSessionStore.getState());
+	const local = hostAgent ? undefined : selectSessionById(sessionId)(useSessionStore.getState());
+	const session = hostAgent ?? local;
 	if (!session) {
 		logger.warn('[auth-outage] Ignoring auth failure for unknown agent', undefined, { sessionId });
 		return { opened: false, providerKey: null };
 	}
 
-	const key = providerKeyForSession(session);
+	// A hosted agent's tabs are on its host, so its own provider is the one that failed.
+	const tab = local && findAuthTab(local, tabId);
+	const errorProvider =
+		tab?.agentError?.agentId ??
+		(local?.agentErrorTabId === tabId ? local?.agentError?.agentId : undefined);
+	const failedProvider =
+		provider ??
+		(fromPipeline || !local
+			? session.toolType
+			: errorProvider && isValidAgentId(errorProvider)
+				? errorProvider
+				: resolveTurnProvider(tab, local));
+	const host = projectTabProvider(session, tab, failedProvider).agent;
+	const key = providerKeyForSession(host);
 	const existing = useAuthOutageStore.getState().outages[key];
-	const failedAt = Date.now();
+	const now = Date.now();
+	// The old error can be shown again after the agent moved to another account, whose outage
+	// does not hold it yet: the rejection is still the one the account it left gave.
+	const failedAt = (shownBefore && latestAuthRejection(sessionId, session.toolType)) || now;
 
 	if (existing) {
 		// Already prompting for this provider. Joining is not a no-op: this agent
@@ -281,10 +333,11 @@ export function reportAuthFailure({
 
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
-		toolType: session.toolType,
-		sshRemoteId: credentialRemoteId(session),
+		toolType: failedProvider,
+		host,
+		sshRemoteId: credentialRemoteId(host),
 		message,
-		startedAt: failedAt,
+		startedAt: now,
 		blocked: withFailure([], sessionId, tabId, failedAt, { hostAgent }),
 		fromPipeline: !!fromPipeline,
 		initiatedBy: 'failure',
@@ -338,10 +391,15 @@ export function noteBlockedTabDispatched(sessionId: string, tabId: string): void
  * WHILE the user is reaching for this - they get the recovery prompt with its
  * real roster, not a second dialog describing the same login.
  *
- * @returns the provider key to open the dialog on, or null for an agent that has
- *   no login flow at all (the Terminal agent) or an id that no longer exists.
+ * @param tabId - sign in to the provider and account THIS tab runs on. Omit it
+ *   for the agent's default provider.
+ * @returns the provider key to open the dialog on, or null for an id that no
+ *   longer exists.
  */
-export function startManualReauth(sessionId: string): { providerKey: ProviderAuthKey | null } {
+export function startManualReauth(
+	sessionId: string,
+	tabId?: string
+): { providerKey: ProviderAuthKey | null } {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) {
 		logger.warn('[auth-outage] Ignoring manual re-auth for unknown agent', undefined, {
@@ -350,7 +408,8 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
 		return { providerKey: null };
 	}
 
-	const key = providerKeyForSession(session);
+	const host = authHostForTab(session, tabId);
+	const key = providerKeyForSession(host);
 	const existing = useAuthOutageStore.getState().outages[key];
 	if (existing) {
 		// Put this agent on the roster if it is not already there: the user is
@@ -364,8 +423,9 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
 
 	useAuthOutageStore.getState().setOutage(key, {
 		providerKey: key,
-		toolType: session.toolType,
-		sshRemoteId: credentialRemoteId(session),
+		toolType: host.toolType,
+		host,
+		sshRemoteId: credentialRemoteId(host),
 		message: '',
 		startedAt: Date.now(),
 		blocked: [{ sessionId, tabIds: [] }],
@@ -391,12 +451,16 @@ export function startManualReauth(sessionId: string): { providerKey: ProviderAut
  * Local accounts only: the quota panels skip SSH-remote agents, so this never
  * keys on a remote.
  */
-export function startAccountReauth(toolType: string): { providerKey: ProviderAuthKey } {
-	const key = providerAuthKey(toolType);
+export function startAccountReauth(
+	toolType: string,
+	host?: ReauthHost
+): { providerKey: ProviderAuthKey } {
+	const key = host ? providerKeyForSession(host) : providerAuthKey(toolType);
 	if (!useAuthOutageStore.getState().outages[key]) {
 		useAuthOutageStore.getState().setOutage(key, {
 			providerKey: key,
 			toolType,
+			host,
 			message: '',
 			startedAt: Date.now(),
 			blocked: [],
@@ -444,7 +508,7 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 
 	const resumable = outage.blocked.filter((agent) => !agent.hostAgent);
 	resumable.forEach((agent, index) => {
-		const start = () => resumeBlockedAgent(agent, outage.initiatedBy);
+		const start = () => resumeBlockedAgent(agent, outage);
 		if (index === 0) start();
 		else setTimeout(start, index * RESUME_STAGGER_MS);
 	});
@@ -465,18 +529,40 @@ export function resolveAuthOutage(key: ProviderAuthKey, resume: boolean = true):
 }
 
 /**
+ * When the login was rejected that blocks an agent on `toolType` now, or null when nothing
+ * blocks it. Reads every account's outage: the key names the account, so an agent that moved
+ * is still held by the outage of the account it left. A login the user started has no
+ * rejection, so its own start stands in.
+ */
+export function latestAuthRejection(sessionId: string, toolType: ToolType): number | null {
+	const times = Object.values(useAuthOutageStore.getState().outages).flatMap((outage) => {
+		const agent =
+			outage.toolType === toolType && outage.blocked.find((b) => b.sessionId === sessionId);
+		return agent ? [agent.lastFailureAt ?? outage.startedAt] : [];
+	});
+	return times.length > 0 ? Math.max(...times) : null;
+}
+
+/**
  * Put one agent back to work because it now runs on another account.
  *
  * Called after an account switch lands (`switchAgentAccount()`). The switch
  * repairs this agent only: everyone else on the roster still presents the
  * credentials that were rejected, so the outage stays open for them and closes
  * only when the last agent leaves. A no-op for an agent no outage is holding.
+ *
+ * The switch changed the account of the agent's own provider, so an outage that
+ * holds it for a tab on another provider stays. Outages of two accounts can hold
+ * the agent at once; it resumes once, so no tab is sent its message twice.
  */
 export function releaseSwitchedAgent(sessionId: string): void {
 	const { outages, setOutage } = useAuthOutageStore.getState();
+	const provider = selectSessionById(sessionId)(useSessionStore.getState())?.toolType;
+	const tabIds = new Set<string>();
+	let released = null as Pick<AuthOutage, 'initiatedBy' | 'toolType'> | null;
 	for (const [key, outage] of Object.entries(outages) as [ProviderAuthKey, AuthOutage][]) {
 		const agent = outage.blocked.find((b) => b.sessionId === sessionId);
-		if (!agent) continue;
+		if (!agent || (provider && outage.toolType !== provider)) continue;
 		const blocked = outage.blocked.filter((b) => b !== agent);
 		setOutage(key, blocked.length > 0 ? { ...outage, blocked } : null);
 		logger.info('[auth-outage] Agent switched accounts and left the outage', undefined, {
@@ -484,19 +570,29 @@ export function releaseSwitchedAgent(sessionId: string): void {
 			sessionId,
 			blockedAgents: blocked.length,
 		});
-		resumeBlockedAgent(agent, outage.initiatedBy);
+		agent.tabIds.forEach((tabId) => tabIds.add(tabId));
+		released = {
+			toolType: outage.toolType,
+			initiatedBy: released?.initiatedBy === 'failure' ? 'failure' : outage.initiatedBy,
+		};
 	}
+	if (released) resumeBlockedAgent({ sessionId, tabIds: [...tabIds] }, released);
 }
 
 /** Clear one blocked agent's error and replay the turns it lost. */
 function resumeBlockedAgent(
 	{ sessionId, tabIds }: BlockedAgent,
-	initiatedBy: AuthOutage['initiatedBy']
+	{ initiatedBy, toolType }: Pick<AuthOutage, 'initiatedBy' | 'toolType'>
 ): void {
 	// The agent may have been deleted, or the user may have already dealt
 	// with it by hand while the prompt was open.
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	if (!session) return;
+	// A tab that failed on another provider since then belongs to that provider's outage.
+	const replayTabIds = tabIds.filter((tabId) => {
+		const error = session.aiTabs.find((tab) => tab.id === tabId)?.agentError;
+		return !error || error.agentId === toolType;
+	});
 
 	// Releases the held execution queue and drops the error banner. Whatever
 	// the user had queued behind the failed turn drains on its own once the
@@ -510,11 +606,17 @@ function resumeBlockedAgent(
 	const healthyManualLogin =
 		initiatedBy === 'user' && !session.agentError && !session.aiTabs.some((tab) => tab.agentError);
 	if (!healthyManualLogin) {
-		useAgentStore.getState().clearAgentError(sessionId);
+		if (tabIds.length > 0) {
+			for (const tabId of replayTabIds) {
+				useAgentStore.getState().clearAgentError(sessionId, tabId);
+			}
+		} else if (!session.agentError || session.agentError.agentId === toolType) {
+			useAgentStore.getState().clearAgentError(sessionId);
+		}
 	}
 
 	// Only the tabs that actually died are replayed. Every tab has a dispatch
 	// snapshot, so replaying indiscriminately would resend turns that already
 	// succeeded.
-	replayAfterAuth(sessionId, tabIds);
+	replayAfterAuth(sessionId, replayTabIds);
 }

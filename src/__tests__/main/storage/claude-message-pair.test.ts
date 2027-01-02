@@ -35,6 +35,61 @@ describe('removeClaudeMessagePair', () => {
 		expect(result.found && result.content).toBe(jsonl(user('u1', 'same'), assistant([text('r1')])));
 	});
 
+	describe('newest', () => {
+		const wrapped = jsonl(
+			user('u1', 'explain'),
+			assistant([text('r1')]),
+			user('u2', 'Agent context.\n\nexplain this'),
+			{ ...user('m1', 'explain this too'), isMeta: true },
+			assistant([text('refused')])
+		);
+
+		it('takes the newest message when it contains the text, only when asked to', () => {
+			expect(removeClaudeMessagePair(wrapped, 'maestro-id', 'explain this')).toEqual({
+				found: false,
+			});
+			const result = removeClaudeMessagePair(wrapped, 'maestro-id', 'explain this', {
+				newest: true,
+			});
+			expect(result.found && result.content).toContain('"u1"');
+			expect(result.found && result.content).not.toContain('"u2"');
+		});
+
+		it('never takes a newest message that does not hold the text', () => {
+			expect(
+				removeClaudeMessagePair(wrapped, 'maestro-id', 'something else', { newest: true })
+			).toEqual({ found: false });
+		});
+	});
+
+	it('reports a session left with no message, not counting what Claude Code wrote itself', () => {
+		const meta = { ...user('m1', 'Caveat'), isMeta: true };
+		expect(
+			removeClaudeMessagePair(jsonl(meta, user('u1', 'one'), assistant([text('r1')])), 'u1')
+		).toMatchObject({ found: true, emptied: true });
+		expect(
+			removeClaudeMessagePair(jsonl(user('u1', 'one'), user('u2', 'two')), 'u2')
+		).toMatchObject({ found: true, emptied: false });
+	});
+
+	it("takes Claude Code's own notes for the prompt with it, and stops at the next prompt", () => {
+		const refusedTurn = { ...user('u1', 'scan it'), promptId: 'p1' };
+		const note = {
+			...user('m1', 'Your response above was stopped by a safety classifier.'),
+			isMeta: true,
+			promptId: 'p1',
+		};
+		const nextNote = { ...user('m2', 'Caveat'), isMeta: true, promptId: 'p2' };
+		const next = { ...user('u2', 'two'), promptId: 'p2' };
+
+		const result = removeClaudeMessagePair(
+			jsonl(refusedTurn, note, assistant([text('API Error')]), nextNote, next),
+			'u1'
+		);
+
+		expect(result.found && result.content).toBe(jsonl(nextNote, next));
+	});
+
 	it('reports not found and leaves nothing to write', () => {
 		expect(removeClaudeMessagePair(jsonl(user('u1', 'one')), 'nope', 'missing')).toEqual({
 			found: false,

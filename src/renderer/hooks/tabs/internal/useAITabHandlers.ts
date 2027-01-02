@@ -12,11 +12,11 @@ import {
 } from '../../../stores/sessionStore';
 import { clearLiveDraft } from '../../../utils/liveDraftStore';
 import { logger } from '../../../utils/logger';
-import { canStarTab, snapshotClosedTabTranscript } from '../../../utils/starredSessions';
-import { persistHandoffRows } from '../../../services/handoffRows';
-import { persistTabPins } from '../../../services/messagePins';
+import { canStarTab } from '../../../utils/starredSessions';
 import { isWebDesktop } from '../../../utils/runtimeContext';
-import { requestDesktopTabClose, requestDesktopTabCloses } from '../../../services/desktopTabClose';
+import { closeAiTabInSession } from '../../../services/aiTabClose';
+import { persistHandoffRows } from '../../../services/handoffRows';
+import { requestDesktopTabCloses } from '../../../services/desktopTabClose';
 import { cycleTabThinkingMode } from '../../../services/tabThinkingMode';
 import {
 	markTabUnreadThroughDesktop,
@@ -39,7 +39,9 @@ import {
 	visibleAiTabs,
 } from '../../../utils/tabHelpers';
 import type { AITabHandlersReturn } from './types';
-import { closeHostedTab, hostedTargetOf } from '../../../services/hostedTurns';
+import type { ToolType } from '../../../types';
+import { projectTabProvider, resolveTabNativeProvider } from '../../../utils/providerTabSessions';
+import { hostedTargetOf } from '../../../services/hostedTurns';
 import { openNewAiTab } from '../../../services/newAiTab';
 import { setTabStarred } from '../../../services/tabStar';
 
@@ -99,45 +101,8 @@ export function useAITabHandlers(
 	const performTabClose = useCallback(
 		(tabId: string) => {
 			const { activeSessionId } = useSessionStore.getState();
-			const sessionBeforeClose = getSessionById(activeSessionId);
-			const tabBeforeClose = sessionBeforeClose?.aiTabs.find((t) => t.id === tabId);
-			const wasWizardTab = !!tabBeforeClose && hasActiveWizard(tabBeforeClose);
-
-			if (isWebDesktop()) {
-				void requestDesktopTabClose(activeSessionId, tabId, endInlineWizard);
-				return;
-			}
-			if (sessionBeforeClose && tabBeforeClose) {
-				snapshotClosedTabTranscript(sessionBeforeClose, tabBeforeClose);
-				if (tabBeforeClose.pinnedMessages?.length)
-					persistTabPins(sessionBeforeClose, tabBeforeClose);
-				persistHandoffRows(tabBeforeClose);
-			}
-
-			clearLiveDraft(tabId);
-			// A hosted agent's tab closes on its host too, so the host sync does not bring it back.
-			if (sessionBeforeClose) closeHostedTab(sessionBeforeClose, tabId);
-			updateSessionWith(activeSessionId, (s) => {
-				const tab = s.aiTabs.find((t) => t.id === tabId);
-				const isWizardTab = tab && hasActiveWizard(tab);
-				const unifiedIndex = s.unifiedTabOrder.findIndex(
-					(ref) => ref.type === 'ai' && ref.id === tabId
-				);
-				// `undefined` = read the live unread-filter state, so closing a tab while
-				// the strip is narrowed lands on a tab the user can still see.
-				const result = closeTab(s, tabId, undefined, { skipHistory: isWizardTab });
-				if (!result) return s;
-				if (!isWizardTab && tab) {
-					return addAiTabToUnifiedHistory(result.session, tab, unifiedIndex);
-				}
-				return result.session;
-			});
-
-			if (wasWizardTab) {
-				endInlineWizard(tabId).catch((error) =>
-					logger.warn('[useTabHandlers] Failed to end wizard on tab close:', undefined, error)
-				);
-			}
+			// Closes the tab on a hosted agent's host too (`closeHostedTab()`).
+			closeAiTabInSession(activeSessionId, tabId, endInlineWizard);
 		},
 		[endInlineWizard]
 	);
@@ -273,28 +238,38 @@ export function useAITabHandlers(
 	}, []);
 
 	const handleUpdateTabByClaudeSessionId = useCallback(
-		(agentSessionId: string, updates: { name?: string | null; starred?: boolean }) => {
+		(
+			agentSessionId: string,
+			updates: { name?: string | null; starred?: boolean },
+			provider?: ToolType,
+			sessionId?: string
+		) => {
 			const { activeSessionId } = useSessionStore.getState();
+			const targetSessionId = sessionId ?? activeSessionId;
 			if (isWebDesktop()) {
-				const session = getActiveSession();
+				const session = targetSessionId ? getSessionById(targetSessionId) : undefined;
 				for (const tab of session?.aiTabs ?? []) {
-					if (tab.agentSessionId !== agentSessionId) continue;
+					const owned = projectTabProvider(
+						session!,
+						tab,
+						provider ?? resolveTabNativeProvider(tab, session!)
+					).tab;
+					if (owned?.agentSessionId !== agentSessionId) continue;
 					if (updates.name !== undefined) {
-						void renameTabThroughDesktop(activeSessionId, tab.id, updates.name);
+						void renameTabThroughDesktop(targetSessionId, tab.id, updates.name);
 					}
 					if (updates.starred !== undefined) {
-						void starTabThroughDesktop(activeSessionId, tab.id, updates.starred);
+						void starTabThroughDesktop(targetSessionId, tab.id, updates.starred);
 					}
 				}
 				return;
 			}
-			updateSessionWith(activeSessionId, (s) => {
-				const tabIndex = s.aiTabs.findIndex((tab) => tab.agentSessionId === agentSessionId);
-				if (tabIndex === -1) return s;
+			updateSessionWith(targetSessionId, (s) => {
 				return {
 					...s,
 					aiTabs: s.aiTabs.map((tab) =>
-						tab.agentSessionId === agentSessionId
+						projectTabProvider(s, tab, provider ?? resolveTabNativeProvider(tab, s)).tab
+							?.agentSessionId === agentSessionId
 							? {
 									...tab,
 									...(updates.name !== undefined ? { name: updates.name } : {}),

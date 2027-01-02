@@ -12,6 +12,56 @@ import { buildAgentLaunchPlan } from '../../../shared/maestro-lib/launch/launch-
 import { canCreateFileSymlink } from '../../helpers/symlink';
 
 describe('native project discovery and shared launch binding', () => {
+	it('reports native resources without staging them by default, even when a native file conflicts', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-opt-in-'));
+		try {
+			await fs.writeFile(path.join(root, 'AGENTS.md'), 'User-owned instructions');
+			const resources = [
+				translationArtifact(
+					'instruction',
+					'/source/CLAUDE.md',
+					'CLAUDE.md',
+					Buffer.from('Source instructions')
+				),
+				translationArtifact(
+					'skill',
+					'/source/SKILL.md',
+					'.claude/skills/test/SKILL.md',
+					Buffer.from('---\nname: test\n---\nSkill body')
+				),
+				translationArtifact(
+					'subagent',
+					'/source/reviewer.md',
+					'.claude/agents/reviewer.md',
+					Buffer.from('---\nname: reviewer\n---\nReview code')
+				),
+			];
+			const result = await planResourceProjections(resources, {
+				provider: 'codex',
+				version: '0.162.1',
+				accountRoot: '/isolated/codex',
+				projectRoot: root,
+			});
+			expect(result.projections).toEqual([]);
+			expect(result.limitations).toHaveLength(1);
+			expect(result.limitations[0]).toMatchObject({
+				code: 'resource-not-projected',
+				severity: 'info',
+			});
+			for (const file of [
+				'AGENTS.md',
+				'.agents/skills/test/SKILL.md',
+				'.codex/agents/reviewer.toml',
+			])
+				expect(result.limitations[0].message).toContain(file);
+			expect(await fs.readdir(root)).toEqual(['AGENTS.md']);
+			expect(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8')).toBe(
+				'User-owned instructions'
+			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
 	it('retains contradictory bodies as separate files and discloses the semantic limit', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-distinct-instructions-'));
 		try {
@@ -35,7 +85,8 @@ describe('native project discovery and shared launch binding', () => {
 				accountRoot: root,
 				projectRoot: root,
 			};
-			const planned = await planResourceProjections(resources, destination);
+			// Installing into the project is opt-in on this branch; the routing is what is under test.
+			const planned = await planResourceProjections(resources, destination, undefined, true);
 			expect(planned.projections.map((p) => path.basename(p.path))).toEqual([
 				'CLAUDE.md',
 				'AGENTS.md',
@@ -54,7 +105,7 @@ describe('native project discovery and shared launch binding', () => {
 			// A later authored change at the same path still blocks.
 			// The warning cannot authorize overwrite.
 			await fs.writeFile(path.join(root, 'AGENTS.md'), 'Later authored rules.');
-			const conflict = await planResourceProjections(resources, destination);
+			const conflict = await planResourceProjections(resources, destination, undefined, true);
 			expect(conflict.limitations).toContainEqual(
 				expect.objectContaining({ code: 'instruction-conflict', severity: 'block' })
 			);
@@ -113,11 +164,11 @@ describe('native project discovery and shared launch binding', () => {
 				projectRoot: root,
 			};
 			expect(
-				(await planResourceProjections([script, header], destination)).projections
+				(await planResourceProjections([script, header], destination, undefined, true)).projections
 			).toHaveLength(0);
-			expect((await planResourceProjections([script], destination)).projections[0].mode).toBe(
-				0o700
-			);
+			expect(
+				(await planResourceProjections([script], destination, undefined, true)).projections[0].mode
+			).toBe(0o700);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
@@ -137,7 +188,7 @@ describe('native project discovery and shared launch binding', () => {
 				accountRoot: path.join(root, 'codex'),
 				projectRoot: root,
 			};
-			const planned = await planResourceProjections([resource], destination);
+			const planned = await planResourceProjections([resource], destination, undefined, true);
 			expect(planned.projections[0].path).toBe(path.join(root, '.codex/agents/reviewer.toml'));
 			expect(Buffer.from(planned.projections[0].bytesBase64, 'base64').toString()).toContain(
 				'developer_instructions'
@@ -149,9 +200,9 @@ describe('native project discovery and shared launch binding', () => {
 				resource.relativePath,
 				Buffer.from('---\nname: reviewer\ntools: Read\n---\nRead only.')
 			);
-			expect((await planResourceProjections([restricted], destination)).projections).toHaveLength(
-				0
-			);
+			expect(
+				(await planResourceProjections([restricted], destination, undefined, true)).projections
+			).toHaveLength(0);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
@@ -168,12 +219,17 @@ describe('native project discovery and shared launch binding', () => {
 				'.claude/skills/test/SKILL.md',
 				Buffer.from('---\nname: test\ndescription: Test\n---\nImported body.')
 			);
-			const plan = await planResourceProjections([resource], {
-				provider: 'codex',
-				version: '0.162.1',
-				accountRoot: '/isolated/codex',
-				projectRoot: root,
-			});
+			const plan = await planResourceProjections(
+				[resource],
+				{
+					provider: 'codex',
+					version: '0.162.1',
+					accountRoot: '/isolated/codex',
+					projectRoot: root,
+				},
+				undefined,
+				true
+			);
 			expect(plan.limitations).toMatchObject([
 				{ code: 'native-resource-conflict', severity: 'block' },
 			]);
@@ -182,7 +238,57 @@ describe('native project discovery and shared launch binding', () => {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('rejects a native directory symlink that escapes the project', async () => {
+	it.each([false, true])('never overwrites an installed skill edited since: %s', async (edited) => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-owned-skill-'));
+		try {
+			const skill = (body: string) =>
+				translationArtifact(
+					'skill',
+					'/source/SKILL.md',
+					'.claude/skills/test/SKILL.md',
+					Buffer.from(`---\nname: test\ndescription: Test\n---\n${body}`)
+				);
+			const destination = {
+				provider: 'codex' as const,
+				version: '0.162.1',
+				accountRoot: '/isolated/codex',
+				projectRoot: root,
+			};
+			const [installed] = (
+				await planResourceProjections([skill('First body.')], destination, undefined, true)
+			).projections;
+			await fs.mkdir(path.dirname(installed.path), { recursive: true });
+			await fs.writeFile(installed.path, Buffer.from(installed.bytesBase64, 'base64'));
+			if (edited) await fs.appendFile(installed.path, '\nWritten by the user.');
+			const plan = await planResourceProjections(
+				[skill('Second body.')],
+				destination,
+				{
+					observed: {},
+					lineage: {},
+					conversations: [],
+					resources: [],
+					resourceBases: {},
+					providerRoots: {},
+					ownedResources: {
+						[installed.path]: {
+							sha256: installed.sha256,
+							resourceKey: installed.resourceKey!,
+							format: installed.format!,
+						},
+					},
+				},
+				true
+			);
+			expect(plan.projections).toHaveLength(edited ? 0 : 1);
+			expect(plan.limitations.map(({ code, severity }) => [code, severity])).toEqual(
+				edited ? [['native-resource-conflict', 'block']] : []
+			);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('skips a native resource inside a folder linked in from outside the project', async () => {
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-symlink-'));
 		try {
 			const project = path.join(root, 'project');
@@ -196,19 +302,143 @@ describe('native project discovery and shared launch binding', () => {
 				'.claude/skills/test/SKILL.md',
 				Buffer.from('---\nname: test\n---\nBody.')
 			);
-			await expect(
-				planResourceProjections([resource], {
+			const plan = await planResourceProjections(
+				[resource],
+				{
 					provider: 'codex',
 					version: '0.162.1',
 					accountRoot: '/isolated/codex',
 					projectRoot: project,
-				})
+				},
+				undefined,
+				true
+			);
+			expect(plan.projections).toEqual([]);
+			expect(plan.limitations).toEqual([
+				expect.objectContaining({
+					code: 'resource-in-linked-folder',
+					severity: 'info',
+					artifactId: resource.id,
+				}),
+			]);
+			// The check that refuses a write through the link is not weakened.
+			await expect(
+				assertTranslationTarget(path.join(project, '.agents/skills/test/SKILL.md'), project)
+			).rejects.toThrow('symlink');
+			expect(await fs.readdir(external)).toEqual([]);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('leaves a skill a package linked into .claude/skills, and still plans the migration', async () => {
+		// The reported case: `.claude/skills/jevgrep` links to a skill a package manager installed.
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'translation-skill-')));
+		try {
+			const project = path.join(root, 'project');
+			const installed = path.join(root, 'node_modules/jevgrep/skills/jevgrep');
+			const native = '---\nname: jevgrep\ndescription: search\n---\nInstalled body.';
+			await fs.mkdir(path.join(project, '.claude/skills'), { recursive: true });
+			await fs.mkdir(installed, { recursive: true });
+			await fs.writeFile(path.join(installed, 'SKILL.md'), native);
+			await fs.symlink(installed, path.join(project, '.claude/skills/jevgrep'), 'dir');
+			const linked = translationArtifact(
+				'skill',
+				path.join(project, '.claude/skills/jevgrep/SKILL.md'),
+				'.claude/skills/jevgrep/SKILL.md',
+				Buffer.from('---\nname: jevgrep\ndescription: changed\n---\nOther body.')
+			);
+			const plain = translationArtifact(
+				'skill',
+				'/source/SKILL.md',
+				'.agents/skills/plain/SKILL.md',
+				Buffer.from('---\nname: plain\n---\nPlain body.')
+			);
+			const plan = await planResourceProjections(
+				[linked, plain],
+				{
+					provider: 'claude-code',
+					version: '2.1.296',
+					accountRoot: '/isolated/claude',
+					projectRoot: project,
+				},
+				undefined,
+				true
+			);
+			expect(plan.projections.map((p) => p.path)).toEqual([
+				path.join(project, '.claude/skills/plain/SKILL.md'),
+			]);
+			expect(plan.limitations).toEqual([
+				expect.objectContaining({
+					code: 'resource-in-linked-folder',
+					severity: 'info',
+					artifactId: linked.id,
+					message: expect.stringContaining('.claude/skills/jevgrep'),
+				}),
+			]);
+			expect(await fs.readFile(path.join(installed, 'SKILL.md'), 'utf8')).toBe(native);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('still refuses a native resource that is itself a link out of the project', async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-symlink-file-'));
+		try {
+			const project = path.join(root, 'project');
+			const external = path.join(root, 'external.md');
+			await fs.mkdir(path.join(project, '.claude/skills/test'), { recursive: true });
+			await fs.writeFile(external, 'outside');
+			await fs.symlink(external, path.join(project, '.claude/skills/test/SKILL.md'));
+			await expect(
+				planResourceProjections(
+					[
+						translationArtifact(
+							'skill',
+							'/source/SKILL.md',
+							'.agents/skills/test/SKILL.md',
+							Buffer.from('---\nname: test\n---\nBody.')
+						),
+					],
+					{
+						provider: 'claude-code',
+						version: '2.1.296',
+						accountRoot: '/isolated/claude',
+						projectRoot: project,
+					},
+					undefined,
+					true
+				)
+			).rejects.toThrow('symlink');
+			expect(await fs.readFile(external, 'utf8')).toBe('outside');
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+	it('accepts a target under a root not created yet, even beneath a linked parent', async () => {
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'translation-root-')));
+		try {
+			// macOS `/tmp` -> `/private/tmp` is this shape: the root's parent is a link.
+			await fs.mkdir(path.join(root, 'real'));
+			await fs.symlink(path.join(root, 'real'), path.join(root, 'alias'), 'dir');
+			const missing = path.join(root, 'alias/not/created');
+			await expect(
+				assertTranslationTarget(path.join(missing, 'file.json'), missing)
+			).resolves.toBeUndefined();
+			const plain = path.join(root, 'real/also/not/created');
+			await expect(
+				assertTranslationTarget(path.join(plain, 'deeper/file.json'), plain)
+			).resolves.toBeUndefined();
+			// Once the root exists, a link inside it that leaves it is refused as before.
+			await fs.mkdir(plain, { recursive: true });
+			await fs.mkdir(path.join(root, 'outside'));
+			await fs.symlink(path.join(root, 'outside'), path.join(plain, 'deeper'), 'dir');
+			await expect(
+				assertTranslationTarget(path.join(plain, 'deeper/file.json'), plain)
 			).rejects.toThrow('symlink');
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });
 		}
 	});
-	it('names the shared memory on a native resume, and never on a remote launch', () => {
+	it('names the shared memory on a native resume, and hands it to the SSH wrapper unnamed', () => {
 		const memoryDirectory = path.resolve('/account/projects/-project/memory');
 		const plan = (ssh: boolean) => {
 			const result = buildAgentLaunchPlan({
@@ -237,11 +467,15 @@ describe('native project discovery and shared launch binding', () => {
 				}),
 			});
 			if (!result.ok) throw new Error(result.error);
-			return JSON.stringify(result.plan);
+			return result.plan;
 		};
-		expect(plan(false)).toContain(JSON.stringify(memoryDirectory).slice(1, -1));
-		expect(plan(false)).toContain('# User Request');
-		// The path is this machine's, so a host would look for a folder it does not have.
-		expect(plan(true)).not.toContain(JSON.stringify(memoryDirectory).slice(1, -1));
+		const local = plan(false);
+		expect(local.args.join('\n')).toContain(memoryDirectory);
+		expect(local.args.join('\n')).toContain('# User Request');
+		expect(local.projectKnowledge).toBeUndefined();
+		// Only the wrapper can check that the folder exists on the host.
+		const { projectKnowledge, ...remote } = plan(true);
+		expect(projectKnowledge).toEqual({ memoryDirectory });
+		expect(JSON.stringify(remote)).not.toContain(JSON.stringify(memoryDirectory).slice(1, -1));
 	});
 });

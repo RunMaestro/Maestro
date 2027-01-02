@@ -21,7 +21,11 @@ import {
 	readSqliteQueryHistory,
 } from '../../../main/sqlite/sqlite-query-history';
 import { logger } from '../../../main/utils/logger';
+import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
 import type { SqliteQueryHistoryRun } from '../../../shared/sqlite/history';
+
+// The logger here may be a mock, which registers itself nowhere.
+setMaestroLibLogger(logger);
 
 const ok = { ok: true as const, rows: 1, hasMore: false, returnsRows: true, elapsedMs: 1 };
 

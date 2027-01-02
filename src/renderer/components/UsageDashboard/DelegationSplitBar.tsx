@@ -2,7 +2,7 @@
  * DelegationSplitBar
  *
  * One horizontal bar showing how a window of AI work divides into interactive
- * time, Auto Run time, and Cue time. Presentational only - every number arrives
+ * time, Auto Run time, Auto Drive time, and Cue time. Presentational only - every number arrives
  * through props.
  *
  * Segments are never dropped for being small: a 40-second Cue slice next to
@@ -13,7 +13,13 @@
 import { memo } from 'react';
 import type { Theme } from '../../types';
 import type { DelegationTotals } from '../../../shared/delegation';
-import { delegatedMs, interactiveMs, trackedMs } from '../../../shared/delegation';
+import {
+	DELEGATION_SLICE_KEYS,
+	DELEGATION_SLICE_LABELS,
+	delegatedMs,
+	interactiveMs,
+	trackedMs,
+} from '../../../shared/delegation';
 import { formatDurationHuman } from '../../../shared/formatters';
 import { delegationColors } from './delegationColors';
 
@@ -25,7 +31,7 @@ interface DelegationSplitBarProps {
 	height?: number;
 	/** Render the three durations under the bar. */
 	showLegend?: boolean;
-	/** Merge Auto Run and Cue into one "Delegated" segment. */
+	/** Merge Auto Run, Auto Drive, and Cue into one "Delegated" segment. */
 	mergeDelegated?: boolean;
 }
 
@@ -53,16 +59,12 @@ export const DelegationSplitBar = memo(function DelegationSplitBar({
 				},
 				{ key: 'delegated', label: 'Delegated', ms: delegatedMs(totals), color: colors.delegated },
 			]
-		: [
-				{
-					key: 'interactive',
-					label: 'Interactive',
-					ms: interactiveMs(totals),
-					color: colors.interactive,
-				},
-				{ key: 'autoRun', label: 'Auto Run', ms: totals.autoRun.durationMs, color: colors.autoRun },
-				{ key: 'cue', label: 'Cue', ms: totals.cue.durationMs, color: colors.cue },
-			];
+		: DELEGATION_SLICE_KEYS.map((key) => ({
+				key,
+				label: DELEGATION_SLICE_LABELS[key],
+				ms: totals[key].durationMs,
+				color: colors[key],
+			}));
 
 	const segments = rawSegments.map((segment) => ({
 		...segment,

@@ -28,3 +28,4 @@ export * from './chunks/host';
 export * from './chunks/dataview';
 export * from './chunks/pianola';
 export * from './chunks/runners';
+export * from './chunks/models';

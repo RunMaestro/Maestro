@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildRemoteAskerKey } from '../../shared/crossAgentTypes';
 import type { ClientResult } from '../../shared/maestro-lib/client/types';
 import {
+	BACKGROUND_ANSWER,
 	createHeadlessHarness,
 	unwrapClientResult as value,
 	watchTab,
@@ -103,18 +104,19 @@ describe('M4 end-to-end: headless group chat and consults', () => {
 			expect(runtime.consults).toBeDefined();
 			expect(typeof runtime.consults.ask).toBe('function');
 
-			// Verify we can ask a consult (it will timeout since fake provider doesn't handle it,
-			// but that's OK - we're just verifying the API is wired)
+			// Ask a consult, answered by the fake provider
 			const result = await runtime.consults.ask({
 				targetAgentId: 'responder',
 				question: 'What is the answer?',
 				fromAgentId: 'asker',
-				timeoutMs: 100, // Short timeout for test
+				timeoutMs: 100, // The host raises this to its 10 second floor
 			});
 
-			// Even if it times out, the API should return a ClientResult
-			expect(result).toBeDefined();
-			expect(typeof result.ok).toBe('boolean');
+			expect(value(result)).toEqual({
+				answer: BACKGROUND_ANSWER,
+				agentName: 'Responder',
+				provider: 'claude-code',
+			});
 		} finally {
 			await runtime.connection.close();
 		}
@@ -130,12 +132,14 @@ describe('M4 end-to-end: headless group chat and consults', () => {
 		const keyB = buildRemoteAskerKey({ machine: 'laptop', agentId: 'agent-a', tabId: 'tab-2' });
 		try {
 			for (const askerKey of [keyA, keyA, keyB, 'responder', undefined]) {
-				await runtime.consults.ask({
-					targetAgentId: 'responder',
-					question: 'What is the answer?',
-					fromAgentName: 'Laptop Agent',
-					...(askerKey ? { askerKey } : {}),
-				});
+				value(
+					await runtime.consults.ask({
+						targetAgentId: 'responder',
+						question: 'What is the answer?',
+						fromAgentName: 'Laptop Agent',
+						...(askerKey ? { askerKey } : {}),
+					})
+				);
 			}
 		} finally {
 			await runtime.connection.close();

@@ -34,6 +34,7 @@ import {
 } from '../../utils/real-path-containment';
 import type { StoredSession } from '../../stores/types';
 import type { CueSettings } from '../../../shared/cue/contracts';
+import type { CueTriggerOrigin } from '../../../shared/cue/trigger-origin';
 
 export function registerCueCallbacks(
 	server: WebServer,
@@ -45,17 +46,21 @@ export function registerCueCallbacks(
 		| 'getCueStatus'
 		| 'getCueGraphData'
 		| 'setCueSubscriptionEnabled'
+		| 'setCueSubscriptionGate'
+		| 'setCueSubscriptionInjectionScreen'
+		| 'setCueSubscriptionOnBattery'
 		| 'getCueActivityLog'
 		| 'triggerCueSubscription'
 		| 'getCueSubscriptionTriggerStats'
 		| 'getCueFailureStreaks'
 		| 'getCueFleet'
+		| 'getCueBattery'
 	>
 ): void {
 	server.registerCallbacks({
 		getCueStatus: async () => {
 			if (!deps.getCueStatus) {
-				return { enabled: false, leaseBlockedReason: null };
+				return { enabled: false, leaseBlockedReason: null, battery: null };
 			}
 			return deps.getCueStatus();
 		},
@@ -70,7 +75,8 @@ export function registerCueCallbacks(
 				deps.getCueGraphData(),
 				sessionId,
 				deps.getCueSubscriptionTriggerStats?.() ?? [],
-				deps.getCueFailureStreaks?.() ?? []
+				deps.getCueFailureStreaks?.() ?? [],
+				deps.getCueStatus?.().battery?.waiting ?? []
 			);
 		},
 
@@ -81,6 +87,36 @@ export function registerCueCallbacks(
 				return false;
 			}
 			return deps.setCueSubscriptionEnabled(subscriptionId, enabled);
+		},
+
+		// Set or remove a subscription's gate - the engine writes cue.yaml, as it
+		// does for the toggle above. A missing dependency is an answer the caller
+		// can print, not a silent `false`.
+		setCueSubscriptionGate: async (subscriptionId, gate) => {
+			if (!deps.setCueSubscriptionGate) {
+				logger.warn('setCueSubscriptionGate dependency not available', 'WebServer');
+				return { ok: false, error: 'Cue gate editing is not available.' };
+			}
+			return deps.setCueSubscriptionGate(subscriptionId, gate);
+		},
+
+		// Set a subscription's prompt-injection screen, through the same engine
+		// writer as the gate.
+		setCueSubscriptionInjectionScreen: async (subscriptionId, setting) => {
+			if (!deps.setCueSubscriptionInjectionScreen) {
+				logger.warn('setCueSubscriptionInjectionScreen dependency not available', 'WebServer');
+				return { ok: false, error: 'Cue injection screen editing is not available.' };
+			}
+			return deps.setCueSubscriptionInjectionScreen(subscriptionId, setting);
+		},
+
+		// Set whether a subscription waits for power, through the same writer.
+		setCueSubscriptionOnBattery: async (subscriptionId, onBattery) => {
+			if (!deps.setCueSubscriptionOnBattery) {
+				logger.warn('setCueSubscriptionOnBattery dependency not available', 'WebServer');
+				return { ok: false, error: 'Cue battery editing is not available.' };
+			}
+			return deps.setCueSubscriptionOnBattery(subscriptionId, onBattery);
 		},
 
 		// Get Cue activity log - calls engine directly in the main process.
@@ -95,17 +131,21 @@ export function registerCueCallbacks(
 		// The Cue Dashboard's fleet summary (and one hour's runs) for `maestro-cli cue fleet`.
 		getCueFleet: async (request) => deps.getCueFleet?.(request) ?? null,
 
+		// What every subscription does on battery, for `maestro-cli cue battery`.
+		getCueBattery: async () => deps.getCueBattery?.() ?? null,
+
 		// Trigger a Cue subscription by name - calls engine directly in the main process.
 		triggerCueSubscription: async (
 			subscriptionName: string,
 			prompt?: string,
-			sourceAgentId?: string
+			sourceAgentId?: string,
+			origin?: CueTriggerOrigin
 		) => {
 			if (!deps.triggerCueSubscription) {
 				logger.warn('triggerCueSubscription dependency not available', 'WebServer');
-				return false;
+				return { success: false };
 			}
-			return deps.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
+			return deps.triggerCueSubscription(subscriptionName, prompt, sourceAgentId, origin);
 		},
 
 		// Unified Cue CLI parity actions sharing the same main-process services as
@@ -173,6 +213,10 @@ export function registerCueCallbacks(
 			switch (action) {
 				case 'cue_settings_get': {
 					return requireEngine().getSettings();
+				}
+				case 'cue_screen_status': {
+					const { readCueScreenStatus } = await import('../../cue/cue-screen-status');
+					return readCueScreenStatus(deps.getCueEngine?.() ?? null);
 				}
 				case 'cue_settings_set': {
 					requireCue();

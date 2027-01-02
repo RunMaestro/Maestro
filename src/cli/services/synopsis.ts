@@ -21,6 +21,11 @@ export interface CliSynopsisRequest {
 	 */
 	model?: string;
 	effort?: string;
+	/**
+	 * Where the summarized turn ran, as data, when a tier's target decided it
+	 * (`turnRunOnTarget`). Absent means the agent's own model source.
+	 */
+	runOn?: unknown;
 	/** True when the summarized turn was read-only. */
 	readOnlyMode?: boolean;
 	/** Stops the synopsis turn, e.g. on Ctrl+C. */
@@ -50,6 +55,8 @@ export async function requestCliSynopsis(
 	// short of shrinking the context window the resumed transcript has to fit.
 	// Safe because the synopsis is a leaf: the agentSessionId it returns is
 	// discarded, so the downgrade cannot follow the conversation onward.
+	// Not routed through the Local Models `tab-summary` assignment on purpose:
+	// a synopsis resumes the agent's own session, which a local model cannot open.
 	const turn = cheapResumeTurnSettings(session.toolType, {
 		model: request.model ?? session.customModel,
 		effort: request.effort ?? session.customEffort,
@@ -69,6 +76,7 @@ export async function requestCliSynopsis(
 				await getCliPrompt(PROMPT_IDS.AUTORUN_SYNOPSIS),
 				agentSessionId,
 				{
+					agent: session,
 					// A read-only turn stays read-only. The synopsis resumes the same
 					// session, so without this a read-only turn is followed by one that
 					// holds full permissions.
@@ -79,6 +87,12 @@ export async function requestCliSynopsis(
 					sessionCustomPath: session.customPath,
 					additionalDirectories: session.additionalDirectories,
 					customEnvVars: session.customEnvVars,
+					gatewayUrl: session.gatewayUrl,
+					// The synopsis resumes the agent's own conversation, so it runs
+					// where that conversation ran: the turn's tier target when it had
+					// one, else the agent's own. On the provider's model it would send
+					// a conversation held on a source to the provider's cloud.
+					runOn: request.runOn ?? session.runOn,
 					requiredSecrets: session.requiredSecrets,
 					projectKnowledge: session.projectKnowledge,
 					sshRemoteConfig: session.sessionSshRemoteConfig,

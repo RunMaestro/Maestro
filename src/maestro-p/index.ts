@@ -113,6 +113,7 @@ import {
 } from './permission-tool';
 import { withReadOnlyRefusals } from './read-only-dialogs';
 import { canonicalJson } from '../shared/canonicalJson';
+import { claudeRefusalNoticeFrame, parseClaudeRefusalMessage } from '../shared/modelRefusal';
 import { UNAPPROVED_PROMPT_STDERR_PREFIX } from '../shared/unapprovedToolCalls';
 import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
@@ -804,6 +805,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	type FinalizeOptions = {
 		isError: boolean;
 		error?: string;
+		// `refusal` when the model refused the turn (see EmitResultOptions).
+		stopReason?: string;
 		exitCode: number;
 		// The turn stopped at a `claude -p` limit (`--max-turns`, `--max-budget-usd`).
 		limit?: TurnLimitStop;
@@ -894,6 +897,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				isError: finalIsError,
 			};
 			if (finalError !== undefined) resultOpts.error = finalError;
+			if (options.stopReason) resultOpts.stopReason = options.stopReason;
 			if (options.isError && options.screen) resultOpts.lastScreen = options.screen;
 			if (options.limit) resultOpts.limit = options.limit;
 			// Carry aggregated text/usage on success and on the limit-drain path
@@ -1014,6 +1018,15 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		const e = entry as Record<string, unknown>;
 		const message = e.message as Record<string, unknown> | undefined;
 
+		// What claude did about a refusal: its fallback model took over, or nothing
+		// did. The desktop decides from these whether to ask another model, and the
+		// error row below says only that a request failed.
+		const refusalNotice = claudeRefusalNoticeFrame(e);
+		if (refusalNotice !== null) {
+			emitter.emitRefusalNotice(refusalNotice);
+			return;
+		}
+
 		// Claude's plan-limit notice is a synthetic row too, so it has to be
 		// caught before the bookkeeping filter below drops it (see
 		// api-error-row.ts).
@@ -1033,7 +1046,12 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			process.stderr.write(
 				`maestro-p: claude reported a terminal API error (${apiErrorTag}): ${errorText}\n`
 			);
-			finalize({ isError: true, error: errorText, exitCode: 8 });
+			finalize({
+				isError: true,
+				error: errorText,
+				exitCode: 8,
+				...(parseClaudeRefusalMessage(e) ? { stopReason: 'refusal' } : {}),
+			});
 			return;
 		}
 

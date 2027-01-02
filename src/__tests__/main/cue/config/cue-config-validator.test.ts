@@ -539,6 +539,23 @@ describe('validateSubscription - action: autorun', () => {
 		expect(bad.some((e) => /"auto_run\.max_auto_resumes" must be a number/.test(e))).toBe(true);
 	});
 
+	it('accepts a run_on target and rejects a malformed one', () => {
+		expect(
+			errs({
+				...base,
+				auto_run: {
+					documents: ['/a.md'],
+					run_on: { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' },
+				},
+			}).some((e) => /run_on/.test(e))
+		).toBe(false);
+		expect(
+			errs({ ...base, auto_run: { documents: ['/a.md'], run_on: { type: 'source' } } }).some((e) =>
+				/"auto_run\.run_on":/.test(e)
+			)
+		).toBe(true);
+	});
+
 	it('rejects a non-boolean ignore_model_hints', () => {
 		expect(
 			errs({ ...base, auto_run: { documents: ['/a.md'], ignore_model_hints: 'yes' } }).some((e) =>
@@ -608,6 +625,103 @@ describe('validateSubscription - github.label', () => {
 				/"gh_state" value "merged" cannot be combined with "gh_label_target: issue"/.test(e)
 			)
 		).toBe(true);
+	});
+});
+
+describe('validateSubscription - gate', () => {
+	const base = {
+		name: 'triage',
+		event: 'github.issue',
+		prompt: 'Triage it',
+		repo: 'RunMaestro/Maestro',
+	};
+
+	it('accepts a gate, with or without a policy', () => {
+		expect(errs({ ...base, gate: 'the comment reports a bug' })).toEqual([]);
+		expect(errs({ ...base, gate: 'x', gate_on_unavailable: 'run' })).toEqual([]);
+		expect(errs({ ...base, gate: 'x', gate_on_unavailable: 'skip' })).toEqual([]);
+	});
+
+	it('accepts a gate on any event type', () => {
+		expect(
+			errs({ name: 'beat', event: 'time.heartbeat', prompt: 'p', interval_minutes: 5, gate: 'x' })
+		).toEqual([]);
+	});
+
+	it('rejects a gate that is not a non-empty string', () => {
+		expect(errs({ ...base, gate: '' }).join('\n')).toMatch(/"gate" must be a non-empty string/);
+		expect(errs({ ...base, gate: '   ' }).join('\n')).toMatch(/"gate" must be a non-empty string/);
+		expect(errs({ ...base, gate: true }).join('\n')).toMatch(/"gate" must be a non-empty string/);
+	});
+
+	it('rejects a gate longer than a condition needs to be', () => {
+		expect(errs({ ...base, gate: 'x'.repeat(1001) }).join('\n')).toMatch(
+			/"gate" must be at most 1000 characters/
+		);
+		expect(errs({ ...base, gate: 'x'.repeat(1000) })).toEqual([]);
+	});
+
+	it('rejects an unknown gate_on_unavailable, naming the choices', () => {
+		const messages = errs({ ...base, gate: 'x', gate_on_unavailable: 'explode' }).join('\n');
+		expect(messages).toMatch(/"gate_on_unavailable" must be one of: run, skip/);
+		expect(errs({ ...base, gate: 'x', gate_on_unavailable: true }).join('\n')).toMatch(
+			/"gate_on_unavailable" must be one of/
+		);
+	});
+});
+
+describe('validateSubscription - on_battery', () => {
+	const beat = { name: 'beat', event: 'time.heartbeat', prompt: 'x', interval_minutes: 30 };
+
+	it('accepts run and hold, and names the choices for anything else', () => {
+		expect(errs({ ...beat, on_battery: 'run' })).toEqual([]);
+		expect(errs({ ...beat, on_battery: 'hold' })).toEqual([]);
+		expect(errs({ ...beat, on_battery: 'auto' }).join('\n')).toMatch(
+			/"on_battery" must be one of: run, hold/
+		);
+	});
+
+	it('refuses it on an event that never waits, where it would do nothing', () => {
+		for (const event of ['time.once', 'power.battery']) {
+			expect(errs({ name: 'x', event, prompt: 'x', on_battery: 'hold' }).join('\n')).toContain(
+				`"on_battery" is not supported on "${event}"`
+			);
+		}
+	});
+
+	it('accepts the power events with no fields of their own', () => {
+		expect(errs({ name: 'unplugged', event: 'power.battery', prompt: 'x' })).toEqual([]);
+		expect(errs({ name: 'plugged', event: 'power.ac', prompt: 'x' })).toEqual([]);
+	});
+});
+
+describe('validateSubscription - injection screen', () => {
+	const base = {
+		name: 'triage',
+		event: 'github.issue',
+		prompt: 'Triage it',
+		repo: 'RunMaestro/Maestro',
+	};
+
+	it('accepts the screen on or off, with or without a threshold', () => {
+		expect(errs({ ...base, screen_injection: true })).toEqual([]);
+		expect(errs({ ...base, screen_injection: false })).toEqual([]);
+		expect(errs({ ...base, injection_threshold: 0.5 })).toEqual([]);
+		expect(errs({ ...base, screen_injection: true, injection_threshold: 1 })).toEqual([]);
+	});
+
+	it('rejects a screen_injection that is not a boolean', () => {
+		expect(errs({ ...base, screen_injection: 'yes' }).join('\n')).toMatch(
+			/"screen_injection" must be true or false/
+		);
+	});
+
+	it('rejects a threshold that is not above 0 and at most 1', () => {
+		for (const bad of [0, -1, 1.5, '0.8']) {
+			expect(errs({ ...base, injection_threshold: bad }).join('\n')).toMatch(
+				/"injection_threshold" must be a number above 0 and at most 1/
+			);
+		}
 	});
 });
 

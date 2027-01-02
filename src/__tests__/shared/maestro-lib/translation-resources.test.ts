@@ -26,6 +26,44 @@ vi.mock('node:fs/promises', async (importActual) => {
 });
 
 describe('project resource translation', () => {
+	it.each(['codex', 'claude-code', 'grok'] as const)(
+		'preserves distinct project entry points when translating to %s',
+		async (provider) => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), 'translation-entry-points-'));
+			try {
+				const bodies = {
+					'AGENTS.md': 'Read CLAUDE.md for detailed project guidance.',
+					'CLAUDE.md': 'Detailed project guidance for this repository.',
+				};
+				for (const [name, body] of Object.entries(bodies))
+					await fs.writeFile(path.join(root, name), body);
+				const identity = { provider, version: '2.1.296', accountRoot: root, projectRoot: root };
+				const collected = await collectTranslationResources(identity, {
+					projectKnowledge: true,
+					selectedUserResources: [],
+				});
+				expect(collected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+				for (const install of [false, true]) {
+					const projected = await planResourceProjections(
+						collected.artifacts,
+						identity,
+						undefined,
+						install
+					);
+					expect(projected.limitations.filter((l) => l.severity === 'block')).toEqual([]);
+					expect(projected.projections).toEqual([]);
+				}
+				for (const [name, body] of Object.entries(bodies)) {
+					expect(await fs.readFile(path.join(root, name), 'utf8')).toBe(body);
+					expect(collected.artifacts.find((a) => a.relativePath === name)?.bytesBase64).toBe(
+						Buffer.from(body).toString('base64')
+					);
+				}
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		}
+	);
 	it.each(['codex', 'claude-code'] as const)(
 		'preserves both authored entry points and binds their context when switching from %s',
 		async (provider) => {
@@ -410,6 +448,9 @@ describe('project resource translation', () => {
 	});
 
 	it('resolves account and actual memory directory overrides', () => {
+		expect(
+			resolveClaudeMemoryPath('/project/worktree', '/remote/account', '~/memory', '/home/remote')
+		).toBe('/home/remote/memory');
 		expect(resolveClaudeMemoryPath('/project/worktree', '/selected/account')).toBe(
 			path.join('/selected/account', 'projects', '-project-worktree', 'memory')
 		);
@@ -510,7 +551,6 @@ describe('project resource translation', () => {
 			destination: 'codex',
 			memoryDirectory: path.resolve('/account/memory'),
 			resources: [
-				// One instruction body is projected onto AGENTS.md, so it is not named.
 				translationArtifact(
 					'instruction',
 					path.resolve('/project/CLAUDE.md'),
@@ -525,13 +565,47 @@ describe('project resource translation', () => {
 		});
 		expect(knowledge).toEqual({
 			memoryDirectory: path.resolve('/account/memory'),
-			resources: [{ kind: 'skill', path: path.resolve('/project/.claude/skills/deploy/SKILL.md') }],
+			resources: [
+				{ kind: 'instruction', path: path.resolve('/project/CLAUDE.md') },
+				{ kind: 'skill', path: path.resolve('/project/.claude/skills/deploy/SKILL.md') },
+			],
 		});
 		expect(projectKnowledgePrompt(knowledge)).toContain(
 			path.join(path.resolve('/account/memory'), 'MEMORY.md')
 		);
 		expect(buildProjectKnowledge({ destination: 'codex', resources: [] })).toBeUndefined();
 	});
+	it.each([
+		// A switch writes nothing into the repository by default, so the file has to be named.
+		['codex', ['CLAUDE.md'], false, ['CLAUDE.md']],
+		['antigravity', ['CLAUDE.md'], false, ['CLAUDE.md']],
+		['claude-code', ['AGENTS.md'], false, ['AGENTS.md']],
+		// The switch installed AGENTS.md -> CLAUDE.md, with consent.
+		['codex', ['CLAUDE.md'], true, []],
+		// OpenCode reads CLAUDE.md itself, but only without an AGENTS.md beside it.
+		['opencode', ['CLAUDE.md'], false, []],
+		['opencode', ['CLAUDE.md', 'AGENTS.md:other'], false, ['CLAUDE.md']],
+		// The same text under the destination's own name is already loaded.
+		['codex', ['CLAUDE.md', 'AGENTS.md'], false, []],
+	] as const)(
+		'tells %s about the instruction files it does not load: %j, into repo %s',
+		(destination, files, projectResourcesIntoRepo, named) => {
+			const knowledge = buildProjectKnowledge({
+				destination,
+				projectResourcesIntoRepo,
+				resources: files.map((entry) => {
+					const [name, body = 'rules'] = entry.split(':');
+					return translationArtifact(
+						'instruction',
+						path.resolve('/project', name),
+						name,
+						Buffer.from(body)
+					);
+				}),
+			});
+			expect((knowledge?.resources ?? []).map((r) => path.basename(r.path))).toEqual(named);
+		}
+	);
 	it('does not name subagent memory behind a linked .claude folder, or an index that links out', async () => {
 		const root = await fs.realpath(
 			await fs.mkdtemp(path.join(os.tmpdir(), 'project-memory-links-'))
@@ -753,7 +827,13 @@ describe('Grok project resource translation', () => {
 					'selected-user'
 				),
 			];
-			const { projections, limitations } = await planResourceProjections(resources, destination);
+			// Projection into the repository is opt-in.
+			const { projections, limitations } = await planResourceProjections(
+				resources,
+				destination,
+				undefined,
+				true
+			);
 			expect(
 				projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/')).sort()
 			).toEqual(['.agents/skills/lint/SKILL.md', '.agents/skills/lint/run.sh', 'CLAUDE.md']);
@@ -773,11 +853,20 @@ describe('Grok project resource translation', () => {
 			// Planning writes nothing.
 			expect(await fs.readdir(projectRoot)).toEqual([]);
 
-			// An `.agents` link out of the project is refused before any write is planned.
+			// An `.agents` link out of the project is never written through: the resources under it
+			// are skipped with an advisory note, and the rest of the plan stands.
 			const outside = path.join(root, 'outside');
 			await fs.mkdir(outside);
 			await fs.symlink(outside, path.join(projectRoot, '.agents'), 'junction');
-			await expect(planResourceProjections(resources, destination)).rejects.toThrow('symlink');
+			const linked = await planResourceProjections(resources, destination, undefined, true);
+			expect(
+				linked.projections.map((p) => path.relative(projectRoot, p.path).replace(/\\/g, '/'))
+			).toEqual(['CLAUDE.md']);
+			expect(
+				linked.limitations
+					.filter((l) => l.code === 'resource-in-linked-folder')
+					.map((l) => l.severity)
+			).toEqual(['info', 'info']);
 			expect(await fs.readdir(outside)).toEqual([]);
 		} finally {
 			await fs.rm(root, { recursive: true, force: true });

@@ -102,6 +102,7 @@ describe('buildDuplicateAgentInput', () => {
 		groupId: 'g1',
 		additionalDirectories: [{ path: '/shared/docs', read: true, write: false }],
 		nudgeMessage: ' be brief ',
+		autoDrive: { instructions: ' say yes ', model: 'agent-model' },
 		newSessionMessage: 'hello',
 		customPath: '/opt/claude',
 		customArgs: '--verbose',
@@ -127,6 +128,7 @@ describe('buildDuplicateAgentInput', () => {
 			groupId: 'g1',
 			additionalDirectories: [{ path: '/shared/docs', read: true, write: false }],
 			nudgeMessage: 'be brief',
+			autoDrive: { enabled: true, instructions: 'say yes', model: 'agent-model' },
 			newSessionMessage: 'hello',
 			customPath: '/opt/claude',
 			customArgs: '--verbose',
@@ -146,6 +148,13 @@ describe('buildDuplicateAgentInput', () => {
 		});
 	});
 
+	it('carries a Codex keep-alive opt-out, and leaves the default unset', () => {
+		const copy = (codexKeepAlive?: boolean) =>
+			buildDuplicateAgentInput({ name: 'B', toolType: 'codex', cwd: '/p', codexKeepAlive });
+		expect(copy(false).codexKeepAlive).toBe(false);
+		expect('codexKeepAlive' in copy(true)).toBe(false);
+	});
+
 	it('clones additional directories and env vars instead of aliasing them', () => {
 		const input = buildDuplicateAgentInput(source);
 		expect(input.additionalDirectories[0]).not.toBe(source.additionalDirectories![0]);
@@ -161,6 +170,7 @@ describe('buildDuplicateAgentInput', () => {
 			groupId: undefined,
 			additionalDirectories: [],
 			nudgeMessage: undefined,
+			autoDrive: undefined,
 			newSessionMessage: undefined,
 			customPath: undefined,
 			customArgs: undefined,

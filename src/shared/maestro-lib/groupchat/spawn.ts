@@ -52,6 +52,7 @@ import {
 	type SshRemoteSettingsStore,
 	type SshRemoteResolveResult,
 } from '../launch/ssh-remote-resolver';
+import { bindProjectKnowledge } from '../translation/knowledge-binding';
 import { promptGoesOverStdin } from '../launch/prompt-delivery';
 import {
 	sshUnresolvedRemoteMessage,
@@ -222,6 +223,10 @@ export async function prepareGroupChatSpawn(
 		args: [...spawn.args],
 		customEnvVars: spawn.customEnvVars ? { ...spawn.customEnvVars } : undefined,
 		sshRemoteConfig: spawn.sshRemoteConfig ? { ...spawn.sshRemoteConfig } : spawn.sshRemoteConfig,
+		// A remote turn gets it from the SSH wrapper, which checks the files on that host.
+		...(spawn.prompt !== undefined && !spawn.sshRemoteConfig?.enabled
+			? { prompt: bindProjectKnowledge(spawn.prompt, spawn.projectKnowledge) }
+			: {}),
 	};
 	const {
 		processId,
@@ -460,6 +465,7 @@ export async function prepareGroupChatSpawn(
 				promptArgs: agent.promptArgs,
 				noPromptSeparator: agent.noPromptSeparator,
 				agentBinaryName: remoteInteractive ? remoteInteractive.command : remoteCommand,
+				projectKnowledge: spawn.projectKnowledge,
 			},
 			sshRemoteConfig,
 			sshStore
@@ -475,6 +481,8 @@ export async function prepareGroupChatSpawn(
 		if (!sshWrapped.sshRemoteUsed) {
 			throw new Error(sshUnresolvedRemoteMessage(sshRemoteConfig));
 		}
+		if (remoteTurn && sshWrapped.deliveredPrompt !== undefined)
+			remoteTurn.prompt = sshWrapped.deliveredPrompt;
 		spawnCommand = sshWrapped.command;
 		spawnArgs = sshWrapped.args;
 		spawnCwd = sshWrapped.cwd;

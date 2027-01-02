@@ -1,7 +1,7 @@
 /**
  * PromptCadenceStats - how often the user prompts an agent through Maestro.
  *
- * A prompt is an interactive turn (Auto Run excluded), which is NOT what the
+ * A prompt is an interactive turn (Auto Run and Auto Drive excluded), which is NOT what the
  * dashboard's "Queries" counts: that is every agent turn. Tiles up top
  * (average, median, min, max, streaks, cadence), then prompts per day with the
  * window's average and a 7-day rolling average, then when in the day and week
@@ -243,7 +243,7 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 				{heading}
 				<div className="text-sm" style={{ color: theme.colors.textDim }}>
 					No prompts in this time range. Every message you send an agent shows up here; Auto Run
-					tasks do not.
+					tasks and Auto Drive messages do not.
 				</div>
 			</div>
 		);
@@ -255,7 +255,7 @@ export const PromptCadenceStats = memo(function PromptCadenceStats({
 		<div data-testid="prompt-cadence-stats">
 			{heading}
 			<div className="text-xs mb-3" style={{ color: theme.colors.textDim }}>
-				Messages you sent to agents, Auto Run excluded.{' '}
+				Messages you sent to agents, Auto Run and Auto Drive excluded.{' '}
 				{singleDay
 					? 'Today so far.'
 					: `${formatCalendarDay(cadence.windowStart)} to today, ${formatNumber(cadence.calendarDays)} days. Per-day figures leave out today, which is still in progress.`}

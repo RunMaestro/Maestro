@@ -21,6 +21,12 @@ tablet or a remote desktop. Ship them together, in the same change.
 | **Command palette** | A `build*Commands()` module under `src/renderer/components/QuickActionsModal/commands/`, wired in `QuickActionsModal.tsx`                                                                                                                                                                                                                                                         |
 | **Menu**            | `HamburgerMenuContent.tsx` for a destination the user navigates to. Skip this one for an in-the-moment toggle (show/hide something already on screen), which belongs on a key and in the palette but not in a menu of places to go. The menu has three sections: app entries on top, feature surfaces in alphabetical order in the middle, and links/updates/about at the bottom. |
 
+The menu holds the everyday destinations only. An occasional surface (Tab Cleanup
+Suggestions, the Delegation Graph, Federation Settings Conflicts, Add Hosted
+Agent, Voice Setup, Agent Modals, Sign in Everywhere) skips it on purpose and is
+reached from the palette, a context menu, or a chord the user binds. Its `UI_SURFACES` entry must then not
+name the menu in `click`: that hint is what `maestro-cli open` tells people.
+
 Register the surface in `UI_SURFACES` (`src/shared/uiSurfaces.ts`) at the same
 time. One entry gives you `maestro-cli open <surface>`, the `open_modal` bridge
 validation, and the discovery hint that teaches the user the hotkey - and it is
@@ -229,6 +235,7 @@ Dialog-style modals can offer persisted, center-anchored drag-to-resize via `use
 The shared `<Modal>` component wires this up automatically via `resizable`/`resizeKey`/`defaultSize`/`minSize`/`maxSize` props, but **resizing only activates when the caller passes an explicit, stable `resizeKey`.** Omitting it (the default for most `<Modal>` callers - simple confirms, help dialogs) falls back to the legacy fixed `width`/`maxHeight`/`scaleWidthWithFont` sizing instead of a title-derived key: a title/priority-derived fallback isn't stable across unrelated dialogs (every default-titled `ConfirmModal` would otherwise collide on one persisted size). Bespoke modal shells that don't use `<Modal>` (e.g. `QuitConfirmModal.tsx`) should stay off `useResizableModal` entirely if they're simple, non-resizable confirms.
 
 - `useResizableModal` (`src/renderer/hooks/ui/useResizableModal.ts`) owns the drag. Like `useResizablePanel` it writes to the DOM during the drag and commits React state once on mouseup. Deltas are doubled because the card is centered: growing the width by W moves the right edge by only W/2, so doubling keeps the grip under the pointer.
+- Pass `autoHeight: true` for a surface that grows with its contents until the user resizes it. The first drag starts from its rendered height, saves both dimensions, and switches to a fixed size. Double-clicking a handle restores automatic height. Viewport changes alone do not create a saved size. Document Chat uses this with a `bottom-left` anchor and only `n`, `e`, and `ne` handles; its transcript fills a manually sized frame and otherwise grows up to `min(64vh, 640px)` within the preview's bounds.
 - **A surface that is NOT centered passes `anchor="top-left"`**, which drops that doubling and tracks the cursor 1:1. That is the case for anything pinned to a corner rather than to the viewport - a dropdown hanging off its trigger, a popover (`PipelineSelector` is the reference caller). Such a surface must expose only the `s`, `e` and `se` handles, or just `ModalResizeGrip`: dragging `n` or `w` would have to move the anchor, which the hook does not do. Give it a `minSize` of its own too, or the 320 x 240 default floor makes a small menu unresizable.
 - Sizes persist in one `modalSizes` map in `uiStore`, keyed by `resizeKey`, written through to settings and hydrated by `loadAllSettings` on startup.
 - `defaultSize` is the size before any drag: its width falls back to the `width` prop and its height to 320, so a modal that opts in without declaring one opens far shorter than its old `maxHeight` let it grow. Declare both.
@@ -497,7 +504,7 @@ Two rules go with it. **Let a focused control keep its own keys**: bail out when
 
 ### Segmented Toolbars (`<SegmentedControl>`)
 
-A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by: [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
+A horizontal row of mutually exclusive options rendered as one joined pill bar - the "Sort by [Name][Created][Queries]" control above a grid or chart. Use `<SegmentedControl>` (`src/renderer/components/ui/SegmentedControl.tsx`), not a hand-rolled `.map()` over buttons with `borderLeft` seams.
 
 ```tsx
 <SegmentedControl
@@ -520,6 +527,16 @@ For a bar that must shrink, give an option a `shortLabel`. Both forms render, th
 **A bar wider than its row scrolls sideways; it does not clip.** The container was `overflow-hidden` (which is what rounds the corners), so a five-segment bar on a phone simply lost its last two options - invisible AND unclickable, with no scrollbar to hint they were there. It is now `overflow-x-auto overflow-y-hidden no-scrollbar` with `shrink-0` segments. Two things are load-bearing: `overflow-y-hidden` must accompany `overflow-x: auto` (alone, `overflow-y` computes to `auto` and adds a vertical bar), and the segments do NOT shrink, because a squeezed segment reads as a different label rather than a narrower one. So the host still owns the shrink decision via `shortLabel` - this is only the floor that stops an option disappearing.
 
 **This is not `<RadioGroup>`.** That primitive renders the same semantics as stacked, description-carrying list rows for settings panes. `SegmentedControl` is the compact toolbar form for short labels where vertical space is scarce. Pick by layout, and do not add a `variant` prop to either one to cover the other.
+
+### Toolbar Order: Filter First
+
+In a row that holds a text filter and other list controls, `<FilterInput>` comes first. It decides which rows exist and is what gets reached for most. The order is:
+
+1. **Text filter** (`<FilterInput>`).
+2. **Other narrowing controls:** category pills, dropdowns, toggles.
+3. **Controls that re-shape the list** (sort, group, layout), pushed right when the row has room.
+
+Label a sort or group bar `Sort by` or `Group by`, with no colon. View tabs that replace the whole pane are navigation, not filters, so they may hold the left side with the filter on the right (`ComputerHistoryViewer`). References: `ProcessMonitor` and `MemoryViewer`.
 
 ### Sortable Table Headers (`<SortableTh>` + `useTableSort`)
 
@@ -1178,7 +1195,7 @@ grid should copy:
 
 ### Surface-Local Chords (`useCommandKeyShortcut`)
 
-`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Provider Usage tab (`useQuotaRefreshAction`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
+`useCommandKeyShortcut(key, handler, enabled)` in `src/renderer/hooks/keyboard/useCommandKeyShortcut.ts` is the primitive for a bare Cmd/Ctrl+`<key>` chord that ONE visible surface claims for as long as it is up: Cmd+S in an editor pane (`useSaveShortcut` is a preset over it), Cmd+R on the Usage Dashboard's Providers tab (`useQuotaRefreshAction`'s `refreshHotkey` option). It listens in the capture phase with `preventDefault`, so it wins against a focused textarea and against the browser's own default for the chord, and it requires the modifier ALONE - a Shift- or Alt-qualified chord falls through to whatever else owns it.
 
 Do NOT reach for it to add a global shortcut. Those belong in `constants/shortcuts.ts` and must be matched through `eventMatchesShortcutKeys` so the user can rebind them. And do NOT let a component claim a chord just because it is mounted: `refreshHotkey` defaults to false and the dashboard opts in only on the tab that renders the panel, because two mounted panels both answering Cmd+R would refresh whichever one registered last. When a surface advertises its chord in a tooltip, gate the hint on the same flag that claims it, and build the label with `formatShortcutKeys()` so it does not read `⌘R` on Windows.
 
@@ -1370,7 +1387,7 @@ Do NOT add a new hard-coded five-digit z-index. If a surface needs to sit above 
 
 ## Floating Widget Windows
 
-A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge and the media player are the two today; A Cappella's voice widget is next. Design and history: `Plans/floating-widgets.md`.
+A floating widget is a small piece of Maestro in its own frameless, always-on-top desktop window, like Quick Chat. It floats over every app, on every desktop and monitor (a full-screen app's space only when shown there, via `followSpacesWhenSummoned()`), and stays up while the Maestro window is minimized or behind something else. The Throughput Gauge, media player, and A Cappella voice HUD use this pattern. Design and history: `Plans/floating-widgets.md`.
 
 ### When to use it
 
@@ -1380,7 +1397,7 @@ Use a floating widget for a glanceable readout or a small control set the user w
 
 1. **Id and spec** in `src/shared/floatingWidgets.ts`: add the id to `FLOATING_WIDGET_IDS`, an entry in `FLOATING_WIDGET_SPECS` (`defaultSize`, `minSize`, `authority`), and the widget's state and command types with an `is...Command()` guard. Every relay handler validates the id with `isFloatingWidgetId()` and every authority validates a command with its guard, so a new widget needs both.
 2. **Pick the authority**, the ONE window that owns the live state and takes the commands:
-   - `app`: the primary app window, when the state is produced there (the gauge's rate engine).
+   - `app`: the app window that produces the state. The gauge uses the primary window; A Cappella uses the originating voice-session window, retaining its focus and UI preferences.
    - `widget`: the widget's own window, when it owns something that cannot be copied (the media player's media element). A command to a `widget` authority creates its window hidden and is held until the window reports ready.
 
    Add the matching branch to `getAuthorityWindow` in `src/main/index.ts`. The controller itself comes from the `FLOATING_WIDGET_IDS.map(...)` there (`createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`); pass `isEnabled` when the widget belongs to an Encore Feature.
@@ -1388,10 +1405,19 @@ Use a floating widget for a glanceable readout or a small control set the user w
 3. **Sync the state** with the helpers in `src/renderer/utils/windowStoreMirror.ts`:
    - Authority: `publishStoreState(id, store, select)` publishes a plain-JSON selection now and on every change (shallow-compared, at most one publish per 100ms), and `onWidgetCommand(id, handler)` answers commands.
    - Replica: `mirrorStoreState(id, store, apply)` seeds from the latest published state and applies each snapshot. It never publishes back.
-   - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
-4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape closes), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
+   - Either side acts through `sendWidgetCommand(id, command)`. When a replica's callers already use store actions (the media player), forward them through ONE wrapper over the action list (`installMediaPlaybackReplica()` in `src/renderer/stores/mediaPlaybackReplica.ts`), never per-action code. Call forwarded actions from event handlers explicitly (`onClick={() => requestToggle()}`): passing the action directly forwards the React event, which IPC cannot serialize. IDs and timestamps are made by the authority only, and only the authority writes persisted state.
+4. **The body** goes in `src/renderer/floatingWidget/`: a component that draws inside `<FloatingWidgetFrame>` (title strip as the OS drag region, X control, Escape calls `onClose` unless `onEscape` is supplied), registered in `WIDGET_BODIES` in `FloatingWidgetRoot.tsx`. The media player uses `onEscape` to minimize while X stops playback; its Minus button also minimizes. Share the drawing with the in-app card (the gauge's `ThroughputGaugeBody`) rather than forking it. A replica body's X sends a command (the gauge's `hide`), so the authority's latch and the window never disagree.
 5. **Branch the host on `floatingWidgetsAvailable()`** (`src/renderer/utils/floatingWidgetMode.ts`): true drives the window (`window.maestro.floatingWidgets.show/hide` from the authority's placement, a three-state value, not a boolean) and renders no in-app card; false renders the in-app card exactly as before. The browser build (`isWebDesktop()`) cannot open windows, so the in-app card is the fallback and must keep working. `ThroughputGaugeHost` and `MediaPlaybackHost` are the two references.
 6. **CLI parity:** the existing verbs must still reach the widget through the store (the window follows the store, not the other way round). A status read reports the window bounds through `floatingWidgets.getBounds(id)` (`throughput-gauge status` does).
+
+A Cappella registers `acappella-voice` with an app authority. `VoiceHud` publishes the shared
+`VoiceSessionProjection` and voice UI preferences; `VoiceWidget` mirrors them and draws the same
+HUD body inside `FloatingWidgetFrame`. Controls, including mode changes and transcript route
+chips, return as validated `VoiceWidgetCommand` messages. The main-process session and hidden
+audio host stay in place. Minimize hides the window and keeps the session; X or Escape ends the
+session. Ownership changes hide the previous HUD, and `canControlVisibility` refuses a previous
+owner's late hide after the next owner publishes. `canPublishState` drops trailing snapshots from the old owner. Quick Chat keeps its own voice controls.
+The explicit developer harness remains an in-app debugging surface.
 
 ### Rules
 
@@ -1981,6 +2007,10 @@ Two things to know before touching it:
   list rather than going through the shell. Miss it on a new direct consumer and
   the markers silently go back to rendering as nothing on that surface only.
 
+A standalone gate, halt, or marker with a detail sentence is a full-width banner,
+including the chat's "Only you can answer". A marker inside a task line and a
+valid model hint stay compact pills.
+
 The pill shows STATUS (`live` / `spent` / `invalid`), not presence: a gate above
 an unchecked task and one above a checked task differ by a character in the
 source, and only the first stops the run. Status resolution lives in
@@ -2459,37 +2489,38 @@ Escape ordering is the host's call. On a layer-stack modal, delegate to `closeIf
 
 ## Left Bar Status Strip
 
-Achievements, the web interface switch, and agent modals are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, words go in the tooltip, and an idle icon is dimmed, never removed, so nothing shifts. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of the three in its header.
+Achievements, the web interface switch, agent modals, and the Cue decision shield are one `statusIcons` element in `SessionList.tsx`. The open Left Bar draws it first in the header's indicator band. The 64px rail has no room there, so it draws the same icons in the same order in a strip under its header (`data-testid="left-bar-status-strip"`). Each is one icon (`HEADER_ICON_CLASS` in the header, an equal `STATUS_CELL_CLASS` cell in the strip): state is color plus `<CornerCountBadge>`, and words go in the tooltip. Achievements and the web interface are always drawn, dimmed when idle. The robot and the shield are drawn only while something waits for the user. Lucide art fills its box unevenly, so each icon has its own box size and `strokeWidth` that draw all of them about 12px tall with one line weight: match that when you add one, do not default to `w-4 h-4`. The strip takes the tab bar's height from `TAB_BAR_HEIGHT_CSS_VAR` (`src/renderer/hooks/ui/useTabBarHeight.ts`), so their bottom lines meet. Studio has no strip and draws its own form of them in its header.
 
-**The trophy yields first.** When the icons do not fit (a narrow header after the wordmark is gone, or a rail whose icons grew with the root size), `showTrophy` drops achievements and keeps the other two. The hamburger menu still opens About.
+**The trophy yields first.** When the icons do not fit a header whose wordmark is already gone, `useSidebarHeaderForm()` drops achievements and keeps the others. The hamburger menu still opens About. The rail has room for three icons, so achievements yield there too while the web interface, robot, and shield are all drawn. Its icons stop growing at the width of their cell.
 
 ## Left Bar Header Width Gates
 
 The Left Bar header is a single row that neither wraps nor scrolls, and the user can drag the sidebar down to 256px. Every control added to it (the now-playing pill, the docked gauge, the bell) takes room from a fixed budget, so the row needs a declared yield order rather than whatever CSS happens to shrink first.
 
-**The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
+**The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
-**The MAESTRO wordmark is drawn in full or not at all.** It used to carry `truncate`, which rendered the brand as "MAE..." on a narrow sidebar. A clipped brand reads as a rendering bug, not as a deliberate space saving, so `SessionList` gates it on a width instead:
+Voice has no header control. A Cappella lives at the foot of the Left Bar: in the expanded Left Bar, `VoiceDockButton` is the on/off microphone in the footer beside New Agent (shaped like the unread bell), and `VoiceDock` is a small voice panel above the footer only while a session runs (a centred microphone in a `VoiceLevelHalo` that also shuts and reopens the floor, the state and scope, the Tab / Agent / Conductor switch, and two corner controls: voice settings and expand to the full HUD); on the collapsed rail, `VoiceDock collapsed` is the glyph toggle above the expand button.
 
-```ts
-const showWordmark =
-	leftSidebarWidthState >=
-	WORDMARK_MIN_WIDTH + livePillReserve + headerBadgeWidth + nowPlayingReserve; // livePillReserve is 0 outside Studio
-```
+**The yield order is fixed, and MAESTRO is the last label to go.** `useSidebarHeaderForm()` (`src/renderer/components/SessionList/useSidebarHeaderForm.ts`) lists the forms the row steps through:
 
-The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
+1. Every label shown.
+2. The now-playing filename drops.
+3. The LIVE / OFFLINE text drops. The radio icon and its color still tell the state. Only Studio has this label; elsewhere the switch is a plain icon.
+4. The wordmark drops. The LIVE text returns when the space it left is enough.
+5. Icons only.
+6. The trophy drops.
 
-**The now-playing pill is the row's shrink target of last resort.** Something has to yield, and the filename inside that pill is the only thing in the row that can be clipped without looking broken. The filename is the ONLY thing that yields, and the pill must never shrink past its own transport. So the pill is NOT `min-w-0` and NOT `overflow-hidden` (that pair let a squeezed band shrink it below its buttons and clip the restore button in half); it keeps its automatic minimum, and that minimum is exactly the transport, because the toggle is a grid whose label track is `minmax(0, max-content)`. The label takes its natural width when there is room and contributes nothing to the pill's min-content. The toggle itself stays free of `min-w-0` too, or the glyph spills over the divider. Without the pill's clip, the hover backgrounds carry their own corner radius so they do not square off its rounded ends.
+A label is drawn whole or not at all. "MAE..." reads as a rendering bug, not as a space saving. The wand button stays at every width, so the header never loses its identity or its switch-agent affordance.
 
-**Reserves built from rem units scale with the root.** Studio's trophy badge and the now-playing pill are padding and icon boxes with no label to measure, so `useHeaderTextDelta().remScale` (root size over the 14px baseline, floored at 1) multiplies `HEADER_BADGE_WIDTH` and both now-playing reserves. Without it a larger root drew both wider than the header had reserved.
+**The fit is measured, never predicted.** The hook runs `useFittingStep()` on the element that holds the identity and indicator zones. The header used to add up pixel reserves for each control and correct them for the font. Those reserves held room for the widest label in every state, so the wordmark vanished from a header that still had space for it.
 
 Three rules for adding a control here:
 
-- **Reserve for the form the control is actually in, not its widest form.** The now-playing pill sheds its filename below `NOW_PLAYING_LABEL_MIN_WIDTH`, so `NOW_PLAYING_COMPACT_RESERVE` and `NOW_PLAYING_LABEL_RESERVE` are separate numbers. Reserving the wide figure at every width hides the wordmark to make room for a pill that is no longer that wide.
-- **Ask the store whether the control is on screen, once.** `selectNowPlayingVisible` in `mediaPlaybackStore` answers that for the pill, and both the pill and the header's reserve read it. Two copies of "is it visible" is how a width reserve ends up describing a header nobody is looking at.
-- **Charge a reserve only against what is still drawn.** A control that competes with the wordmark stops competing the moment the wordmark drops out; keeping its cost in a downstream threshold spends room nothing is occupying.
+- **Nothing in the row shrinks.** The band has no `min-w-0` and each control keeps its full width. Too much content must overflow the measured element, because that overflow is the signal.
+- **Add what changes its width to the content key** in `SessionList` (shown or hidden, its count, its text). The remembered widths are stale without it.
+- **Keep an `absolute` dropdown out of the measured element.** It counts as overflow and drops every label while it is open. The hamburger sits outside for this reason, and the notification list is portalled.
 
-Testing this drives `leftSidebarWidth` in `useSettingsStore` directly; jsdom measures nothing, so a real-layout test is not available. Assert the wordmark's ABSENCE at narrow widths, not that `truncate` is gone - the latter passes on a wordmark that still renders clipped.
+jsdom has no layout, so the test (`useSidebarHeaderForm.test.tsx`) supplies the row's widths and asserts the order.
 
 ---
 
@@ -2813,46 +2844,176 @@ Column widths are explicit state seeded from each column's type, not measured. M
 | Record view       | `src/renderer/components/ui/RecordDetailModal.tsx`                                                          |
 | Parquet viewer    | `src/renderer/components/ParquetViewer/`                                                                    |
 
-## Commonly-reimplemented functions: modals, notifications, keyboard, and layout hooks
+## Commonly-reimplemented functions: UI components, notifications, modals, markdown, layout, keyboard shortcuts, theatre surfaces, settings forms and Sketch Book
 
-These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Formatting, IDs, and pricing
+
+- **One-time announcement of major news:** `ACTIVE_ANNOUNCEMENT` in `src/renderer/constants/oneTimeAnnouncement.ts` (null = dormant), drawn by `<OneTimeAnnouncementModal>`.
+- **The text of a group's pill:** `groupBadgeLabel(group)`, `GROUP_SHORT_LABEL_MAX_LENGTH` in `src/shared/formatters.ts`; `<GroupPill>` in `src/renderer/components/ui/GroupPill.tsx`; `withGroupShortLabel()` in `src/shared/groupAgentDefaults.ts` (never `abbreviateGroupName(group.name)` directly)
+
+#### Composer, queue, and transcript
+
+- **The label above a form field:** `<FormFieldLabel theme htmlFor?>` in `src/renderer/components/ui/FormFieldLabel.tsx`
 
 #### Notifications, modals, and surfaces
 
-- **Toast notifications:** `notifyToast({ color, title, message, dismissible?, actions?, showWhenToastsOff? })` in `src/renderer/stores/notificationStore.ts` (async results, errors, sticky messages)
+- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
+- **Chatting with a document:** `sendDocumentChatMessage()` / `resetDocumentChat()` / `popOutDocumentChat()` / `readDocumentChatView()` in `src/renderer/services/documentChat.ts`, bound to the panel by `useDocumentChat()` and drawn by `components/DocumentChat/`
+- **Open in Default App / Reveal in Finder from any client:** `openFileForUser()`, `openFileForUserLabel()`, `canRevealOnHost()`, `hostShellAvailable()` in `src/renderer/services/hostShell.ts` (never `shell.openPath` / `showItemInFolder` directly)
 - **Whether in-app toasts are on:** `areToastsEnabled()`, `TOAST_DURATION_OFF`, `resolveEnabledToastDuration()` in `src/shared/toastDuration.ts`; `setToastsEnabled()` (settings store), `toggleInAppToasts()` in `src/renderer/services/inAppToasts.ts` (never compare against `-1`)
 - **What a toast click does:** `ToastClickAction` + `parseToastClickAction()` in `src/shared/toastClickAction.ts`, dispatched by `dispatchToastClickAction()` in `src/renderer/services/toastClickActions.ts`
 - **Toast history / unread state:** `history`, `markNotificationRead()`, `selectUnreadNotificationCount()` in `src/renderer/stores/notificationStore.ts`; `<NotificationCenter>`, `<NotificationCenterHost>` in `src/renderer/components/NotificationCenter.tsx`
-- **Center flash (rapid acks):** `notifyCenterFlash()` in `src/renderer/stores/centerFlashStore.ts`; `flashCopiedToClipboard()` in `src/renderer/utils/flashCopiedToClipboard.ts` (momentary acks; never a Toast for clipboard)
 - **A copy button's "Copied" checkmark:** `useCopiedFeedback()`, `COPIED_FEEDBACK_MS` in `src/renderer/hooks/ui/useCopiedFeedback.ts`
 - **Keeping toasts off a surface the user works in:** `useToastAvoidZone()`, `toastBottomInset()` in `src/renderer/hooks/ui/useToastAvoidZone.ts`
 - **Opening a modal / dashboard by name:** `UI_SURFACES`, `resolveUiSurface()` in `src/shared/uiSurfaces.ts`, dispatched by `openUiSurface()` in `src/renderer/utils/openUiSurface.ts`
 - **Whether a modal takes the window over:** `DESTINATION_MODALS`, `registerExternalDestination()` in `src/renderer/stores/modalStore.ts`
 - **Opening a modal from inside Settings:** `launchFromSettings(open)` in `src/renderer/utils/launchFromSettings.ts`
 - **Covering every window with the Curtains (close, raise, key guard):** `closeCurtains()`, `openCurtains()`, `toggleCurtains()`, `installCurtainsKeyGuard()` in `src/renderer/services/curtains.ts`; `createCurtainsController()` in `src/main/curtains.ts`; `curtainsAudienceLine()` in `src/shared/curtains.ts`
-- **Modal layer and its Tab trap:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate); `trapTabKey()` in `src/renderer/utils/focusTrap.ts`
 - **A modal whose save can be refused (it closes only on a save that landed):** `useModalSave()`, `MODAL_SAVE_CHANGED_REASON` in `src/renderer/hooks/ui/useModalSave.ts`; `<ModalSaveError>` in `src/renderer/components/ui/ModalSaveError.tsx`; `ModalSaveOutcome` in `src/renderer/types/index.ts`
 - **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`
-- **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`
 - **The header of a modal the user works in (large title, ESC pill):** `headerVariant="surface"` on `<Modal>` in `src/renderer/components/ui/Modal.tsx`
 - **A modal default sized to the screen:** `viewportModalSize({ width, height })` in `src/renderer/utils/modalSizing.ts`
 - **A widget that floats over the whole desktop:** `createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`, `publishStoreState()` / `mirrorStoreState()` in `src/renderer/utils/windowStoreMirror.ts`, `floatingWidgetsAvailable()` in `src/renderer/utils/floatingWidgetMode.ts`
 - **Which macOS spaces a floating window appears in:** `followSpacesWhenSummoned(win)` in `src/main/utils/summoned-spaces.ts`
 - **Audio/video playback:** media NEVER becomes a tab: `handleOpenFileTab()` in `src/renderer/hooks/tabs/internal/useFilePreviewTabHandlers.ts` diverts it to `useMediaPlaybackStore` and the one `FloatingMediaPlayer`; `file://` links go through `openFileUrl()` in `src/renderer/utils/openFileUrl.ts`
 - **Opening an agent's file from a surface with no file handler:** `openAgentFile()`, `openAgentFileInMainWindow()` in `src/renderer/services/openAgentFile.ts`
-- **Opening a clicked link:** `openUrl(url, { ctrlKey })` in `src/renderer/utils/openUrl.ts`, over `parseUrlRoutingHint()` / `isWebUrl()` / `stripUrlRoutingHint()` in `src/shared/urlRoutingHint.ts`
 - **Right-click menu on an image:** already app-wide via `<ImageContextMenuHost>` in `src/renderer/components/ImageContextMenuHost.tsx`; opt a surface out with `data-no-image-menu`
 - **Saving generated image bytes to disk:** `saveImageDataUrlToDisk()`, `saveImageElementToDisk()`, `saveImageToProject()` in `src/renderer/utils/imageExport.ts`
-- **The achievement share card image:** `renderAchievementShareImage()` in `src/renderer/utils/achievementShareImage.ts`; `resolveAchievementCardBackground()` in `src/shared/achievementCardBackgrounds.ts`; `copyAchievementShareImage()`, `saveAchievementShareImage()` in `src/renderer/services/achievementShare.ts`
 - **Reading a pasted or dropped image (or any Blob) as a data URL:** `readBlobAsDataUrl()`, `imageFilesIn()`, `downscaleImageDataUrl()` in `src/renderer/utils/imageData.ts`
 - **Screenshotting a surface exactly as it is painted:** `window.maestro.shell.capturePage(rect?)` (preload `src/main/preload/system.ts`, handler in `src/main/ipc/handlers/system.ts`)
 - **Loading an image for canvas compositing:** `loadImageElement(src)` in `src/renderer/utils/loadImage.ts`
-- **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `measureTextWidth.ts`
+- **Wrapping or fitting text on a canvas:** `wrapCanvasText()`, `fitCanvasText()` in `src/renderer/utils/canvasText.ts`; SVG `<text>`: `fitTextToWidth()` in `src/renderer/utils/measureTextWidth.ts`
 - **Pan and zoom a diagram or image:** `usePanZoom()` in `src/renderer/hooks/ui/usePanZoom.ts`; viewer `openZoomViewer()` in `src/renderer/components/ZoomViewer/zoomViewerStore.ts`; a lightbox's `<LightboxImage>` in `src/renderer/components/ui/LightboxImage.tsx`
 - **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
 - **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource()`, `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`; per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`
 - **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
 - **The message of a rejected IPC call:** `ipcErrorMessage(error, fallback?)` in `src/shared/serializeError.ts` (renderer compatibility export in `src/renderer/utils/ipcErrorMessage.ts`)
+
+#### UI components and widgets
+
+- **A slow decorative loop that must not keep the GPU awake:** `useMotionClock(ref, active)` in `src/renderer/hooks/ui/useMotionClock.ts`, over `followMotionClock()` in `src/renderer/utils/motionClock.ts`
+- **An empty state on a work surface (icon, never a painting):** `<EmptyStatePlaceholder>` in `src/renderer/components/ui/EmptyStatePlaceholder.tsx`
+- **The gold ornate frame at any size:** `<GiltFrame>`, `<GiltFrameBorder>` in `src/renderer/components/ui/GiltFrame.tsx`; on a modal, `<Modal frame>`; on a canvas, `paintGiltFrame()`, `giltFrameLayout()` in `src/renderer/utils/giltFrameCanvas.ts`
+- **A modal hung in the gilt frame under the velvet bar (a theatre surface):** `<TheatreModal>`, `<TheatreModalBar>` in `src/renderer/components/ui/TheatreModal.tsx`; `theatreModalDefaultSize()` in `src/renderer/components/ui/theatreModalSize.ts`
+- **The house's cream admission ticket (stub, rows, a rule at the foot):** `<TheatreTicket>`, `<TheatreTicketRow>`, `<TheatreTicketHeading>`, `<TheatreTicketLine>` in `src/renderer/components/ui/TheatreTicket.tsx`
+- **The house's velvet and gilt buttons:** `<TheatreButton tone>` in `src/renderer/components/ui/TheatreButton.tsx`
+- **A celebration dressed as an Opening Night playbill:** `playbill` on `<CelebrationOverlay>`, `<PlaybillProgramme>`, `<PlaybillActions>` in `src/renderer/components/ui/CelebrationPlaybill.tsx`
+- **The runmaestro.ai bulb marquee (chasing bulbs, crest, sway):** `<MarqueeSign>`, `layoutMarqueeBulbs()` in `src/renderer/components/ui/MarqueeSign.tsx`
+- **Theatre colours (velvet, gold, ticket stock):** `THEATRE_COLORS`, `theatreGoldOn(bg)` in `src/renderer/utils/theatrePalette.ts`
+- **A conductor level's portrait (painting, or the silhouette fallback):** `<ConductorPortrait>` in `src/renderer/components/ConductorPortrait.tsx`, `getConductorPortraitSrc()` in `src/renderer/utils/conductorPortraits.ts`
+- **The title band at the top of a right-click menu:** `<ContextMenuHeader>`, `contextMenuHeaderForeground()`, `contextMenuIconStyle()` in `src/renderer/components/ui/ContextMenuHeader.tsx`
+- **Tabs across the top of a modal:** `<ModalTabStrip>`, `useModalTabs()`, `useModalTabCycling()`, `tabPanelProps()` in `src/renderer/components/ui/ModalTabStrip.tsx`
+- **A free-text setting in a Settings card:** `<FieldSettingRow>` in `src/renderer/components/Settings/primitives/FieldSettingRow.tsx`; `density="compact"` on `<FormInput>` in `src/renderer/components/ui/FormInput.tsx`
+- **A Settings card of several settings (dividers, facts, buttons):** `divided` on `<SectionCard>` in `src/renderer/components/Settings/primitives/SectionCard.tsx`; `<CardFacts>`, `<CardButton>`, `SOURCE_COLUMN_CLASS` in `src/renderer/components/Settings/tabs/LocalModelsTab/`
+- **Compact chat presentation:** `<ChatComposerSurface>`, `<ChatSendButton>`, `<ChatUserMessage>`, `<ChatTooltip>`, `<ChatIconButton>`, `<ChatThinkingButton>` in `src/renderer/components/ui/ChatSurface.tsx`
+- **Live chat progress:** `<ChatWorkingLine>` in `src/renderer/components/ui/ChatWorkingLine.tsx`
+- **Compact chat image drafts:** `useChatImageDraft()` in `src/renderer/hooks/input/useChatImageDraft.ts`
+- **The agent settings form (tabs and panels):** `buildAgentSettingsTabs()`, `firstTabWithError()`, `AGENT_SETTINGS_FIELD_TAB`, `isModelConfigOption()`, `<AgentProviderSelect>`, `<GeneralTab>` / `<ProviderTab>` / `<ModelsTab>` / `<PeersTab>` / `<SshTab>` in `src/renderer/components/AgentSettings/`
+- **The tabs of the agent settings form (ids and labels):** `AGENT_SETTINGS_TAB_IDS`, `AGENT_SETTINGS_TAB_LABELS`, `AgentSettingsTabId` in `src/shared/agentSettingsTabs.ts`; `AGENT_SETTINGS_SURFACE_TABS` in `src/shared/uiSurfaces.ts`
+- **A group's defaults for new agents:** `withGroupDefaults()` in `src/shared/groupAgentDefaults.ts`; `buildGroupDefaults()`, `groupDefaultsToForm()` in `src/renderer/components/GroupSettingsModal/groupDefaultsForm.ts` (copy-at-create; never read at spawn)
+- **Publishing a group's defaults to its existing agents:** `diffGroupDefaults()`, `applyGroupDefaultsToSession()`, `PUBLISHABLE_KEYS`, `directGroupMembers()` in `src/shared/groupAgentDefaults.ts`; `publishGroupDefaults()`, `undoGroupDefaultsPublish()` in `src/renderer/services/groupDefaultsPublish.ts`
+- **Seeding a new agent from its group's defaults:** `resolveGroupDefaultsSeed()`, `groupDefaultsCreateExtras()` in `src/shared/groupAgentDefaults.ts`; `applySeededTokenProxy()` in `src/renderer/services/groupDefaultsPublish.ts`; `<GroupSeedBanner>` in `src/renderer/components/NewInstanceModal/GroupSeedBanner.tsx`
+- **Seeding a create from outside the dialog (CLI):** `seedRemoteCreate()`, `seedableGroup()` in `src/renderer/services/groupSeededCreate.ts`; `groupDefaultsCreateFields()`, `GroupSeededCreateReport` in `src/shared/groupAgentDefaults.ts`
+- **Reading and describing a group's Group Settings in a CLI verb:** `readGroupSettingsFlags()`, `groupSettingsBlocker()`, `describeGroupSettings()`, `verifyPersistedGroupSettings()` in `src/cli/services/group-settings.ts`
+- **Writing a group's Group Settings from outside the dialog (CLI):** `applyRemoteGroupSettings()` in `src/renderer/services/groupSettingsRemote.ts`; `applyGroupDefaultsPatch()` in `src/renderer/components/GroupSettingsModal/groupDefaultsPatch.ts`; `src/shared/groupSettingsUpdate.ts`
+- **Writing the group list to disk and waiting for it (before answering a remote caller):** `flushGroupsToDisk(groups)` in `src/renderer/services/groupPersistence.ts`
+- **A group's Onboarding and Offboarding prompts (lifecycle hooks):** `firingLifecycleHook()`, `groupLifecycleProblem()`, `applyGroupLifecyclePatch()` in `src/shared/groupLifecycle.ts`; `startGroupOnboarding()`, `offboardBeforeRemoval()`, `runGroupLifecycleNow()` in `src/renderer/services/groupLifecycle.ts`
+- **Agent settings the dialog and `update-agent` both write (resilience, auto reset, keep-alive, extra directories, parked env):** `applyAgentConfigExtras()`, `parseAdditionalDirFlag()`, `AGENT_SWITCH_KEYS`, `AGENT_CONFIG_EXTRA_KEYS` in `src/shared/agentConfigExtras.ts`
+- **Editing an agent's env vars:** `<AgentEnvVarsSection>` in `src/renderer/components/shared/AgentEnvVarsSection.tsx`; `hideEnvVars` on `<AgentConfigPanel>` when it is mounted elsewhere; `agentEnvVarHandlers()` beside it
+- **Editing an agent's peer grants:** `<PeerAgentsSection>` in `src/renderer/components/shared/PeerAgentsSection.tsx`, fed by `usePeerFleet(groupId)` in `src/renderer/hooks/agent/usePeerFleet.ts`; `PeerGrants`, `PEER_GRANT_FIELDS`, `peerGrantAccessMap()`, `withPeerGrant()` in `src/shared/peerAgents.ts`
+- **Graphing a set of documents rather than one:** `BuildOptions.scopeFiles` / `scopeDirectory` in `src/renderer/components/DocumentGraph/graphDataBuilder.ts`, opened via `openGraphScope()` in `fileExplorerStore.ts`
+- **Sizing a Document Graph node:** `calculateNodeWidth()`, `calculateNodeHeight()` in `src/renderer/components/DocumentGraph/mindMapLayouts.ts` (never the `NODE_WIDTH` constant)
+- **Filtering the Git Log:** `gitLogSearchTerms()`, `matchesGitLogTerms()` in `src/renderer/utils/gitLogSearch.ts`; `contractGitGraphNodes()` in `src/renderer/utils/gitGraphLayout.ts`
+- **Layout and navigation for the Git Log graph:** `buildGitGraphCore()`, `computeGitGraphGeometry()`, `stepGitGraphVertical()`, `stepGitGraphHorizontal()` and siblings in `src/renderer/utils/gitGraphLayout.ts`
+- **The red X that removes a staged attachment (image tile, Design Mode chip):** `<RemoveBadgeButton>` in `src/renderer/components/ui/RemoveBadgeButton.tsx`
+- **A pulsing placeholder bar while content loads:** `<SkeletonBox>` in `src/renderer/components/ui/SkeletonBox.tsx`
+- **A countdown to something that happens on its own (send, retry, reload):** `<CountdownBar>`, `<CountdownRing>` in `src/renderer/components/ui/CountdownBar.tsx`, `useCountdown()` in `src/renderer/hooks/ui/useCountdown.ts`
+- **"How this works" text for a surface:** `<HelpHoverIcon>` in `src/renderer/components/ui/HelpHoverIcon.tsx`
+- **The computer a terminal's shell is on:** `<TerminalComputerBadge>` in `src/renderer/components/ui/TerminalComputerBadge.tsx`, `terminalTabComputer()` in `src/renderer/utils/terminalTabHelpers.ts`
+- **A round count on an icon's corner:** `<CornerCountBadge>` in `src/renderer/components/ui/CornerCountBadge.tsx`
+- **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`
+- **Maestro's outward links (website, Discord, docs, swag shop, privacy):** `MAESTRO_LINKS`, `DiscordIcon` in `src/renderer/components/ui/MaestroLinks.tsx`
+- **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>`, `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`
+- **A status dot that shows live activity (busy, connecting, retrying):** `activeStatusHalo()` in `src/renderer/utils/theme.tsx`
+- **A title that opens a body, closed by default:** `<Disclosure>` in `src/renderer/components/ui/Disclosure.tsx`
+- **A labeled action button in a panel header:** `<HeaderActionButton>` (`iconOnlyOnPhone`) in `src/renderer/components/ui/HeaderActionButton.tsx`
+- **Where text sits inside a `<textarea>` / `<input>` (mirror measurement):** `measureFieldRanges()`, `copyMirroredStyles()`, `MIRRORED_STYLE_PROPS` in `src/renderer/utils/textFieldMirror.ts`.
+- **Cmd+D / Cmd+Shift+D multi-occurrence editing:** `findOccurrence()`, `planMultiRangeEdit()`, `wordRangeAt()` in `src/renderer/utils/occurrenceSelection.ts`; `installTextFieldMultiSelection()` in `src/renderer/services/textFieldMultiSelection.ts`; `matchesModChord()` in `src/renderer/utils/modChord.ts`
+- **The summary strip above a data preview:** `<DataSummaryStrip>`, `<DataSummaryCount>`, `<DataSummaryFacts>` in `src/renderer/components/ui/DataSummaryStrip.tsx`
+- **A text box that narrows a list:** `<FilterInput>` in `src/renderer/components/ui/FilterInput.tsx`
+- **A themed check box (with a mixed state):** `<Checkbox>` in `src/renderer/components/ui/Checkbox.tsx`
+- **Radio or checkbox rows with a description:** `<RadioGroup>`, `<CheckboxGroup>` in `src/renderer/components/ui/RadioGroup.tsx`
+- **Segmented toolbar (sort/filter pill bar):** `<SegmentedControl>` in `src/renderer/components/ui/SegmentedControl.tsx`
+- **Paginating a list already in memory:** `usePagination()` in `src/renderer/hooks/ui/usePagination.ts`, `<Pager>` in `src/renderer/components/ui/Pager.tsx` (not `useHistoryPagination`)
+- **Sortable table header:** `<SortableTh>` in `src/renderer/components/ui/SortableTh.tsx` + `useTableSort()` in `src/renderer/hooks/ui/useTableSort.ts`
+- **A list of editable `key = value` pairs:** `<KeyValueRows>` in `src/renderer/components/ui/KeyValueRows.tsx`, with `recordToKeyValueRows()` / `keyValueRowsToRecords()` beside it
+- **Switching a `key = value` entry off without deleting it:** `splitParkedEntries()` / `setKeysParked()` / `parkedPairKeys()` in `src/shared/parkedRecords.ts`
+- **Record view for one table row:** `<RecordDetailModal>` in `src/renderer/components/ui/RecordDetailModal.tsx`
+- **A virtualized grid over rows an engine pages in:** `<DataGrid>`, `dataGridColumnWidth()`, `nextDataGridSort()` in `src/renderer/components/ui/DataGrid.tsx`
+- **A field that picks one of a provider's models (or takes a typed id):** `<ModelTextInput>` in `src/renderer/components/shared/AgentConfigPanel.tsx`, fed by `useAgentModelEffortOptions()` in `src/renderer/hooks/agent/useAgentModelEffortOptions.ts`
+- **A dropdown that picks one of many options by typing (filterable select):** `<FilterableSelect>` in `src/renderer/components/ui/FilterableSelect.tsx`
+- **A filter-expression box over a data viewer (Parquet, SQLite):** `<FilterExpressionBar>` in `src/renderer/components/ui/FilterExpressionBar.tsx`, `quoteFilterColumnName()` in `src/shared/parquet/filterExpression.ts`
+- **Auto Run run and task totals:** `computeAutoRunMetrics()` in `src/shared/autoRunMetrics.ts`
+- **A label that must not truncate:** `useOptionalLabelFits(rowRef)`, `useOptionalContentFits(ref, { axis })`, `useFittingStep(rowRef, { steps })` in `src/renderer/hooks/ui/useOptionalLabelFits.ts`
+- **A button label that must never wrap (swap to a short label):** `<FittingLabel>` in `src/renderer/components/ui/FittingLabel.tsx`
+- **A line of text that scrolls sideways when it does not fit:** `<ScrollingText>` in `src/renderer/components/ui/ScrollingText.tsx`
+- **A Settings section the search can show inline:** `GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS` in each tab's `sections.tsx`, `findSettingsSection(settingId)` in `src/renderer/components/Settings/settingsSections.ts`
+- **Adding a control to the Left Bar header:** fixed icons go in `statusIcons`, others in the CENTER band and the wordmark is the last label to drop (`useSidebarHeaderForm()` in `src/renderer/components/SessionList/useSidebarHeaderForm.ts`)
+- **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`
+- **Whether a string is a CSS color (lenient, or safe to write raw into CSS text):** `isValidCssColor()`, `isStrictCssColor()`, `strictCssColors()` in `src/shared/cssColor.ts`
+- **Naming the OS file manager in copy:** `getFileManagerName()`, `fileManagerName()`, `getRevealLabel()`, `getOpenInLabel()` in `src/renderer/utils/platformUtils.ts`
+- **Rendering raw terminal output (ANSI):** `useAnsiConverter(theme)` in `src/renderer/hooks/ui/useAnsiConverter.ts`, then `getCachedAnsiHtml()` in `src/renderer/utils/textProcessing.ts`
+- **Previewing a parquet file:** `<ParquetViewer>` in `src/renderer/components/ParquetViewer/`, over the main-process engine in `src/main/parquet/` and the shared filter language in `src/shared/parquet/`
+
+#### Markdown, text, and fonts
+
+- **A unified diff of two texts already in memory:** `<TextDiff theme before after>` in `src/renderer/components/ui/TextDiff.tsx`, over `buildSyntheticGitDiff()` / `parseGitDiff()` in `src/renderer/utils/gitDiffParser.ts`
+- **Markdown to plain text (list rows, previews):** `stripMarkdown()`, `flattenMarkdownTables()` in `src/shared/markdown.ts`
+- **Clickable task checkboxes in rendered markdown:** `toggleTaskCheckboxAtLine()` in `src/renderer/utils/markdownTasks.ts`, `rehypeSourceLine` in `src/renderer/components/Markdown/rehypeSourceLine.ts`, `onTaskToggle` on `createMarkdownComponents()`
+- **Closing an AI tab of any agent, the way a click does:** `closeAiTabInSession(sessionId, tabId, endWizard?)` in `src/renderer/services/aiTabClose.ts` (snapshot before close, closed-tab history, wizard handling; do not re-inline the sequence)
+- **Naming a snoozed tab from either process:** `snoozedEntryLabel()`, `clampSnoozeLabel()` in `src/shared/snooze.ts` (renderer `getSnoozedTabLabel()` delegates)
+- **Replacing a selection in a string:** `insertTextAtSelection()` in `src/renderer/utils/textSelectionEdit.ts`
+- **A pane that reads and edits a markdown document:** the File Preview stack, never a bare `<textarea>`: `<Markdown preset="document">` to read, `<MarkdownEditor>` from `src/renderer/components/FilePreview/markdownEditor` to write (`MemoryViewer` is the reference)
+- **Jumping a markdown preview to a heading:** `scrollToHeadingSlug()`, `headingLevelColor()` in `src/renderer/components/FilePreview/shared/headings.ts`
+- **Opening a file AT a heading:** `pendingScrollToHeading` on `handleOpenFileTab()`, consumed by `usePendingHeadingScroll()` in `src/renderer/components/FilePreview/usePendingHeadingScroll.ts`.
+- **Markdown headings and their slugs outside a rendered document:** `scanMarkdownHeadings()`, `headingSlug()`, `findHeadingLine()` in `src/shared/markdownHeadings.ts`.
+- **Which heading the reader is under right now:** `findActiveHeadingSlug()` in `src/renderer/components/FilePreview/shared/headings.ts`
+- **Highlight vs selection in a heading list:** `FilePreviewToc` takes `activeIndex` and keeps its own `selectedIndex`; `-1` is a real value on both
+- **Reaching the open file preview from a modal:** `requestHeadingPalette()`, `HEADING_PALETTE_EVENT` in `src/renderer/services/headingPalette.ts`
+- **Highlighting a search hit:** `highlightMatches()`, `searchMatchRanges()` in `src/renderer/utils/highlightMatches.tsx`
+- **Highlighting a FUZZY hit:** `renderFuzzyHighlight()`, `fuzzyMatchWithIndices()` in `src/renderer/utils/search.ts`
+- **Highlighting a search hit in rendered text (markdown, a transcript):** `collectTextMatchRanges()`, `setNamedHighlight()`, `clearNamedHighlight()`, `supportsNamedHighlights()` in `src/renderer/utils/textHighlight.ts`
+- **Rendering a surface containing `<MarkdownEditor>` in a test:** `markdownEditorModuleMock()` in `src/__tests__/helpers/mockMarkdownEditor.tsx` (CM6 cannot lay itself out in jsdom)
+- **Line numbers beside a `<textarea>`:** `<TextareaLineNumbers>` + `lineNumberGutterMetrics()` in `src/renderer/components/ui/TextareaLineNumbers.tsx`
+- **Font-family fallback chain:** `withMonoFallback()`, `resolveSurfaceFont()`, `MONO_FALLBACK_STACK` in `src/shared/fontStack.ts`
+- **Drawing the MAESTRO wordmark (outlines, never a font):** `<Wordmark>` in `src/renderer/components/ui/Wordmark.tsx`, `wordmarkSvg()`, `layoutWordmark()` in `src/shared/wordmark.ts`
+- **Fixed-pitch font for shell text:** `resolveFixedPitchFontFamily()`, `resolveTerminalFontFamily()`, `isFixedPitchStack()` in `src/renderer/utils/fixedPitchFont.ts`; `useFixedPitchFont()` in `src/renderer/hooks/ui/useFixedPitchFont.ts`
+- **Saving the user's own font setup:** `captureTypographySnapshot()`, `typographySnapshotPatch()`, `typographySnapshotMatches()` in `src/shared/typographySnapshot.ts`; keys from `TYPOGRAPHY_SURFACE_LIST` in `src/shared/typography.ts`
+- **Font zoom on a reading pane:** `useFontScale(storageKey)` in `src/renderer/hooks/ui/useFontScale.ts`, `<FontScaleControl>` in `src/renderer/components/ui/FontScaleControl.tsx`, range math in `src/shared/scaleRange.ts`
+
+#### Keyboard and shortcuts
+
+- **Handing a swallowed keystroke to the main keyboard handler:** `forwardKeyToMainHandler()` in `src/renderer/utils/keyForwarding.ts`
+
+#### Sketch Book
+
+- **Which keys the Sketch Book canvas gives to Maestro:** `isMaestroSketchKey()`, `sketchKeyRemaps()`, `relabelExcalidrawShortcuts()` in `src/renderer/components/SketchBook/sketchKeyboard.ts`, wired by `useSketchKeyboard()`
+- **Loading Excalidraw (Sketch Book):** `loadExcalidraw()`, `loadMermaidToExcalidraw()`, `installExcalidrawAssetPath()` in `src/renderer/components/SketchBook/excalidrawAssets.ts`; fonts copied by `excalidrawAssetsPlugin()` in `scripts/vite-excalidraw-assets.ts`
+- **Sketch Book wire frames and payloads:** `parseServerFrame()`, `buildGuardrailRejected()`, `roomPath()`, `isSketchRoomId()` in `src/shared/sketch/protocol.ts`; `encodePayload()`, `decodePayload()` in `src/shared/sketch/payloads.ts`
+- **Sketch Book end-to-end crypto (room key, AAD, frames, blobs):** `generateRoomKey()`, `importRoomKey()`, `encryptPayload()`, `decryptPayload()`, `encryptPayloadBlob()`, `decryptPayloadBlob()`, `toBase64url()` in `src/shared/sketch/crypto.ts`
+- **Screening what an agent writes to a shared surface (secrets out):** `screenOutbound()`, `OutboundPurpose` in `src/main/sketch/sketch-outbound.ts`, over `redactSecrets()` and `screenForSecrets()`
+- **Sketch Book attribution and the author map:** `stampLocalEdits()`, `nextElementAuthorship()`, `sketchTextHash()`, `describeSketchActor()` in `src/shared/sketch/attribution.ts`; live sessions in `useSketchSessionStore` (`src/renderer/stores/sketchSessionStore.ts`)
+- **Sketch Book from the CLI and the window hop:** `newSketch()`, `openSketch()`, `readSketch()`, `exportSketch()` in `src/main/sketch/sketch-service.ts`; `requestSketchRenderer()` in `src/main/sketch/sketch-renderer-bridge.ts`; `summarizeSketchScene()` in `src/shared/sketch/commands.ts`
+- **Sketch Book bot turns (the Sketch tab, prompt, reply cap):** `createSketchBotTurns()`, `runSketchBotTurn` in `src/renderer/services/sketchBotTurns.ts`; `buildSketchBotPrompt()`, `capSketchBotReply()` in `src/shared/sketch/bot-turn.ts`; `createSketchBotTurnService()` in `src/main/sketch/sketch-bot-turns.ts`
+- **Sketch Book `@bot` decisions (approval chip, escalation, CLI):** `visibleSketchApprovals()` in `src/shared/sketch/bot-requests.ts`; `approveSketchBotRequest()`, `sendSketchConductorChat()` in `src/renderer/services/sketchBotRelay.ts`; `canEscalateSketchMessage()` in `src/renderer/stores/sketchSessionStore.ts`
+- **Sketch Book B2 policy (who may ask the bot):** `reduceSketchBotPolicyToggle()`, `sketchB2TrustWarning()`, `sketchBotPolicyDemotion()` in `src/shared/sketch/bot-policy.ts`; `getSketchBotPolicy()` in `src/main/sketch/sketch-bot-policy.ts`; `applySketchBotPolicy()` in `src/renderer/services/sketchBotPolicy.ts`
+- **Sketch Book restricted turn posture:** `sketchRestrictedPostureBlocker()`, `sketchRestrictedReadOnlyArgs()`, `SKETCH_RESTRICTED_RECIPES` in `src/shared/sketch/restricted-posture.ts`; `resolveSketchRestrictedLaunch()` in `src/main/sketch/sketch-restricted-launch.ts`
+- **Sketch Book cloud screening consent (G2, G3):** `sketchCloudScreeningDisclosure()`, `sketchCloudEngineWhere()` in `src/shared/sketch/cloud-consent.ts`; `getSketchCloudConsent()` in `src/main/sketch/sketch-cloud-consent.ts`; `<CloudScreeningConsentHost>` in `src/renderer/components/SketchBook/`
+- **Sketch Book room screening badge and Y4 banner:** `sketchScreeningBadgeLabel()`, `sketchScreenOutageBanner()` in `src/shared/sketch/room-stats.ts`; `<SketchScreeningBadge>`, `<SketchScreenOutageBanner>` in `src/renderer/components/SketchBook/SketchRoomScreening.tsx`
+- **Sketch Book Collaborate panel (stats, kick, unlock, unsuspend, audit):** `sketchRoomAdminFrame()`, `flaggedSketchElements()` in `src/shared/sketch/room-admin.ts`; `getSketchRoomAdmin()` in `src/main/sketch/sketch-room-admin.ts`; `runSketchRoomAction()` in `src/renderer/services/sketchRoomAdmin.ts`
+- **Sketch Book sharing and the A1 desktop confirmation:** `shareSketch()` in `src/main/sketch/sketch-service.ts`; `createSketchRoomApi()` in `src/main/sketch/sketch-room-api.ts`; `confirmSketchActionOnDesktop()` in `src/main/sketch/sketch-desktop-confirm.ts`
 
 #### Keyboard and shortcuts
 
@@ -2866,7 +3027,9 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Hiding a switched-off Encore Feature's prompts and template variables:** `isPromptAvailable()` in `src/shared/promptDefinitions.ts`; `availableTemplateVariables()` in `src/shared/templateVariables.ts`, read through `useAvailableTemplateVariables()` in `src/renderer/hooks/input/useAvailableTemplateVariables.ts`
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts()`, `countUsedBoundShortcuts()` in `src/renderer/constants/keyboardMastery.ts`
 - **Arrow-key navigation over a list or grid:** `useListNavigation()` in `src/renderer/hooks/keyboard/useListNavigation.ts`; `useGridColumnCount()` in `src/renderer/hooks/ui/useGridColumnCount.ts`; `handleTablistKeyDown()` in `src/renderer/utils/tablistKeys.ts`
-- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled listener (a source-scan test fails on one).
+- **Cmd/Ctrl+Shift+[ / ] on a surface with its own tabs:** `useBracketTabCycle()` (a list of tabs) or `useBracketCycle()` (any other step) in `src/renderer/hooks/utils/useBracketTabCycle.ts`; never a hand-rolled keydown listener (a source-scan test fails on one).
+- **A collapsed panel's reopen rail:** `<CollapsedPanelRail>` in `src/renderer/components/ui/CollapsedPanelRail.tsx`
+- **A heading over a run of rows:** `<SectionHeader>` in `src/renderer/components/ui/SectionHeader.tsx`
 - **Bare `+` / `-` / `0` zoom on a surface:** `useScaleShortcuts(control, { enabled })` in `src/renderer/hooks/ui/useScaleShortcuts.ts`
 - **Keyboard navigation in a `<DualPaneFileEditor>` list:** built in: Up/Down walk the visible rows, Backspace/Delete raise `onDeleteItem`; pass `autoFocusList`, bump `listFocusToken` after a delete
 
@@ -2878,6 +3041,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Keeping a scrolling strip's active item on screen:** `useRevealActiveItem()`, `revealActiveProps()`, `computeRevealScroll()` in `src/renderer/hooks/ui/useRevealActiveItem.ts`
 - **Showing that a scrolling strip has more past its edge:** `<ScrollPositionRail>` + `computeScrollRail()` in `src/renderer/components/ui/ScrollPositionRail.tsx` over `useScrollMeasure()` in `src/renderer/hooks/ui/useScrollMeasure.ts`.
 - **Find hits on the scrollbar (every find bar and highlighting filter):** `<SearchScrollMarkers>` in `src/renderer/components/ui/SearchScrollMarkers.tsx`, fractions in `src/renderer/utils/searchScrollMarkers.ts`, `useFilterScrollMarkers()` in `src/renderer/hooks/ui/useFilterScrollMarkers.ts`
+- **Reordering a short list by dragging its rows:** `useDragReorder()` in `src/renderer/hooks/ui/useDragReorder.ts`; `<DropIndicator>` in `src/renderer/components/ui/DropIndicator.tsx`; `moveItem()` in `src/shared/moveItem.ts`
 - **Reaching an off-screen item while dragging:** `useDragAutoScroll(ref, { active })` in `src/renderer/hooks/ui/useDragAutoScroll.ts`
 - **Keeping a virtualized list on its selection:** the virtualizer's own `scrollToIndex` from an effect, never a `ref` on the row; a plain list uses `useScrollIntoView` in `src/renderer/hooks/ui/useScrollIntoView.ts`
 - **Sizing a virtualized row the user's font decides:** `virtualizer.measureElement` + `data-index` and NO inline `height` (see `HistoryPanel`, `FileSearchModal`)
@@ -2886,26 +3050,15 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **How a floating surface looks (popover, menu, hover card, tooltip):** `elevatedSurfaceStyle(theme)`, `getElevatedSurfaceColors(colors)` in `src/renderer/utils/elevatedSurface.ts`
 - **Dropdown/tooltip anchored to a header element:** `useAnchoredMenuPosition(menuRef, anchorRef)` in `src/renderer/hooks/ui/useAnchoredMenuPosition.ts`, rendered via `createPortal(..., document.body)`
 - **A menu that opens on mouse hover AND on click:** `useHoverPopover({ triggerRef, contentRef, hoverEnabled? })` in `src/renderer/hooks/ui/useHoverPopover.ts`
-- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
+- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()`, `livePanelMaxWidth()`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
 - **A dropdown the user resizes (never off screen):** `useResizableAnchoredMenu()` (portaled), `useResizableDropdownHeight()` (height only) in `src/renderer/hooks/ui/`
-- **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
+- **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()`, `rootFontSizePx()` in `src/renderer/utils/labelWidth.ts`
 - **Remembered textarea height:** `useResizableTextarea()` in `src/renderer/hooks/ui/useResizableTextarea.ts`
 - **Auto-growing composer textarea:** `useAutosizeTextarea()` in `src/renderer/hooks/ui/useAutosizeTextarea.ts`
-- **Guarded `localStorage` access:** `safeLocalStorage()`, `safeSessionStorage()`, `writeStorageValue()`, `safeStorageGet()` / `safeStorageSet()` in `src/renderer/utils/safeLocalStorage.ts`
 - **A view preference a user sets by clicking:** `usePersistedToggle(storageKey, defaultValue)` in `src/renderer/hooks/ui/usePersistedToggle.ts`; `usePersistedChoice()` in `src/renderer/hooks/ui/usePersistedChoice.ts` for one of several words
-- **Focus after render:** `useFocusAfterRender()`, `useFocusOnMount()`, `useFocusOnClose(ref, isOpen)` in `src/renderer/hooks/utils/useFocusAfterRender.ts` (never `useEffect` + `setTimeout(() => ref.focus())`)
-- **Event listeners:** `useEventListener()` in `src/renderer/hooks/utils/useEventListener.ts` (do NOT pair raw `addEventListener`/`removeEventListener` inside useEffect)
-- **One-time announcement of major news:** `ACTIVE_ANNOUNCEMENT` in `src/renderer/constants/oneTimeAnnouncement.ts` (null = dormant), drawn by `<OneTimeAnnouncementModal>`.
-- **Debounce/throttle:** `useDebouncedValue()`, `useDebouncedCallback()`, `useThrottledCallback()` in `src/renderer/hooks/utils/useThrottle.ts` (filename is misleading - all three live here)
 - **Identity-stable callback:** `useStableCallback()` in `src/renderer/hooks/utils/useStableCallback.ts`
-- **Data a surface fetches that must survive it unmounting:** `useCachedResource()`, `revalidateCachedResource()`, `readCachedResource()` in `src/renderer/hooks/utils/useCachedResource.ts`; `useDashboardResource()`, `useTokenUsage()` in `src/renderer/components/UsageDashboard/`
-- **Steering a turn that is ALREADY RUNNING:** `getSteerEligibility()` in `src/renderer/utils/executionQueue.ts`, `steerQueuedItem()`, `requestSteerSend()` in `src/renderer/services/chatSteering.ts`, wire protocol in `src/shared/chatSteering.ts`, `steerCodexAppServerTurn()` in `src/main/codex-app-server/steering.ts`
+- **A read that happens only when the user asks:** `useOnDemandRead(load)` in `src/renderer/hooks/utils/useOnDemandRead.ts`
+- **Steering a turn that is ALREADY RUNNING:** `getSteerEligibility()` in `src/renderer/utils/executionQueue.ts`, `steerQueuedItem()`, `applyCodexTransport()` in `src/renderer/services/chatSteering.ts`, protocol in `src/shared/chatSteering.ts`, `steerCodexAppServerTurn()` in `src/main/codex-app-server/steering.ts`
 - **Steering a turn on an SSH remote:** `sendRemoteSteeringRequest()` in `src/main/process-manager/steering-client.ts`; `requestSteeringOverSocket()` in `src/shared/chatSteeringSocket.ts`; `runSteeringRelay()` in `src/maestro-p/steering-relay.ts`; `sshFailedBeforeSession()` in `src/shared/sshConnection.ts`
 - **Honoring the user's settings in a secondary window:** `useWindowSettingsSync()`, `usePublishTypographyVars()`, `useReloadSettingsOnExternalChange()` in `src/renderer/hooks/settings/useWindowSettingsSync.ts`
 - **Reading settings without the lifecycle effects:** `useSettingsValues()` in `src/renderer/hooks/settings/useSettings.ts`
-
-If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
-
-Known duplication: [DEDUP-TRACKER.md](DEDUP-TRACKER.md).
-
----

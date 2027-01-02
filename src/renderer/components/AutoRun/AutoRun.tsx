@@ -50,7 +50,8 @@ import {
 import { AutoRunLightbox } from './AutoRunLightbox';
 import { AutoRunSearchBar } from './AutoRunSearchBar';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
-import { AutoRunToolbar } from './AutoRunToolbar';
+import { readableTextOn, transparentize } from '../../../shared/colorContrast';
+import { AUTO_RUN_ACTION_CLASS, AutoRunToolbar } from './AutoRunToolbar';
 import { AutoRunErrorBanner } from './AutoRunErrorBanner';
 import { AutoRunFolderSizeBanner } from './AutoRunFolderSizeBanner';
 import { AutoRunHumanStepBanner } from './AutoRunHumanStepBanner';
@@ -95,6 +96,7 @@ import { normalizeWorktreePath } from '../../../shared/worktreePaths';
 import { joinPath } from '../../../shared/formatters';
 import { useAutoRunKeyboard } from '../../hooks/batch/useAutoRunKeyboard';
 import { useAutoRunMarkdown } from '../../hooks/batch/useAutoRunMarkdown';
+import { useTierPillLabel } from '../../hooks/batch/useTierPillLabel';
 import { useAutoRunScrollSync } from '../../hooks/batch/useAutoRunScrollSync';
 import { Maximize2, Edit as EditIcon, Eye, Search, Brain, Folder, Square } from 'lucide-react';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -281,6 +283,17 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	// Phone: the editor mode bar goes icon-only (each button keeps its title as
 	// the accessible name) so its four or five buttons fit a 390px drawer.
 	const phone = usePhoneLayout();
+
+	// Both bars use the same opaque tint, even over the expanded editor.
+	const actionStyle = useMemo(() => {
+		const { accent, bgSidebar } = theme.colors;
+		const backgroundColor = transparentize(accent, bgSidebar, 0x15 / 255);
+		return {
+			backgroundColor,
+			color: readableTextOn(accent, [backgroundColor]),
+			border: `1px solid ${accent}40`,
+		};
+	}, [theme.colors]);
 
 	// Search state and effects
 	const {
@@ -673,6 +686,10 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 	const hasActivePreviewSearch = searchOpen && searchQuery.trim().length > 0;
 	const effectivePreviewBionifyReadingMode = bionifyReadingMode && !hasActivePreviewSearch;
 
+	// A model marker's pill names the tier and where it launches for THIS agent
+	// (`low · qwen3.5-4b · Maestro`), from the same resolution the task's launch uses.
+	const describeTier = useTierPillLabel(sessionId);
+
 	// Markdown rendering: prose styles, task counts, token count, remark plugins, components
 	const { proseStyles, taskCounts, tokenCount, remarkPlugins, markdownComponents } =
 		useAutoRunMarkdown({
@@ -698,6 +715,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			// Locked documents belong to the running Auto Run - leave their
 			// checkboxes read-only, matching the disabled editor.
 			onTaskToggle: isLocked ? undefined : handleToggleTask,
+			describeTier,
 		});
 
 	// Dataview (D7): the document on screen and this panel's own link and task
@@ -865,6 +883,7 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 			{/* Top controls toolbar - only shown when folder is selected and not hidden */}
 			{folderPath && !hideTopControls && (
 				<AutoRunToolbar
+					actionStyle={actionStyle}
 					theme={theme}
 					isAutoRunActive={isAutoRunActive}
 					isStopping={isStopping}
@@ -1131,12 +1150,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 					{onExpand && !hideTopControls && (
 						<button
 							onClick={onExpand}
-							className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors hover:bg-white/10"
-							style={{
-								color: theme.colors.accent,
-								border: `1px solid ${theme.colors.accent}40`,
-								backgroundColor: `${theme.colors.accent}15`,
-							}}
+							className={`${AUTO_RUN_ACTION_CLASS} px-2 py-1`}
+							style={actionStyle}
 							title={`Expand to full screen${shortcuts?.toggleAutoRunExpanded ? ` (${formatShortcutKeys(shortcuts.toggleAutoRunExpanded.keys)})` : ''}`}
 						>
 							<Maximize2 className="w-3 h-3" />
@@ -1146,12 +1161,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 					{/* Search button */}
 					<button
 						onClick={openSearch}
-						className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
+						className={`${AUTO_RUN_ACTION_CLASS} px-2 py-1`}
+						style={actionStyle}
 						title={`Search (${formatShortcutKeys(['Meta', 'f'])})`}
 					>
 						<Search className="w-3 h-3" />
@@ -1167,12 +1178,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 							}
 						}}
 						disabled={mode === 'preview' && isLocked}
-						className={`flex-1 flex items-center justify-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors ${mode === 'preview' && isLocked ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white/10'}`}
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
+						className={`${AUTO_RUN_ACTION_CLASS} px-2 py-1 disabled:opacity-50 disabled:cursor-not-allowed`}
+						style={actionStyle}
 						title={
 							mode === 'edit'
 								? 'Switch to preview'
@@ -1197,12 +1204,8 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 					{showOpenThoughtStream && (
 						<button
 							onClick={() => openThoughtStream(sessionId)}
-							className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors hover:bg-white/10"
-							style={{
-								color: theme.colors.accent,
-								border: `1px solid ${theme.colors.accent}40`,
-								backgroundColor: `${theme.colors.accent}15`,
-							}}
+							className={`${AUTO_RUN_ACTION_CLASS} px-2 py-1`}
+							style={actionStyle}
 							title={`Read this run's ${bufferedActivity} buffered thought${bufferedActivity === 1 ? '' : 's'} and tool call${bufferedActivity === 1 ? '' : 's'}`}
 						>
 							<Brain className="w-3 h-3" />

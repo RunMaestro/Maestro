@@ -2,20 +2,27 @@
  * SourceDistributionChart ("Query Source")
  *
  * Donut showing where the range's AI work came from: Interactive (a prompt you
- * typed), Auto Run, and Cue (when the Cue Encore Feature is on).
+ * typed), Auto Run, Auto Drive, and Cue (when the Cue Encore Feature is on).
  *
  * Queries and Time read the per-source split the main process merges from the
  * stats DB and the Cue DB (`DelegationTotals`), the same numbers the summary
  * ratio card and the Delegation Score use, so the three cannot disagree. Time is
  * each source's real recorded duration, not the total split by query count.
  * Tokens mode reads the transcript-derived token series for Interactive and
- * Auto Run, and Cue's own token totals for the Cue slice.
+ * Auto Run, and Cue's own token totals for the Cue slice. That series splits by
+ * who started the session, so the turns Auto Drive started are inside its
+ * Interactive total: their recorded tokens are moved out of it.
  */
 
 import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
-import type { DelegationTotals } from '../../../shared/delegation';
+import {
+	DELEGATION_SLICE_KEYS,
+	DELEGATION_SLICE_LABELS,
+	type DelegationSliceKey,
+	type DelegationTotals,
+} from '../../../shared/delegation';
 import type { CueStatsSourceTotals } from '../../../shared/cue-stats-types';
 import {
 	MetricModeToggle,
@@ -39,6 +46,9 @@ export type CueSourceTotals = CueStatsSourceTotals;
 const METRIC_MODES: readonly ChartMetricMode[] = ['count', 'duration', 'tokens'];
 const METRIC_STORAGE_KEY = 'usageDashboard.querySource.metric';
 
+/** The aggregation's own source counts hold both kinds of automated turn as one number. */
+const UNSPLIT_AUTO_LABEL = 'Auto Run and Auto Drive';
+
 interface SourceDistributionChartProps {
 	/** Aggregated stats data from the API */
 	data: StatsAggregation;
@@ -47,9 +57,9 @@ interface SourceDistributionChartProps {
 	/** Enable colorblind-friendly colors */
 	colorBlindMode?: boolean;
 	/**
-	 * Interactive / Auto Run / Cue split for the selected range. Null when it
+	 * Interactive / Auto Run / Auto Drive / Cue split for the selected range. Null when it
 	 * failed to load: Queries then falls back to the aggregation's own source
-	 * counts (no Cue slice) and Time is not offered, since nothing else records
+	 * counts (Auto Run and Auto Drive as one slice, no Cue slice) and Time is not offered, since nothing else records
 	 * a real per-source duration.
 	 */
 	delegation?: DelegationTotals | null;
@@ -87,37 +97,34 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 
 	const slices = useMemo((): DonutSliceDatum[] => {
 		const colors = delegationColors(theme, colorBlindMode);
-		const values = (): { interactive: number; auto: number; cue: number } => {
-			if (metricMode === 'tokens') {
-				return {
-					interactive: tokenSeries?.bySource?.user ?? 0,
-					auto: tokenSeries?.bySource?.auto ?? 0,
-					cue: cueTokens ?? 0,
-				};
-			}
-			if (!delegation) {
-				return { interactive: data.bySource.user, auto: data.bySource.auto, cue: 0 };
-			}
-			if (metricMode === 'duration') {
-				return {
-					interactive: delegation.interactive.durationMs,
-					auto: delegation.autoRun.durationMs,
-					cue: delegation.cue.durationMs,
-				};
-			}
-			return {
-				interactive: delegation.interactive.count,
-				auto: delegation.autoRun.count,
-				cue: delegation.cue.count,
-			};
+		const slice = (key: DelegationSliceKey, value: number, label?: string): DonutSliceDatum => ({
+			key,
+			label: label ?? DELEGATION_SLICE_LABELS[key],
+			value,
+			color: colors[key],
+		});
+		if (!delegation && metricMode !== 'tokens') {
+			return [
+				slice('interactive', data.bySource.user),
+				slice('autoRun', data.bySource.auto, UNSPLIT_AUTO_LABEL),
+				...(includeCue ? [slice('cue', 0)] : []),
+			];
+		}
+		const userTokens = tokenSeries?.bySource?.user ?? 0;
+		const autoDriveTokens = Math.min(delegation?.autoDrive.tokens ?? 0, userTokens);
+		const tokens: Record<DelegationSliceKey, number> = {
+			interactive: userTokens - autoDriveTokens,
+			autoRun: tokenSeries?.bySource?.auto ?? 0,
+			autoDrive: autoDriveTokens,
+			cue: cueTokens ?? 0,
 		};
-		const v = values();
-		const result: DonutSliceDatum[] = [
-			{ key: 'interactive', label: 'Interactive', value: v.interactive, color: colors.interactive },
-			{ key: 'auto', label: 'Auto Run', value: v.auto, color: colors.autoRun },
-		];
-		if (includeCue) result.push({ key: 'cue', label: 'Cue', value: v.cue, color: colors.cue });
-		return result;
+		const valueOf = (key: DelegationSliceKey): number => {
+			if (metricMode === 'tokens' || !delegation) return tokens[key];
+			return metricMode === 'duration' ? delegation[key].durationMs : delegation[key].count;
+		};
+		return DELEGATION_SLICE_KEYS.filter((key) => key !== 'cue' || includeCue).map((key) =>
+			slice(key, valueOf(key))
+		);
 	}, [
 		data.bySource,
 		delegation,
@@ -151,9 +158,9 @@ export const SourceDistributionChart = memo(function SourceDistributionChart({
 				</div>
 			}
 			role="figure"
-			ariaLabel={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${
-				includeCue ? 'Interactive, Auto Run, and Cue' : 'Interactive and Auto Run'
-			}.`}
+			ariaLabel={`Query source chart showing ${metricModeNoun(metricMode)} by source: ${slices
+				.map((slice) => slice.label)
+				.join(', ')}.`}
 			footer={
 				includeCue && cueStatsNote ? (
 					<p

@@ -250,6 +250,26 @@ describe('peer:agent targets', () => {
 			expect(release).toHaveBeenCalledTimes(1);
 		});
 
+		// A headless host sends its records whole, so the raw key was once printed here.
+		it.each([
+			['masks', false],
+			['prints in full with --show-secrets', true],
+		])('%s a secret variable of the host agent', async (_label, showSecrets) => {
+			const secret = 'sk-ant-0123456789abcdef';
+			fakePeer(
+				agentWith([{ id: 'tab-1', state: 'idle' }], {
+					customEnvVars: { ANTHROPIC_API_KEY: secret, REGION: 'us-east-1' },
+				})
+			);
+
+			await showAgent(`${PEER}:docs`, { json: true, showSecrets });
+
+			const [output] = printedJson(logSpy);
+			expect(output.customEnvVars.REGION).toBe('us-east-1');
+			expect(output.customEnvVars.ANTHROPIC_API_KEY.endsWith('cdef')).toBe(true);
+			expect(JSON.stringify(output).includes(secret)).toBe(showSecrets);
+		});
+
 		it('reports groupName and groupHidden as null when the host cannot list its groups', async () => {
 			const peer = fakePeer(agentWith([{ id: 'tab-1', state: 'idle' }], { groupId: 'g1' }));
 			peer.client.groups.list.mockResolvedValue({
@@ -775,6 +795,9 @@ describe('peer:agent targets', () => {
 			[{ sshCwd: '/x' }, '--ssh-cwd'],
 			[{ syncHistoryToRemote: 'true' }, '--sync-history-to-remote'],
 			[{ maestroPPath: '/bin/maestro-p' }, '--maestro-p-path'],
+			[{ cyberAccessProgram: 'daybreak_blue' }, '--cyber-access-program'],
+			[{ autoDrive: 'Say yes' }, '--auto-drive'],
+			[{ autoDriveModel: 'agent-model' }, '--auto-drive-model'],
 			[{ provider: 'codex', convert: true }, '--convert'],
 			[{ provider: 'codex', dryRun: true }, '--dry-run'],
 			[{ migration: 'status' as const }, '--migration'],

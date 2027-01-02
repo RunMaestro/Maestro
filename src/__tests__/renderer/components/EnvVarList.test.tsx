@@ -82,4 +82,38 @@ describe('EnvVarList', () => {
 		renderList({ session: { EMPTY_VAR: '' } });
 		expect(screen.getByText('(empty)')).toBeInTheDocument();
 	});
+
+	// A hosted agent's list leaves out the layers its host adds; the note says so
+	// beside the rows, and still shows when there are no rows at all.
+	it('draws the host note beside the rows', () => {
+		render(
+			<EnvVarList
+				theme={mockTheme}
+				vars={resolveAgentEnvironment({ session: { MODEL: 'x' } })}
+				note="Runs on tome, which adds its own Global variables."
+				testId="host-list"
+			/>
+		);
+		expect(screen.getByTestId('host-list-note')).toHaveTextContent(
+			'Runs on tome, which adds its own Global variables.'
+		);
+	});
+
+	it('draws the host note under the empty message', () => {
+		render(
+			<EnvVarList
+				theme={mockTheme}
+				vars={[]}
+				note="Runs on tome, which adds its own Global variables."
+				testId="host-list"
+			/>
+		);
+		expect(screen.getByTestId('host-list-empty')).toBeInTheDocument();
+		expect(screen.getByTestId('host-list-note')).toBeInTheDocument();
+	});
+
+	it('draws no note line when none is given', () => {
+		renderList({ session: { MODEL: 'x' } });
+		expect(screen.queryByTestId('env-var-list-note')).not.toBeInTheDocument();
+	});
 });

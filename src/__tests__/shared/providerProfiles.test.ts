@@ -18,6 +18,7 @@ import { classifyCredentialKind } from '../../shared/providerAuthIdentity';
 import {
 	effectiveAgentCustomEnvVars,
 	getProviderProfileConfig,
+	hostedAgentAccountEnv,
 	isAccountDirName,
 	isImplicitDefaultProfile,
 	makeAccountKeyHelpers,
@@ -523,6 +524,24 @@ describe('Grok account profiles', () => {
 				remote
 			)
 		).toMatchObject({ accountKey: path.posix.join('~', '.grok-work'), sshRemoteId: 'r1' });
+	});
+});
+
+describe('hostedAgentAccountEnv', () => {
+	it('withholds the account only the host can name, instead of the default one', () => {
+		expect(hostedAgentAccountEnv('claude-code', undefined)).toBeNull();
+		expect(hostedAgentAccountEnv('claude-code', { OWN: 'x', CLAUDE_CONFIG_DIR: ' ' })).toBeNull();
+	});
+
+	it("keeps an account the agent's own record names", () => {
+		const dir = { CLAUDE_CONFIG_DIR: '~/.claude-smash' };
+		const key = { ANTHROPIC_API_KEY: 'sk-ant-abcd' };
+		expect(hostedAgentAccountEnv('claude-code', dir)).toEqual(dir);
+		expect(hostedAgentAccountEnv('claude-code', key)).toEqual(key);
+	});
+
+	it('never withholds a provider with no account split', () => {
+		expect(hostedAgentAccountEnv('opencode', undefined)).toEqual({});
 	});
 });
 

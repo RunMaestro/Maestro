@@ -92,6 +92,8 @@ function fakeDb(): UsageExportStatsSource {
 		} as unknown as UsageExportStatsSource['database'],
 		getSessionLifecycleEvents: vi.fn(() => []),
 		getResilienceEvents: vi.fn(() => []),
+		getAutoDriveEvents: vi.fn(() => []),
+		getRefusalEvents: vi.fn(() => []),
 		getWizardRuns: vi.fn(() => [
 			{
 				id: 'w-1',
@@ -117,6 +119,7 @@ function fakeDb(): UsageExportStatsSource {
 const delegationTotals: DelegationTotals = {
 	interactive: { count: 4, durationMs: 4000 },
 	autoRun: { count: 2, durationMs: 6000 },
+	autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 	cue: { count: 1, durationMs: 500 },
 };
 
@@ -125,6 +128,7 @@ const delegationDays: DelegationDay[] = [
 		date: '2026-09-10',
 		interactive: { count: 4, durationMs: 4000 },
 		autoRun: { count: 2, durationMs: 6000 },
+		autoDrive: { count: 0, durationMs: 0 },
 		cue: { count: 1, durationMs: 500 },
 	},
 ];
@@ -139,6 +143,7 @@ const cueTotals = {
 	occurrences: 2,
 	successCount: 1,
 	failureCount: 1,
+	refusedCount: 0,
 	totalDurationMs: 3000,
 	totalInputTokens: 10,
 	totalOutputTokens: 20,
@@ -159,7 +164,7 @@ const cueStats = {
 	byTriggerType: [],
 	triggerTypeOptions: [],
 	excludedTriggerTypes: [],
-	byHourOfDay: [{ hour: 0, occurrences: 2, successCount: 1, failureCount: 1 }],
+	byHourOfDay: [{ hour: 0, occurrences: 2, successCount: 1, failureCount: 1, refusedCount: 0 }],
 	chains: [
 		{
 			rootId: 'cue-1',
@@ -300,7 +305,7 @@ describe('countUsageExportRows', () => {
 		expect(counts['query-events']).toBe(1);
 		expect(counts['auto-run-tasks']).toBe(1);
 		expect(counts['delegation-by-day']).toBe(1);
-		expect(counts['delegation-totals']).toBe(3);
+		expect(counts['delegation-totals']).toBe(4);
 		expect(counts.agents).toBe(2);
 		expect(counts).not.toHaveProperty('cue-events');
 		expect(counts).not.toHaveProperty('cue-stats-by-pipeline');
@@ -352,6 +357,8 @@ describe('usageExportToCsvFiles', () => {
 			'auto-run-tasks.csv',
 			'session-lifecycle.csv',
 			'resilience-events.csv',
+			'auto-drive-events.csv',
+			'refusal-events.csv',
 			'wizard-runs.csv',
 			'shortcut-usage-by-day.csv',
 			'multi-window-usage.csv',
@@ -379,15 +386,16 @@ describe('usageExportToCsvFiles', () => {
 			'source,count,durationMs',
 			'"interactive","4","4000"',
 			'"autoRun","2","6000"',
+			'"autoDrive","0","0"',
 			'"cue","1","500"',
 		]);
 		const [header, row] = files
 			.find((f) => f.name === 'delegation-by-day.csv')!
 			.content.split('\n');
 		expect(header).toBe(
-			'date,interactiveCount,interactiveDurationMs,autoRunCount,autoRunDurationMs,cueCount,cueDurationMs'
+			'date,interactiveCount,interactiveDurationMs,autoRunCount,autoRunDurationMs,autoDriveCount,autoDriveDurationMs,cueCount,cueDurationMs'
 		);
-		expect(row).toBe('"2026-09-10","4","4000","2","6000","1","500"');
+		expect(row).toBe('"2026-09-10","4","4000","2","6000","0","0","1","500"');
 	});
 
 	it('adds Cue, Cue stats and token files when that data was collected', () => {
@@ -428,6 +436,30 @@ describe('usageExportToCsvFiles', () => {
 		expect(row).toContain(`"${T_ISO}"`);
 	});
 
+	it('writes a refused turn with its reason, outcome and ISO time', () => {
+		const refusal = {
+			id: 'r-1',
+			reason: 'model-declined' as const,
+			outcome: 'recovered' as const,
+			sessionId: 's-1',
+			agentType: 'claude-code',
+			surface: 'chat' as const,
+			turnStartedAt: T,
+		};
+		const input = inputFor();
+		vi.mocked(input.db.getRefusalEvents).mockReturnValue([refusal]);
+		const file = usageExportToCsvFiles(buildUsageExport(input)).find(
+			(f) => f.name === 'refusal-events.csv'
+		);
+		const [header, row] = (file?.content ?? '').split('\n');
+		expect(header).toBe(
+			'id,reason,outcome,sessionId,agentType,surface,model,category,runId,messageId,turnStartedAt,agentName,groupName'
+		);
+		expect(row).toBe(
+			`"r-1","model-declined","recovered","s-1","claude-code","chat","","","","","${T_ISO}","Backend","Work"`
+		);
+	});
+
 	it('writes token speed rows with the peak hour as ISO time', () => {
 		const file = usageExportToCsvFiles(buildUsageExport(inputFor({ tokenUsage }))).find(
 			(f) => f.name === 'token-speed-by-model.csv'
@@ -457,7 +489,7 @@ describe('usageExportToCsvFiles', () => {
 		const files = usageExportToCsvFiles(buildUsageExport(inputFor()));
 		const [header, row] = files.find((f) => f.name === 'query-events.csv')!.content.split('\n');
 		expect(header).toBe(
-			'id,sessionId,agentType,source,startTime,duration,projectPath,tabId,isRemote,isWorktree,inputTokens,outputTokens,cacheReadTokens,cacheCreationTokens,costUsd,userName,agentName,groupName'
+			'id,sessionId,agentType,source,autoDrive,startTime,duration,projectPath,tabId,isRemote,isWorktree,inputTokens,outputTokens,cacheReadTokens,cacheCreationTokens,costUsd,userName,agentName,groupName'
 		);
 		expect(row).toContain(`"${T_ISO}"`);
 		expect(row).toContain('"/work/""quoted"", project"');

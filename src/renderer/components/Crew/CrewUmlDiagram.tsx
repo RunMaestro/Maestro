@@ -1005,13 +1005,13 @@ export function CrewUmlDiagram({
 									value: 'sequence',
 									label: 'Sequence View',
 									shortLabel: 'Sequence',
-									icon: <ListTree className="w-3.5 h-3.5" aria-hidden="true" />,
+									icon: ListTree,
 								},
 								{
 									value: 'activity',
 									label: 'Activity / Swimlane DAG',
 									shortLabel: 'Activity',
-									icon: <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />,
+									icon: GitBranch,
 								},
 							]}
 						/>

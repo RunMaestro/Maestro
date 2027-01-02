@@ -6,7 +6,6 @@ import {
 	resolveSshRemoteId,
 	writeSettingValueIn,
 } from '../services/storage';
-import { failCommand } from '../services/session-command';
 import type { SshRemoteConfig } from '../../shared/types';
 import {
 	normalizeSshOptions,
@@ -14,6 +13,7 @@ import {
 	resolveSshOptions,
 } from '../../shared/sshOptions';
 import { setKeysParked, type ParkedRecordPair } from '../../shared/parkedRecords';
+import { failCommand, failFromError } from '../services/session-command';
 import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
 import {
 	parseBoolFlag,
@@ -78,7 +78,7 @@ export function updateSshRemote(remoteId: string, options: UpdateSshRemoteOption
 	try {
 		resolvedId = resolveSshRemoteId(remoteId);
 	} catch (error) {
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failFromError(error, options.json);
 	}
 
 	const { remotes, dir } = readSshRemotesForEdit();

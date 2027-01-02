@@ -6,8 +6,8 @@
  * not delivered yet are left out rather than shown as zero.
  */
 
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { FleetStatStrip } from '../../../../../renderer/components/CueModal/fleet/FleetStatStrip';
 import type { Theme } from '../../../../../renderer/types';
 
@@ -51,6 +51,27 @@ describe('FleetStatStrip', () => {
 		expect(strip).toHaveTextContent('2 running now');
 		expect(strip).toHaveTextContent('5 queued');
 		expect(strip).toHaveTextContent('1 failing');
+	});
+
+	it('shows what waits on battery and opens the list, and shows nothing for none', () => {
+		const onOpenBattery = vi.fn();
+		const { rerender } = renderStrip({ waitingOnBattery: 12, onOpenBattery });
+		fireEvent.click(screen.getByRole('button', { name: '12 waiting: on battery' }));
+		expect(onOpenBattery).toHaveBeenCalledTimes(1);
+		rerender(
+			<FleetStatStrip
+				theme={theme}
+				pipelineCount={3}
+				agentCount={2}
+				runs24h={24}
+				heartbeatRuns24h={18}
+				running={0}
+				queued={0}
+				failing={1}
+				waitingOnBattery={0}
+			/>
+		);
+		expect(screen.queryByTestId('cue-fleet-strip-battery')).toBeNull();
 	});
 
 	it('uses the singular for a count of one', () => {

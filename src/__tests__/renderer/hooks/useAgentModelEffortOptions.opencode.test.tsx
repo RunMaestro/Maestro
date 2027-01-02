@@ -24,9 +24,10 @@ describe('useAgentModelEffortOptions with OpenCode', () => {
 	});
 
 	const setup = (inForce: { model?: string; effort?: string }, agent = {}) =>
-		renderHook(({ inForce }) => useAgentModelEffortOptions('opencode', undefined, agent, inForce), {
-			initialProps: { inForce },
-		});
+		renderHook(
+			({ inForce }) => useAgentModelEffortOptions('opencode', undefined, undefined, agent, inForce),
+			{ initialProps: { inForce } }
+		);
 
 	it('follows the model, and keeps a leftover effort on the list so it can be cleared', async () => {
 		const { result, rerender } = setup({ model: 'synthetic/ergo' });

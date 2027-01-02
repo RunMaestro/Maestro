@@ -41,8 +41,11 @@ import {
 	reportResult,
 	sendSimpleCommand,
 } from '../services/session-command';
+import { readSessions } from '../services/storage';
+import { activeAutoDrive } from '../../shared/autoDrive';
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
+import { ExitCode, exitWith } from '../exit-codes';
 import { stripMarkdown } from '../../shared/markdown';
 import { ASK_TOAST_TITLE, JUDGE_HANDOFF_OPENING } from '../../shared/pianola/ask-toast';
 import {
@@ -267,7 +270,12 @@ export function buildPianolaHandoffPrompt(
 		'- If the profile makes the right answer clear and this is safe, reversible, and currently authorized, answer the agent now. Memory supplies context only, never permission:',
 		decisionId
 			? `  node "$MAESTRO_CLI_JS" pianola resolve ${decisionId} --answer "<your answer>" --background`
-			: `  node "$MAESTRO_CLI_JS" dispatch ${target.agentId} "<your answer>" --tab ${target.tabId} --background`,
+			: `  node "$MAESTRO_CLI_JS" dispatch ${target.agentId} "<your answer>" --tab ${target.tabId} --unless-auto-drive --background`,
+		...(decisionId
+			? []
+			: [
+					'If that reports AUTO_DRIVE_ON, Auto Drive now answers this agent. Stop there: do not send the answer another way.',
+				]),
 		'- If you are not confident, or it is sensitive or irreversible, do NOT answer. Tell the user what is waiting and ask them to decide.',
 		...(decisionId
 			? [
@@ -318,8 +326,14 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 
 	const deps: WatchDeps = {
 		readRules: readPianolaRules,
+		autoDriveAnswers: ({ agentId }) =>
+			!!activeAutoDrive(readSessions().find((session) => session.id === agentId)?.autoDrive),
 		dispatch: async (target, answer) => {
-			const res = await runDispatch(target.agentId, answer, { tab: target.tabId });
+			const res = await runDispatch(target.agentId, answer, {
+				tab: target.tabId,
+				// The watch is a supervisor loop, not a consult (see DispatchOptions).
+				skipConsultBudget: true,
+			});
 			return { success: !!res.success, error: res.error };
 		},
 		recordDecision: appendPianolaDecision,
@@ -349,7 +363,7 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 				return { success: false, error: 'target agent is Pianola itself' };
 			}
 			const message = buildPianolaHandoffPrompt(request);
-			const res = await runDispatch(pianolaAgentId, message, {});
+			const res = await runDispatch(pianolaAgentId, message, { skipConsultBudget: true });
 			return { success: !!res.success, error: res.error };
 		};
 	}
@@ -369,7 +383,7 @@ export async function pianolaWatch(tabId: string, options: PianolaWatchOptions):
 		process.off('SIGINT', onSignal);
 		const message = error instanceof Error ? error.message : String(error);
 		console.error(`[pianola] could not connect to Maestro: ${message}`);
-		process.exit(1);
+		exitWith(ExitCode.GeneralError);
 		return;
 	}
 

@@ -21,9 +21,10 @@
  * hosted record once (`releaseHostedSession()`), so it works as its SSH agent.
  */
 
+import { activeAutoDrive } from '../../shared/autoDrive';
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import { finishedAutoRunFromHistory } from '../../shared/autoRunHistoryReconciliation';
-import type { QueueExit } from '../../shared/maestro-lib/client/types';
+import type { HostKind, QueueExit } from '../../shared/maestro-lib/client/types';
 import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
@@ -57,6 +58,7 @@ import {
 	nextHostedHandoffDeadline,
 	type HostedTranscriptAccess,
 } from './crossAgentHandoff';
+import { followHostedAutoDrive, pruneHostedAutoDrive } from './hostedAutoDrive';
 import { followHostedPianola, pruneHostedPianola } from './hostedPianola';
 import {
 	fireHostStartedMentions,
@@ -111,6 +113,7 @@ function hostedInput(session: Session):
 			connected: boolean;
 			link: HostLink;
 			autoRun: AutoRunBroadcastState | null;
+			hostKind: HostKind | undefined;
 			/** How the host queue items that last left it left, when the host names that. */
 			queueExits: readonly QueueExit[] | undefined;
 			/** How many whole reads of the host queue the mirror took since its host named exits. */
@@ -138,6 +141,7 @@ function hostedInput(session: Session):
 			agent,
 		},
 		autoRun: peer.autoRuns?.[agent.id] ?? null,
+		hostKind: peer.hostKind,
 		queueExits: peer.queueExits?.[agent.id],
 		queueReads: peer.queueReads?.[agent.id] ?? 0,
 		input: {
@@ -474,6 +478,13 @@ export function syncHostedAgents(): void {
 			drainDeferredHostedHandoffs(next.id);
 		} else {
 			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+			followHostedAutoDrive(session, next, transcript, {
+				ended: hosted.connected && !linkLost && !hosted.autoRun,
+				endedHere,
+				hostAnswers:
+					(hosted.hostKind === 'desktop' || hosted.link.agent.hostAutoDrives === true) &&
+					activeAutoDrive(hosted.link.agent.autoDrive) !== undefined,
+			});
 			followHostedPianola(session, next, transcript, {
 				ended: hosted.connected && !hosted.autoRun?.isRunning,
 				endedHere: endedHere,
@@ -495,6 +506,7 @@ export function syncHostedAgents(): void {
 	dropStaleAutoRuns(hostedIds);
 	// A deleted agent, one moved back, or one whose peer was removed lets go of its cut turns.
 	pruneHostedLinkLoss(hostedIds);
+	pruneHostedAutoDrive(hostedIds);
 	pruneHostedPianola(hostedIds);
 	// ...and of the host-queue hand-overs, whose limits arm the recheck (U6).
 	pruneHostHandOvers(hostedIds);

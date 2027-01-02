@@ -18,11 +18,24 @@ import type { ProjectKnowledge } from '../translation/types';
  * SSH remote that cannot be resolved: that fails on every surface, where
  * desktop and Cue used to run the agent LOCALLY against the remote's path.
  *
- * No spawning. Its only reads are `process.env` (through
- * `buildAgentEnvironment`) and, for a CLI or Cue launch of an agent that
- * declares `requiredSecrets`, those secrets' files (`serverSecrets.ts`). A
- * plan for an SSH remote describes the remote invocation; the caller hands it
- * to the SSH wrapper, which owns building the ssh command.
+ * An agent's Local Models gateway is applied here too, the same way on every
+ * surface: its base-URL variable is set unless the agent's own vars already
+ * set it, and a gateway that cannot work (a loopback URL for an SSH remote, a
+ * provider with no base-URL variable) fails the launch by name rather than
+ * sending the turn to another endpoint.
+ *
+ * So is an agent's model source (`resolveRunOnLaunch`): the variables and root
+ * arguments that point the harness at the source, and the model, which takes
+ * the place of the agent's own in its model flag. A target that cannot run
+ * fails the launch by name; it never runs the turn on the provider's model. A
+ * model source takes the gateway's place: the gateway routes to the provider's
+ * cloud, which is not where the turn is going, so the plan skips it and says so
+ * (`runOn.skippedGatewayUrl`).
+ *
+ * No spawning. Reads include process env, local translated knowledge and,
+ * for CLI/Cue agents declaring `requiredSecrets`, secret files. An SSH plan
+ * validates the knowledge host binding without reading remote files; the SSH
+ * wrapper reads the remote index before building the invocation.
  */
 
 import { isWindows } from '../../platformDetection';
@@ -40,6 +53,15 @@ import {
 } from './agent-args';
 import type { QuerySource } from '../../querySource';
 import type { AdditionalDirectory, AgentSshRemoteConfig, SshRemoteConfig } from '../../types';
+import { resolveAgentGateway, type AgentGatewayRefusalCode } from '../../local-models/gateway';
+import {
+	resolveRunOnLaunch,
+	type ResolvedRunOn,
+	type RunOnLaunchResolution,
+	type RunOnRefusalCode,
+} from '../../local-models/run-on';
+import { withoutProviderFallback } from '../../refusalSideStep';
+import { placeSubcommandArgs, replaceModelArg } from './agent-args';
 import {
 	describeSecretProblem,
 	resolveSecrets,
@@ -77,6 +99,80 @@ export interface LaunchPlanAgent extends PromptDeliveryAgent {
 	envGatedArgs?: { envVar: string; args: string[] };
 	batchModeEnvVars?: Record<string, string>;
 	readOnlyEnvOverrides?: Record<string, string>;
+	/** The provider's model flag, which a model source's model goes through. */
+	modelArgs?: (modelId: string) => string[];
+	/** The provider's batch subcommand, which a model source's own arguments follow. */
+	batchModePrefix?: string[];
+}
+
+/** What an agent's model source did to a launch. */
+export interface LaunchPlanRunOn {
+	/** The model the harness was told to use, in place of the agent's own. */
+	model: string;
+	/** The context size the harness was told it has. */
+	contextTokens: number;
+	/** The root arguments that point the harness at the source (Codex). */
+	args: string[];
+	/** The arguments added after the provider's batch subcommand (OpenCode). */
+	subcommandArgs: string[];
+	/**
+	 * The NAMES of the variables set for it, a variable it added to
+	 * (`envVarMerges`) included. Never the values: one is a key.
+	 */
+	envVarNames: string[];
+	/** Recipe variables the agent sets itself, which were left alone. */
+	userOverrides: string[];
+	/** The provider's own key variables, set blank so they do not reach the source. */
+	clearedEnvVars: string[];
+	/** The agent's stored gateway, which this launch did not go through. */
+	skippedGatewayUrl?: string;
+}
+
+/**
+ * Turn a resolved model source into what a launch carries: its arguments, and
+ * the record of what was done. The arguments get the target's root arguments in
+ * front, where a CLI reads a global option, its subcommand arguments after the
+ * provider's batch subcommand (`placeSubcommandArgs`), and its model in the
+ * provider's own flag in place of the agent's (`replaceModelArg`). Shared by
+ * the plan and by the spawns that build none (`applyAgentRunOnToSpawn`), so
+ * both refuse the same way.
+ */
+export function applyRunOnToLaunch(input: {
+	agent: Pick<LaunchPlanAgent, 'modelArgs' | 'batchModePrefix'> | null | undefined;
+	toolType: string;
+	args: readonly string[];
+	runOn: Extract<RunOnLaunchResolution, { kind: 'inject' }>;
+	/** The agent's stored gateway, which a model source takes the place of. */
+	gatewayUrl?: string | null;
+}):
+	| { ok: true; args: string[]; runOn: LaunchPlanRunOn }
+	| { ok: false; reason: RunOnRefusalCode; error: string } {
+	const { runOn } = input;
+	const withModel = replaceModelArg(input.agent, input.args, runOn.harnessModel);
+	if (!withModel) {
+		// A recipe with no model flag to carry its model: the harness would ask
+		// the source for whatever model the agent names on its own.
+		return {
+			ok: false,
+			reason: 'run-on-unsupported-provider',
+			error: `This agent is set to run on ${runOn.model}, but Maestro has no model flag for "${input.toolType}" to name it with. Set the model source to Provider to run the agent.`,
+		};
+	}
+	const skippedGatewayUrl = input.gatewayUrl?.trim();
+	return {
+		ok: true,
+		args: [...runOn.args, ...placeSubcommandArgs(input.agent, withModel, runOn.subcommandArgs)],
+		runOn: {
+			model: runOn.model,
+			contextTokens: runOn.contextTokens,
+			args: runOn.args,
+			subcommandArgs: runOn.subcommandArgs,
+			envVarNames: [...Object.keys(runOn.envVars), ...Object.keys(runOn.envVarMerges)],
+			userOverrides: runOn.userOverrides,
+			clearedEnvVars: runOn.clearedEnvVars,
+			...(skippedGatewayUrl ? { skippedGatewayUrl } : {}),
+		},
+	};
 }
 
 export interface AgentLaunchInput {
@@ -105,7 +201,7 @@ export interface AgentLaunchInput {
 	 * grants until a native mechanism is qualified; never expand remote roots here.
 	 */
 	additionalDirectories?: AdditionalDirectory[];
-	/** The agent record's `projectKnowledge`, named in the prompt of a local launch. */
+	/** The agent record's `projectKnowledge`. */
 	projectKnowledge?: ProjectKnowledge;
 	/** The user prompt, already final (system prompt embedded if that applies). */
 	prompt?: string;
@@ -133,6 +229,11 @@ export interface AgentLaunchInput {
 	 * Reported back as `plan.permission`.
 	 */
 	permissionMode?: LaunchPermissionMode;
+	/**
+	 * Keep the provider from answering a refusal on a model of its own choice, because
+	 * Maestro will ask again (`refusal/unattended.ts`). The user's own value wins.
+	 */
+	disableRefusalFallback?: boolean;
 	/** Adds the provider's `batchModeEnvVars` (CLI batch spawns only). */
 	batchMode?: boolean;
 	/** Vars Maestro states about this spawn (caller identity and the like). */
@@ -141,6 +242,16 @@ export interface AgentLaunchInput {
 	querySource?: QuerySource;
 	/** Local only: directories to put in front of PATH. */
 	extraPathDirs?: string[];
+	/**
+	 * The agent's Local Models gateway: its provider and its stored URL. Omit
+	 * (or leave the URL blank) for an agent with none.
+	 */
+	gateway?: { toolType: string; url?: string | null };
+	/**
+	 * The agent's model source with its source looked up (`prepareAgentRunOn`).
+	 * Omit for an agent that runs on its provider's model.
+	 */
+	runOn?: ResolvedRunOn;
 	/** Cue only: inherit just the server-mode allowlist (see `filterServerProcessEnv`). */
 	isServerMode?: boolean;
 	/**
@@ -190,6 +301,13 @@ interface LaunchPlanCommon {
 	/** Command and args to hand the process launcher (or the SSH wrapper, for a remote). */
 	command: string;
 	args: string[];
+	/**
+	 * `args` without the prompt: the caller's arguments with the gateway's root
+	 * arguments, or the model source's root arguments and model, applied. For a
+	 * caller that places the prompt itself (desktop), which must spawn from this
+	 * list and not from the one it passed in.
+	 */
+	launchArgs: string[];
 	cwd: string;
 	prompt: Exclude<PromptDelivery, { via: 'refused' }>;
 	/**
@@ -202,12 +320,29 @@ interface LaunchPlanCommon {
 	 * What a caller that adds its own stdin message (images as stream-json) sends.
 	 */
 	deliveredPrompt?: string;
+	/** On a remote plan: for `wrapSpawnWithSsh`, which checks the files on the host and names them. */
+	projectKnowledge?: ProjectKnowledge;
 	/**
 	 * The vars Maestro sets on top of the inherited environment, merged in tier
 	 * order (see `resolveAgentEnvVars`). What crosses to an SSH remote, and what
 	 * Process Details shows as "set by Maestro".
 	 */
 	envVars: Record<string, string> | undefined;
+	/**
+	 * The gateway this launch goes through, when `envVars` carries its base-URL
+	 * variable (or the config document it was added to, OpenCode). Undefined
+	 * when the agent has none or sets the variable itself. `gateway.args` are
+	 * the provider's config arguments for it (Codex), already placed at the
+	 * FRONT of `args` and `launchArgs`; `gateway.subcommandArgs` were placed
+	 * right after the batch subcommand (OpenCode's `--standalone`).
+	 */
+	gateway: { envVar: string; url: string; args: string[]; subcommandArgs: string[] } | undefined;
+	/**
+	 * The model source this launch uses, when it has one: `envVars` carries its
+	 * variables, and `args` and `launchArgs` already carry its root arguments
+	 * and its model.
+	 */
+	runOn: LaunchPlanRunOn | undefined;
 	/**
 	 * What happened to `requiredSecrets`, by NAME only (safe to log). Absent
 	 * when the agent declares none or the surface does not deliver them.
@@ -246,6 +381,8 @@ export type AgentLaunchPlanResult =
 			ok: false;
 			reason:
 				| Extract<SshLaunchTarget, { kind: 'unresolved' }>['reason']
+				| AgentGatewayRefusalCode
+				| RunOnRefusalCode
 				| 'grok-model-effort-refused'
 				| 'grok-directory-grants-refused'
 				| 'prompt-delivery-refused';
@@ -254,7 +391,10 @@ export type AgentLaunchPlanResult =
 
 /**
  * Plan an agent launch. Fails, before anything is spawned, when SSH is on and
- * no usable remote is configured; never falls back to running locally.
+ * no usable remote is configured (it never falls back to running locally),
+ * when the agent's gateway cannot be used (it never falls back to running
+ * without it), and when its model source cannot run (it never falls back to
+ * the provider's model).
  */
 export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanResult {
 	const target = resolveSshLaunchTarget(input.sshStore, input.sshRemoteConfig);
@@ -311,18 +451,86 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			return { ok: false, reason: 'grok-model-effort-refused', error: error.message };
 		}
 	}
-	const layers = {
-		defaultEnvVars: gatedDefaultEnvVars(
+
+	// The same "own vars replace the provider-level set" rule the layers use.
+	const userEnvVars = input.sessionCustomEnvVars ?? input.agentCustomEnvVars;
+	const remote = target.kind === 'remote' ? { name: target.remote.name } : null;
+
+	const runOn = resolveRunOnLaunch({
+		...input.runOn,
+		toolType: input.runOn?.toolType ?? '',
+		userEnvVars,
+		remote,
+	});
+	if (runOn.kind === 'refused') {
+		return { ok: false, reason: runOn.code, error: runOn.message };
+	}
+
+	// A model source takes the gateway's place, so the gateway is not resolved
+	// at all: one that could not be used must not refuse a launch that was never
+	// going through it.
+	const gateway =
+		runOn.kind === 'inject'
+			? ({ kind: 'none' } as const)
+			: resolveAgentGateway({
+					toolType: input.gateway?.toolType ?? '',
+					gatewayUrl: input.gateway?.url,
+					userEnvVars,
+					remote,
+				});
+	if (gateway.kind === 'refused') {
+		return { ok: false, reason: gateway.code, error: gateway.message };
+	}
+	const planGateway =
+		gateway.kind === 'inject'
+			? {
+					envVar: gateway.envVar,
+					url: gateway.url,
+					args: gateway.args,
+					subcommandArgs: gateway.subcommandArgs,
+				}
+			: undefined;
+
+	let launchArgs = selectionArgs;
+	let planRunOn: LaunchPlanRunOn | undefined;
+	if (runOn.kind === 'inject') {
+		const applied = applyRunOnToLaunch({
 			agent,
-			inheritedSpawnEnv({
-				remote: target.kind === 'remote',
-				globalShellEnvVars: input.globalShellEnvVars,
-			})
-		),
+			toolType: input.runOn?.toolType ?? '',
+			args: selectionArgs,
+			runOn,
+			gatewayUrl: input.gateway?.url,
+		});
+		if (!applied.ok) return applied;
+		launchArgs = applied.args;
+		planRunOn = applied.runOn;
+	} else if (planGateway) {
+		// A global option: ahead of the agent's own arguments, subcommand
+		// included. A subcommand option: right after the subcommand.
+		launchArgs = [
+			...planGateway.args,
+			...placeSubcommandArgs(agent, selectionArgs, planGateway.subcommandArgs),
+		];
+	}
+	const agentDefaultEnvVars = gatedDefaultEnvVars(
+		agent,
+		inheritedSpawnEnv({
+			remote: target.kind === 'remote',
+			globalShellEnvVars: input.globalShellEnvVars,
+		})
+	);
+	const layers = {
+		defaultEnvVars: input.disableRefusalFallback
+			? withoutProviderFallback(agentDefaultEnvVars)
+			: agentDefaultEnvVars,
 		batchModeEnvVars: input.batchMode ? agent?.batchModeEnvVars : undefined,
 		globalShellEnvVars: input.globalShellEnvVars,
 		agentCustomEnvVars: input.agentCustomEnvVars,
 		sessionCustomEnvVars: input.sessionCustomEnvVars,
+		gatewayEnvVars: gateway.kind === 'inject' ? gateway.envVars : undefined,
+		runOnEnvVars: runOn.kind === 'inject' ? runOn.envVars : undefined,
+		runOnEnvVarMerges: runOn.kind === 'inject' ? runOn.envVarMerges : undefined,
+		gatewayEnvVarMerges: gateway.kind === 'inject' ? gateway.envVarMerges : undefined,
 		readOnlyEnvOverrides: input.readOnlyMode ? agent?.readOnlyEnvOverrides : undefined,
 	};
 	const layered = resolveAgentEnvVars(layers);
@@ -339,7 +547,8 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 			? [...new Set(input.requiredSecrets)].sort()
 			: undefined;
 
-	// The paths are on this machine, so a remote launch never carries them.
+	// The files are on the machine the agent runs on. A local plan names them here; a
+	// remote one hands them to the SSH wrapper, which can check them on the host.
 	const knowledge =
 		target.kind === 'local' && projectKnowledgePrompt(input.projectKnowledge)
 			? input.projectKnowledge
@@ -385,7 +594,7 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 		hasImages: input.hasImages,
 		promptBlocks,
 		embeddedImageSupport: input.embeddedImageSupport,
-		args: selectionArgs,
+		args: launchArgs,
 		promptFileDestination:
 			input.prompt !== undefined || promptBlocks !== undefined || input.hasImages
 				? selectPromptFileDestination(agent, sshRemoteId, input.promptFileDestination)
@@ -403,11 +612,15 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 				command: input.remoteCommand || agent?.binaryName || input.command,
 				// A file source is final: the SSH wrapper must not append the prompt
 				// again. Other deliveries retain the wrapper's script placement.
-				args: prompt.via === 'file' ? [...selectionArgs, ...prompt.args] : selectionArgs,
+				args: prompt.via === 'file' ? [...launchArgs, ...prompt.args] : launchArgs,
+				launchArgs,
 				cwd: input.cwd,
 				prompt,
+				...(input.projectKnowledge && { projectKnowledge: input.projectKnowledge }),
 				stdin: undefined,
 				envVars,
+				gateway: planGateway,
+				runOn: planRunOn,
 				...(declaredSecrets
 					? {
 							secrets: {
@@ -430,14 +643,15 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 
 	const args =
 		prompt.via === 'argv' || prompt.via === 'stdin' || prompt.via === 'file'
-			? [...selectionArgs, ...prompt.args]
-			: [...selectionArgs];
+			? [...launchArgs, ...prompt.args]
+			: [...launchArgs];
 	return {
 		ok: true,
 		plan: {
 			target,
 			command: input.command,
 			args,
+			launchArgs,
 			cwd: input.cwd,
 			prompt,
 			stdin:
@@ -446,6 +660,8 @@ export function buildAgentLaunchPlan(input: AgentLaunchInput): AgentLaunchPlanRe
 					: undefined,
 			...(effectivePrompt !== undefined ? { deliveredPrompt: effectivePrompt } : {}),
 			envVars,
+			gateway: planGateway,
+			runOn: planRunOn,
 			...(resolved
 				? {
 						secrets: {

@@ -44,6 +44,28 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-remote-resolver', () => ({
 	getSshRemoteConfig: vi.fn(() => ({ config: null, source: 'session' })),
 }));
 
+// The agent's Local Models gateway: stubbed so these tests say what the helper
+// does with the answer, not how the answer is reached (service.test.ts).
+const mockApplyGateway = vi.fn();
+vi.mock('../../../main/local-models/proxy/service', () => ({
+	applyAgentGatewayToSpawn: (...args: unknown[]) => mockApplyGateway(...args),
+}));
+
+// The agent's model source: stubbed the same way (run-on.test.ts covers how the
+// answer is reached). By default the agent has none, so the spawn is unchanged.
+const mockApplyRunOn = vi.fn();
+const mockStoredRunOn = vi.fn();
+const mockLogRunOn = vi.fn();
+const mockCreateDesktopSideStep = vi.hoisted(() => vi.fn());
+vi.mock('../../../main/local-models/refusal-side-step', () => ({
+	createDesktopSideStep: mockCreateDesktopSideStep,
+}));
+vi.mock('../../../main/local-models/run-on', () => ({
+	applyAgentRunOnToSpawn: (...args: unknown[]) => mockApplyRunOn(...args),
+	storedAgentRunOn: (...args: unknown[]) => mockStoredRunOn(...args),
+	logRunOnLaunch: (...args: unknown[]) => mockLogRunOn(...args),
+}));
+
 // Pin the non-Windows branch so the system-prompt flag is passed inline on
 // every CI host (the Windows temp-file branch is covered by the delivery tests).
 vi.mock('../../../shared/platformDetection', async (importOriginal) => {
@@ -77,7 +99,10 @@ import { getSshRemoteConfig } from '../../../shared/maestro-lib/launch/ssh-remot
 import { logger } from '../../../shared/maestro-lib/host';
 import type { SpawnGroupChatAgentConfig } from '../../../main/group-chat/spawnGroupChatAgent';
 import { spawnGroupChatAgent } from '../../../main/group-chat/spawnGroupChatAgent';
-import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
+import {
+	embedSystemPromptInPrompt,
+	stripEmbeddedSystemPrompt,
+} from '../../../shared/embeddedSystemPrompt';
 import type { AgentConfig } from '../../../main/agents/definitions';
 import type { IProcessManager } from '../../../main/group-chat/group-chat-moderator';
 import type { ProcessConfig } from '../../../main/process-manager/types';
@@ -97,6 +122,15 @@ describe('spawnGroupChatAgent', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockStoredRunOn.mockReturnValue(undefined);
+		mockApplyRunOn.mockImplementation(
+			async (input: { args: string[]; customEnvVars?: Record<string, string> }) => ({
+				ok: true,
+				args: input.args,
+				customEnvVars: input.customEnvVars,
+				runOn: null,
+			})
+		);
 		spawnSpy = vi.fn().mockReturnValue({ pid: 4242, success: true });
 		processManager = {
 			spawn: spawnSpy,
@@ -282,6 +316,253 @@ describe('spawnGroupChatAgent', () => {
 			expect(spawned.command).toBe('ssh');
 		});
 	});
+	describe("the agent's Local Models gateway", () => {
+		beforeEach(() => {
+			mockResolve.mockReturnValue({ mode: 'api', reason: 'auto' });
+		});
+
+		it("is not looked up for a process that is nobody's agent", async () => {
+			await spawnGroupChatAgent({
+				sessionId: 'sess-mod',
+				agentId: 'claude-code',
+				agent: makeAgent(),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				processManager,
+				debugLabel: 'moderator',
+			});
+
+			expect(mockApplyGateway).not.toHaveBeenCalled();
+			expect(spawnSpy).toHaveBeenCalledTimes(1);
+		});
+
+		it('spawns with the arguments and env the gateway gives back', async () => {
+			mockApplyGateway.mockResolvedValue({
+				ok: true,
+				args: ['-c', 'openai_base_url="https://gw.example.com"', 'exec'],
+				customEnvVars: { FOO: '1', OPENAI_BASE_URL: 'https://gw.example.com' },
+				gateway: { envVar: 'OPENAI_BASE_URL', url: 'https://gw.example.com' },
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'sess-p',
+				agentId: 'codex',
+				agent: { id: 'codex', command: 'codex' } as unknown as AgentConfig,
+				args: ['exec'],
+				cwd: '/tmp/work',
+				customEnvVars: { FOO: '1' },
+				maestroAgentId: 'agent-7',
+				processManager,
+			});
+
+			expect(mockApplyGateway).toHaveBeenCalledWith({
+				agentId: 'agent-7',
+				toolType: 'codex',
+				// Its batch subcommand and defaults, for a gateway that needs them (OpenCode).
+				agent: expect.objectContaining({ id: 'codex' }),
+				args: ['exec'],
+				customEnvVars: { FOO: '1' },
+				remote: null,
+			});
+			const spawned = spawnSpy.mock.calls[0][0] as {
+				args: string[];
+				customEnvVars: Record<string, string>;
+			};
+			expect(spawned.args).toEqual(['-c', 'openai_base_url="https://gw.example.com"', 'exec']);
+			expect(spawned.customEnvVars).toEqual({
+				FOO: '1',
+				OPENAI_BASE_URL: 'https://gw.example.com',
+			});
+		});
+
+		it('refuses the turn rather than connect direct when the gateway cannot be used', async () => {
+			mockApplyGateway.mockResolvedValue({ ok: false, error: 'The turn was not sent.' });
+
+			await expect(
+				spawnGroupChatAgent({
+					sessionId: 'sess-p',
+					agentId: 'claude-code',
+					agent: makeAgent(),
+					args: ['--print'],
+					cwd: '/tmp/work',
+					maestroAgentId: 'agent-7',
+					processManager,
+				})
+			).rejects.toThrow('The turn was not sent.');
+			expect(spawnSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("the agent's model source", () => {
+		const QWEN = { type: 'source', endpointId: 'ep-ollama', model: 'qwen3:latest' };
+		const applied = {
+			model: 'qwen3:latest',
+			contextTokens: 40_960,
+			args: [],
+			envVarNames: ['ANTHROPIC_BASE_URL'],
+			userOverrides: [],
+			clearedEnvVars: ['ANTHROPIC_API_KEY'],
+		};
+
+		beforeEach(() => {
+			mockResolve.mockReturnValue({ mode: 'api', reason: 'auto' });
+		});
+
+		it("is not looked up for a process that is nobody's agent", async () => {
+			await spawnGroupChatAgent({
+				sessionId: 'sess-mod',
+				agentId: 'claude-code',
+				agent: makeAgent(),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				processManager,
+				debugLabel: 'moderator',
+			});
+
+			expect(mockApplyRunOn).not.toHaveBeenCalled();
+			expect(mockStoredRunOn).not.toHaveBeenCalled();
+		});
+
+		it('spawns with the arguments and env the target gives back, and skips the gateway', async () => {
+			const agent = makeAgent();
+			mockStoredRunOn.mockReturnValue(QWEN);
+			mockApplyRunOn.mockResolvedValue({
+				ok: true,
+				args: ['--print', '--model', 'qwen3:latest'],
+				customEnvVars: { FOO: '1', ANTHROPIC_BASE_URL: 'http://127.0.0.1:11434' },
+				runOn: applied,
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'sess-p',
+				agentId: 'claude-code',
+				agent,
+				args: ['--print', '--model', 'opus'],
+				cwd: '/tmp/work',
+				customEnvVars: { FOO: '1' },
+				maestroAgentId: 'agent-7',
+				processManager,
+			});
+
+			expect(mockApplyRunOn).toHaveBeenCalledWith({
+				agentId: 'agent-7',
+				toolType: 'claude-code',
+				// The spawn snapshots the agent config before any await.
+				agent: expect.objectContaining(agent),
+				args: ['--print', '--model', 'opus'],
+				customEnvVars: { FOO: '1' },
+				remote: null,
+			});
+			// A model source takes the gateway's place: it is not even asked.
+			expect(mockApplyGateway).not.toHaveBeenCalled();
+			const spawned = spawnSpy.mock.calls[0][0] as {
+				args: string[];
+				customEnvVars: Record<string, string>;
+			};
+			expect(spawned.args).toEqual(['--print', '--model', 'qwen3:latest']);
+			expect(spawned.customEnvVars).toEqual({
+				FOO: '1',
+				ANTHROPIC_BASE_URL: 'http://127.0.0.1:11434',
+			});
+			expect(mockLogRunOn).toHaveBeenCalledWith(
+				'[GroupChat:Spawn]',
+				{ sessionId: 'sess-p', toolType: 'claude-code' },
+				applied
+			);
+		});
+
+		it('falls through to the gateway for an agent with no target', async () => {
+			mockApplyGateway.mockResolvedValue({
+				ok: true,
+				args: ['--print'],
+				customEnvVars: undefined,
+				gateway: null,
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'sess-p',
+				agentId: 'claude-code',
+				agent: makeAgent(),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				maestroAgentId: 'agent-7',
+				processManager,
+			});
+
+			expect(mockApplyRunOn).toHaveBeenCalledTimes(1);
+			expect(mockApplyGateway).toHaveBeenCalledTimes(1);
+			expect(mockLogRunOn).not.toHaveBeenCalled();
+		});
+
+		it('keeps the turn on claude --print whatever token source the agent selected', async () => {
+			mockStoredRunOn.mockReturnValue(QWEN);
+			mockApplyRunOn.mockResolvedValue({
+				ok: true,
+				args: ['--print', '--model', 'qwen3:latest'],
+				customEnvVars: {},
+				runOn: applied,
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'sess-p',
+				agentId: 'claude-code',
+				agent: makeAgent(),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				maestroAgentId: 'agent-7',
+				tokenMode: 'interactive',
+				processManager,
+			});
+
+			expect(mockStoredRunOn).toHaveBeenCalledWith('agent-7');
+			expect(mockResolve).toHaveBeenCalledWith(expect.objectContaining({ tokenMode: 'api' }));
+		});
+
+		it('leaves the token source alone for an agent with no target', async () => {
+			mockApplyGateway.mockResolvedValue({
+				ok: true,
+				args: ['--print'],
+				customEnvVars: undefined,
+				gateway: null,
+			});
+
+			await spawnGroupChatAgent({
+				sessionId: 'sess-p',
+				agentId: 'claude-code',
+				agent: makeAgent(),
+				args: ['--print'],
+				cwd: '/tmp/work',
+				maestroAgentId: 'agent-7',
+				tokenMode: 'interactive',
+				processManager,
+			});
+
+			expect(mockResolve).toHaveBeenCalledWith(
+				expect.objectContaining({ tokenMode: 'interactive' })
+			);
+		});
+
+		it("refuses the turn rather than run it on the provider's model when the target cannot run", async () => {
+			mockApplyRunOn.mockResolvedValue({
+				ok: false,
+				error: 'This agent is set to run on qwen3:latest on Ollama, but the source did not answer.',
+			});
+
+			await expect(
+				spawnGroupChatAgent({
+					sessionId: 'sess-p',
+					agentId: 'claude-code',
+					agent: makeAgent(),
+					args: ['--print'],
+					cwd: '/tmp/work',
+					maestroAgentId: 'agent-7',
+					processManager,
+				})
+			).rejects.toThrow('set to run on qwen3:latest on Ollama');
+			expect(mockApplyGateway).not.toHaveBeenCalled();
+			expect(spawnSpy).not.toHaveBeenCalled();
+		});
+	});
 
 	describe('appendSystemPrompt', () => {
 		const apiDecision = { mode: 'api', reason: 'auto' };
@@ -376,6 +657,46 @@ describe('spawnGroupChatAgent', () => {
 			});
 			const wrapConfig = mockWrapSpawnWithSsh.mock.calls[0][0] as { prompt: string };
 			expect(wrapConfig.prompt).toBe(embedSystemPromptInPrompt('SYS', 'hello'));
+		});
+	});
+
+	describe('shared project knowledge', () => {
+		const turn = () => ({
+			sessionId: 's',
+			agentId: 'codex',
+			agent: { ...makeAgent(), id: 'codex' } as unknown as AgentConfig,
+			args: ['exec'],
+			cwd: '/tmp/work',
+			prompt: 'hello',
+			processManager,
+		});
+
+		it('is named in the prompt of a local turn', async () => {
+			const memoryDirectory = path.resolve('/account/projects/-project/memory');
+			await spawnGroupChatAgent({ ...turn(), projectKnowledge: { memoryDirectory } });
+			const { prompt } = spawnSpy.mock.calls[0][0] as { prompt: string };
+			expect(prompt).toContain(memoryDirectory);
+			expect(stripEmbeddedSystemPrompt(prompt)).toBe('hello');
+		});
+
+		it('is left for the SSH wrapper to check and name on a remote turn', async () => {
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['host'],
+				cwd: '/remote',
+				sshRemoteUsed: { id: 'r1', name: 'R', host: 'h' },
+			});
+			const projectKnowledge = { remoteHost: 'a'.repeat(64), memoryDirectory: '/remote/memory' };
+			await spawnGroupChatAgent({
+				...turn(),
+				projectKnowledge,
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				sshStore: { getSshRemotes: () => [] } as any,
+			});
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0]).toMatchObject({
+				prompt: 'hello',
+				projectKnowledge,
+			});
 		});
 	});
 
@@ -987,5 +1308,71 @@ describe('spawnGroupChatAgent', () => {
 				]);
 			}
 		);
+	});
+
+	describe('a refused turn', () => {
+		const next = vi.fn();
+		const start = async () => {
+			mockResolve.mockReturnValue({ mode: 'api', reason: 'api' });
+			mockApplyGateway.mockImplementation(async (input) => ({ ok: true, gateway: null, ...input }));
+			mockCreateDesktopSideStep.mockReturnValue({
+				first: { kind: 'own', prompt: 'hi', resumeSessionId: 'old', disableProviderFallback: true },
+				next,
+			});
+			const beforeSpawn = vi.fn();
+			await spawnGroupChatAgent({
+				sessionId: 'sess-1',
+				agentId: 'claude-code',
+				agent: getAgentDefinition('claude-code') as AgentConfig,
+				command: 'claude',
+				args: ['--print', '--model', 'opus', '--resume', 'old'],
+				prompt: 'hi',
+				cwd: '/tmp/work',
+				tokenMode: 'api',
+				maestroAgentId: 'agent-1',
+				beforeSpawn,
+				processManager,
+			});
+			const spawned = () => spawnSpy.mock.calls.at(-1)![0] as ProcessConfig;
+			return { first: spawned(), spawned, beforeSpawn };
+		};
+
+		it('is asked again on the Refusal model in the session it names', async () => {
+			const { first, spawned, beforeSpawn } = await start();
+			expect(first.customEnvVars).toMatchObject({ CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1' });
+			expect(mockCreateDesktopSideStep).toHaveBeenCalledWith(
+				expect.objectContaining({
+					turn: expect.objectContaining({ model: 'opus' }),
+					resumeSessionId: 'old',
+				})
+			);
+
+			await first.refusalSideStep!.respawn({
+				kind: 'refusal-model',
+				prompt: 'hi again',
+				resumeSessionId: 'refused',
+				target: { provider: 'claude-code', model: 'sonnet', runOn: { type: 'provider' } },
+				disableProviderFallback: false,
+			});
+			const { args, customEnvVars, refusalSideStep } = spawned();
+			expect(args.join(' ')).toContain('--model sonnet');
+			expect(args.join(' ')).toContain('--resume refused');
+			expect(args).not.toContain('old');
+			expect(customEnvVars?.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+			expect(refusalSideStep).toBeUndefined();
+			expect(beforeSpawn).toHaveBeenCalledOnce();
+		});
+
+		it("runs on the Refusal model's source, not on the agent's", async () => {
+			const { first } = await start();
+			const runOn = { type: 'source', endpointId: 'ep-1', model: 'glm', contextTokens: 64_000 };
+			await first.refusalSideStep!.respawn({
+				kind: 'refusal-model',
+				prompt: 'hi',
+				target: { provider: 'claude-code', runOn } as never,
+				disableProviderFallback: false,
+			});
+			expect(mockApplyRunOn).toHaveBeenLastCalledWith(expect.objectContaining({ target: runOn }));
+		});
 	});
 });

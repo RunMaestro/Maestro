@@ -7,7 +7,7 @@
  * Rules:
  * - Strictly reads colors from `ThemeColors` (zero hardcoded hexes).
  * - Cleanly omits empty/absent optional fields (never prints "N/A" or "-").
- * - Never truncates commands or SusFactor excerpts without a 1-click expandable
+ * - Never truncates commands or quarantined excerpts without a 1-click expandable
  *   `<button aria-expanded aria-controls>` drawer.
  * - Uses `tabular-nums` for fan-out math, run counts, USD/token caps, and scores.
  */
@@ -23,7 +23,10 @@ import type { Theme } from '../../../types';
 import { formatSusFactorScore } from './policyUiHelpers';
 
 export interface CueBlastRadiusSusFactorInfo {
-	score: number;
+	/** Which check stopped the event, as the card's heading. */
+	screenLabel: string;
+	/** Null when nothing could score the event. */
+	score: number | null;
 	threshold?: number;
 	detectorSource?: string;
 	snippet?: string;
@@ -32,7 +35,7 @@ export interface CueBlastRadiusSusFactorInfo {
 export interface CueBlastRadiusCardProps {
 	theme: Theme;
 	blastRadius: CueBlastRadiusPreview;
-	/** Optional SusFactor detector metadata & flagged excerpt. */
+	/** What the prompt-injection screen found, and the text it read. */
 	susFactor?: CueBlastRadiusSusFactorInfo;
 	/** Optional resolved IP/CIDR/origin for outbound webhook / SSRF review. */
 	resolvedDestination?: string;
@@ -441,7 +444,7 @@ export function CueBlastRadiusCard({
 							style={{ color: theme.colors.warning }}
 						>
 							<ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-							SusFactor Score
+							{susFactor.screenLabel}
 						</span>
 						<span
 							className="font-mono font-semibold tabular-nums"
@@ -466,7 +469,7 @@ export function CueBlastRadiusCard({
 								) : (
 									<ChevronRight className="w-3.5 h-3.5 shrink-0" />
 								)}
-								{snippetExpanded ? 'Hide flagged excerpt' : 'Inspect flagged excerpt'}
+								{snippetExpanded ? 'Hide the text' : 'Read the text'}
 							</button>
 							{snippetExpanded ? (
 								<pre

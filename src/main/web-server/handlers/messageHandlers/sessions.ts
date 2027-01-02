@@ -12,6 +12,7 @@ import { AGENT_IDS } from '../../../../shared/agentIds';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { isTranslationFallback } from '../../../../shared/maestro-lib/translation/types';
 import { importInputFromMessage } from '../../../../shared/maestro-lib/runtime/server-requests';
 import {
 	buildDesktopAgentImportDeps,
@@ -26,12 +27,7 @@ import {
 	invokeCallbackReply,
 	type MessageHandlerFn,
 } from './shared';
-import type {
-	WebClient,
-	WebClientMessage,
-	MessageHandlerCallbacks,
-	MessageHandlerContext,
-} from './types';
+import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { resumeHandedTurns } from '../../../pianola/pianola-driver-host';
 
 /**
@@ -114,6 +110,7 @@ export function handleCreateSession(
 	// Extract optional config fields
 	const config: CreateSessionConfig = {};
 	if (message.nudgeMessage) config.nudgeMessage = message.nudgeMessage as string;
+	if (message.autoDrive) config.autoDrive = message.autoDrive;
 	if (message.newSessionMessage) config.newSessionMessage = message.newSessionMessage as string;
 	if (message.customPath) config.customPath = message.customPath as string;
 	if (message.customArgs) config.customArgs = message.customArgs as string;
@@ -142,6 +139,13 @@ export function handleCreateSession(
 	}
 	// autoRunFolderPath can be set outside of the agent's cwd (no confinement needed)
 	if (message.autoRunFolderPath) config.autoRunFolderPath = message.autoRunFolderPath as string;
+	if (typeof message.gatewayUrl === 'string' && message.gatewayUrl) {
+		config.gatewayUrl = message.gatewayUrl;
+	}
+	// Passed as data: the renderer validates it against the provider and the
+	// saved sources, and refuses the create for a target it cannot store.
+	if (message.runOn !== undefined && message.runOn !== null) config.runOn = message.runOn;
+	if (message.seedFromGroup === false) config.seedFromGroup = false;
 	// The rest of the New Agent modal's fields, so `duplicate-agent` creates the
 	// same agent the modal does. Booleans are copied when present: an explicit
 	// `false` is a choice (Adaptive Mode off over SSH, resilience opted out).
@@ -161,6 +165,7 @@ export function handleCreateSession(
 		config.retryOnTokenExhaustion = message.retryOnTokenExhaustion;
 	}
 	if (message.codexAutoResetOnExhaustion === true) config.codexAutoResetOnExhaustion = true;
+	if (message.codexKeepAlive === false) config.codexKeepAlive = false;
 	if (message.codexTransport === 'app-server' || message.codexTransport === 'exec') {
 		config.codexTransport = message.codexTransport;
 	}
@@ -186,6 +191,8 @@ export function handleCreateSession(
 				type: 'create_session_result',
 				success: !!result,
 				sessionId: result?.sessionId,
+				seededFromGroup: result?.seededFromGroup ?? null,
+				skipped: result?.skipped ?? [],
 				...(!result && { error: 'Maestro did not confirm that the new agent was saved.' }),
 				requestId: message.requestId,
 			});
@@ -237,21 +244,26 @@ export function handleImportAgent(
 		if (!ctx.callbacks.enqueueCommand) {
 			return Promise.resolve({ success: false, error: 'Enqueue not configured' });
 		}
-		const args: Parameters<MessageHandlerCallbacks['enqueueCommand']> = [
+		// One call with every slot spelled out, never `args.push()`: a push onto the tuple is not
+		// checked against the slot it lands in, so a slot added in the middle shifted the settings
+		// into `control` and the message was lost. Here the same change fails to compile.
+		return ctx.callbacks.enqueueCommand(
 			agentId,
 			text,
 			'ai',
 			tabId,
 			images,
-			true,
+			true, // background
 			held === true,
-		];
-		// The settings it was queued with ride in the overrides slot, after the routing,
-		// dispatch-callback and admission slots this path leaves empty (R55).
-		if (overrides || originHost) args.push(undefined, undefined, undefined, overrides);
-		// The computer it was sent from, after the agent-only text and entry id slots.
-		if (originHost) args.push(undefined, undefined, originHost);
-		return ctx.callbacks.enqueueCommand(...args);
+			undefined, // consultChain
+			undefined, // mentionRouting
+			undefined, // dispatchCallback
+			undefined, // control
+			overrides, // the settings it was queued with (R55)
+			undefined, // agentText
+			undefined, // entryId
+			originHost // the computer it was sent from
+		);
 	};
 
 	// The live process table: a replaced copy is read busy from it and stopped on it.
@@ -523,10 +535,13 @@ export function handleProviderTranslation(
 	}
 	const allowedKeys = [
 		'toolType',
+		'tabId',
 		'migrationAction',
 		'acceptTranslationLimitations',
 		'selectedUserResources',
 		'migrationPlanId',
+		'projectResourcesIntoRepo',
+		'translationFallback',
 	];
 	if (Object.keys(patch).some((key) => !allowedKeys.includes(key))) {
 		ctx.sendError(client, 'Provider translation cannot include unrelated settings edits');
@@ -534,7 +549,9 @@ export function handleProviderTranslation(
 	}
 	if (
 		typeof patch.migrationAction !== 'string' ||
-		!['plan', 'apply', 'status', 'recover', 'rollback', 'switch'].includes(patch.migrationAction)
+		!['plan', 'apply', 'status', 'recover', 'rollback', 'switch', 'continue'].includes(
+			patch.migrationAction
+		)
 	) {
 		ctx.sendError(client, 'Invalid provider translation action');
 		return;
@@ -542,6 +559,14 @@ export function handleProviderTranslation(
 	// `switch` changes the provider WITHOUT converting, so it needs a destination.
 	if (patch.migrationAction === 'switch' && patch.toolType === undefined) {
 		ctx.sendError(client, 'Switching provider requires a destination provider');
+		return;
+	}
+	// `continue` settles ONE tab whose context nothing converts, by the user's explicit choice.
+	if (
+		(patch.migrationAction === 'continue') !== isTranslationFallback(patch.translationFallback) ||
+		(patch.migrationAction === 'continue' && patch.tabId === undefined)
+	) {
+		ctx.sendError(client, 'Continuing without a conversion requires a tab and a choice');
 		return;
 	}
 	if (
@@ -552,6 +577,9 @@ export function handleProviderTranslation(
 		return;
 	}
 	if (
+		(patch.tabId !== undefined && (typeof patch.tabId !== 'string' || !patch.tabId.trim())) ||
+		(patch.projectResourcesIntoRepo !== undefined &&
+			typeof patch.projectResourcesIntoRepo !== 'boolean') ||
 		(patch.acceptTranslationLimitations !== undefined &&
 			typeof patch.acceptTranslationLimitations !== 'boolean') ||
 		(patch.migrationPlanId !== undefined &&
@@ -582,7 +610,8 @@ export function handleListDesktopSessions(
 	const capturedAt = Date.now();
 	// A worker of Pianola asks this every few seconds, so it also finds what a restart left.
 	if (client.cli) resumeHandedTurns(ctx.callbacks);
-	const snapshot = ctx.callbacks.listDesktopSessions?.();
+	const awaitTabId = typeof message.awaitTabId === 'string' ? message.awaitTabId : undefined;
+	const snapshot = ctx.callbacks.listDesktopSessions?.(awaitTabId ? { awaitTabId } : undefined);
 	if (!snapshot) {
 		ctx.send(client, {
 			type: 'desktop_sessions_list',
@@ -742,6 +771,14 @@ function sendSessionHistory(
 		sessionId: result.sessionId,
 		agentId: result.agentId,
 		agentSessionId: result.agentSessionId,
+		provider: result.provider,
+		agentProvider: result.agentProvider,
+		tabProvider: result.tabProvider,
+		turnProvider: result.turnProvider,
+		pendingTranslation: result.pendingTranslation,
+		effectiveModel: result.effectiveModel,
+		effectiveEffort: result.effectiveEffort,
+		runOn: result.runOn,
 		projectPath: result.projectPath,
 		messages: result.messages,
 		...(result.currentTurn && { currentTurn: result.currentTurn }),

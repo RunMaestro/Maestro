@@ -43,6 +43,7 @@ import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { toastAccentColor, ToastIcon } from './Toast';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
+import { rootFontSizePx } from '../utils/labelWidth';
 
 type NotificationFilter = 'unread' | 'all';
 
@@ -139,7 +140,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 	const menuRef = useRef<HTMLDivElement>(null);
 	const large = useSettingsStore((s) => s.notificationCenterLarge);
 	const [defaultSize] = useState(() => {
-		const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+		const rem = rootFontSizePx();
 		return { width: (large ? 38 : 22) * rem, height: (large ? 48 : 32) * rem };
 	});
 	const [viewport, setViewport] = useState(getViewportSize);
@@ -279,6 +280,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 			}}
 			role="dialog"
 			aria-label="Notifications"
+			data-modal-id="notification-center"
 			data-testid="notification-center"
 		>
 			{/* Title, filter, close: the 1fr side columns keep the filter centered

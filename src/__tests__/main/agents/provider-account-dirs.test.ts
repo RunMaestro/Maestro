@@ -392,6 +392,17 @@ describe('getProviderAccountDirs', () => {
 		});
 
 		expect(dirs).toEqual([defaultHome]);
+
+		// Each directory still holds its own login, which is what a sign-in list needs.
+		expect(
+			await getProviderAccountDirs('claude-code', {
+				homeDir,
+				env: {},
+				sessions: [],
+				agentLevelEnvVars: {},
+				separateSharedPools: true,
+			})
+		).toEqual([defaultHome, sharedHome]);
 	});
 
 	it('reads a shared pool once while still reading a genuinely separate account', async () => {

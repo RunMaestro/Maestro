@@ -32,7 +32,7 @@ import {
 	normalizeTabGroups,
 } from '../../../renderer/utils/panelLayout';
 import { closeBrowserTab, closeFileTab } from '../../../renderer/utils/tabHelpers';
-import { closeTerminalTab } from '../../../renderer/utils/terminalTabHelpers';
+import { closeTerminalTab } from '../../../renderer/utils/tabHelpers';
 
 const { invokeHandlers } = vi.hoisted(() => ({
 	invokeHandlers: new Map<string, (...args: unknown[]) => unknown>(),

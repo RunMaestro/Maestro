@@ -27,6 +27,7 @@
  * instead of through `maestro-sessions.json`, which it would overwrite.
  */
 
+import { parseAutoDriveSettings } from '../../../shared/autoDrive';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1240,6 +1241,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			customContextWindow: settings.customContextWindow,
 			newSessionMessage: settings.newSessionMessage,
 			nudgeMessage: settings.nudgeMessage,
+			autoDrive: parseAutoDriveSettings(settings.autoDrive),
 			enableMaestroP: settings.enableMaestroP,
 			maestroPMode: settings.maestroPMode,
 			contextWindowSource: settings.contextWindowSource,

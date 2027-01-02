@@ -44,6 +44,7 @@ export interface SpawnProcessConfig {
 	 *  when any of that cannot hold. Grok only. */
 	grokNativeCommand?: GrokAcpNativeCommandIntent;
 	readOnlyMode?: boolean; // For read-only/plan mode
+	sketchRestricted?: boolean; // A Sketch Book restricted turn: read-only with the provider's sketch recipe (restricted-posture.ts)
 	modelId?: string; // For model selection
 	yoloMode?: boolean; // For YOLO/full-access mode (bypasses confirmations)
 	permissionMode?: 'full' | 'standard' | 'readonly'; // 3-way permission mode (overrides readOnlyMode/yoloMode)
@@ -55,6 +56,11 @@ export interface SpawnProcessConfig {
 	sessionCustomEffort?: string; // Session-specific effort/reasoning level
 	sessionCyberAccessProgram?: string; // Codex Cyber access program (Daybreak); unset is Off
 	sessionCustomContextWindow?: number; // Session-specific context window size
+	// The model source THIS turn launches on in place of the agent's stored one:
+	// a tier's target, resolved by the renderer for an Auto Run task
+	// (`turnRunOnTarget`). Data, validated by the model source path. Absent means the
+	// agent's own target, which the handler reads from the store.
+	runOnOverride?: unknown;
 	// Session's Additional Directories. Providers that declare
 	// `supportsAdditionalDirectories` turn these into native grant flags
 	// (e.g. --add-dir); every agent also gets them via the system prompt.
@@ -92,6 +98,17 @@ export interface SpawnProcessConfig {
 	// Stats tracking options
 	querySource?: 'user' | 'auto'; // Whether this query is user-initiated or from Auto Run
 	tabId?: string; // Tab ID for multi-tab tracking
+	// The consult chain this spawn runs IN, already at its own depth, when the
+	// turn descends from another agent's delegation (`maestro-cli dispatch`).
+	// Data: the handler narrows it with `parseConsultChain`. Absent means the
+	// spawn is the root of a user message, and the handler mints the chain.
+	consultChain?: unknown;
+	// The turn asks a refused message again: which Refusal models were asked so far.
+	// Data: the handler narrows it with `parseRefusalChain`.
+	refusalChain?: unknown;
+	// The turn is a Federation hosted agent's: its message arrived over the client protocol. The
+	// handler stamps `MAESTRO_HOSTED_TURN` (`hostedTurnEnv()`), as `maestro-cli host` does.
+	hostedTurn?: boolean;
 	/** The execution-queue item this turn runs, when it runs a queued message. Lets a
 	 *  dispatch callback tell its own turn from the others queued on the same tab. */
 	queueItemId?: string;

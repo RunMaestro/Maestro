@@ -21,10 +21,12 @@ import {
 	reportAuthFailure,
 	resolveAuthOutage,
 	useAuthOutageStore,
+	type AuthOutage,
 } from '../../../renderer/stores/authOutageStore';
 import { signInAfterError } from '../../../renderer/services/signInPrompt';
 import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { createMockAITab, createMockSession } from '../../helpers';
+import { pairedStationFields } from '../../helpers/mockSession';
 import type { Session } from '../../../renderer/types';
 
 const HOME = '/home/testuser';
@@ -45,6 +47,17 @@ function seed(overrides: Partial<Session> = {}): Session {
 	});
 	useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 	return session;
+}
+
+/** The outages that hold the agent, newest first. Each account has its own. */
+function heldBy(): AuthOutage[] {
+	return Object.values(useAuthOutageStore.getState().outages)
+		.filter((outage) => outage.blocked.some((agent) => agent.sessionId === 's1'))
+		.sort((a, b) => b.startedAt - a.startedAt);
+}
+
+function resolveHeldOutages(): void {
+	heldBy().forEach((outage) => resolveAuthOutage(outage.providerKey));
 }
 
 function current(): Session {
@@ -81,7 +94,7 @@ describe('switchAgentAccount', () => {
 	it('takes the agent off an auth outage only when it lands on another account', async () => {
 		seed();
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 
 		// Same account: still the login that was rejected.
 		await switchAgentAccount('s1', `${HOME}/.claude-a`);
@@ -197,7 +210,7 @@ describe('switchAgentAccount', () => {
 	it('releases an agent whose save failed once the retry saves the same account', async () => {
 		seed();
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
 
 		const failed = await switchAgentAccount('s1', `${HOME}/.claude-b`);
@@ -215,7 +228,7 @@ describe('switchAgentAccount', () => {
 		// moves no account: the login that was rejected is still the one in use.
 		seed({ customEnvVars: undefined });
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 
 		const result = await switchAgentAccount('s1', `${HOME}/.claude`);
 		expect(result).toEqual({ ok: true, missingConversations: 0 });
@@ -229,7 +242,7 @@ describe('switchAgentAccount', () => {
 			async ({ customEnvVars }) => customEnvVars?.CLAUDE_CONFIG_DIR || `${HOME}/.claude`
 		);
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
 
 		const failed = await switchAgentAccount('s1', `${HOME}/.claude`);
@@ -251,7 +264,7 @@ describe('switchAgentAccount', () => {
 
 		now.mockReturnValue(2_000);
 		reportAuthFailure({ sessionId: 's1', message: 'expired' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 
 		// The live account is already B, so this is the rejected login again.
 		await switchAgentAccount('s1', `${HOME}/.claude-b`);
@@ -271,7 +284,7 @@ describe('switchAgentAccount', () => {
 		useAuthOutageStore.setState({ outages: {} });
 		now.mockReturnValue(2_000);
 		reportAuthFailure({ sessionId: 's1', message: 'expired again' });
-		const blocked = () => useAuthOutageStore.getState().outages['claude-code']?.blocked.length ?? 0;
+		const blocked = () => heldBy().length;
 
 		await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(blocked()).toBe(1);
@@ -279,7 +292,7 @@ describe('switchAgentAccount', () => {
 	});
 
 	describe('when the new account rejects a turn while the save is pending', () => {
-		const outage = () => useAuthOutageStore.getState().outages['claude-code'];
+		const outage = () => heldBy()[0];
 		let now: MockInstance<typeof Date.now>;
 
 		beforeEach(() => {
@@ -292,7 +305,7 @@ describe('switchAgentAccount', () => {
 		/** The save settles as `saved` after B has rejected a turn and opened its own outage. */
 		function rejectDuringSave(saved: boolean): void {
 			vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(async () => {
-				resolveAuthOutage('claude-code');
+				resolveHeldOutages();
 				now.mockReturnValue(2_000);
 				reportAuthFailure({ sessionId: 's1', message: 'B rejected' });
 				return saved;
@@ -430,6 +443,12 @@ describe('loadAgentAccountContext', () => {
 		});
 		const context = await loadAgentAccountContext(session);
 		expect(context.blocker).toMatch(/SSH/);
+		expect(window.maestro.agents.getProviderAccounts).not.toHaveBeenCalled();
+	});
+
+	it("does not offer this computer's accounts to an agent on a paired station", async () => {
+		const context = await loadAgentAccountContext(seed(pairedStationFields()));
+		expect(context.blocker).toMatch(/another machine/);
 		expect(window.maestro.agents.getProviderAccounts).not.toHaveBeenCalled();
 	});
 });

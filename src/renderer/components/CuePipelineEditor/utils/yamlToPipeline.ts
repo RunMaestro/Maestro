@@ -293,6 +293,17 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 	// Valid on every event, whether or not its panel shows a filter.
 	if (sub.filter != null) config.filter = sub.filter;
 
+	// The gate applies to every event type, so it is read outside the switch.
+	// Both fields are part of `triggerGroupKey`, which is what keeps two subs
+	// with different gates from collapsing onto this one node.
+	if (sub.gate != null) config.gate = sub.gate;
+	if (sub.gate_on_unavailable != null) config.gate_on_unavailable = sub.gate_on_unavailable;
+	// The injection screen is read the same way, and is in `triggerGroupKey`
+	// for the same reason.
+	if (sub.screen_injection != null) config.screen_injection = sub.screen_injection;
+	if (sub.on_battery != null) config.on_battery = sub.on_battery;
+	if (sub.injection_threshold != null) config.injection_threshold = sub.injection_threshold;
+
 	switch (sub.event as CueEventType) {
 		case 'plugin.event':
 			config.plugin = sub.plugin;
@@ -419,6 +430,10 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'User Returns';
 		case 'presence.leave':
 			return 'User Leaves';
+		case 'power.battery':
+			return 'On Battery';
+		case 'power.ac':
+			return 'Plugged In';
 		case 'system.wake':
 			return 'Computer Wakes';
 		case 'agent.idle':

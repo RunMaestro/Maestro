@@ -10,6 +10,11 @@ import type { CueEscalationResolvedEvent } from '../../../../main/preload/cuePol
 import type { CueLogPayload } from '../../../../shared/cue-log-types';
 import { useCuePolicy } from '../../../../renderer/hooks/cue/useCuePolicy';
 
+const SCREEN_STATUS = {
+	injection: { state: 'ready', detail: 'Runs on every installed classifier.' },
+	susFactor: { enabledAgents: 0, required: false, failMode: 'open' },
+};
+
 describe('useCuePolicy', () => {
 	let escalationOpenedCb: ((esc: CuePendingEscalationSummary) => void) | null = null;
 	let escalationResolvedCb: ((evt: CueEscalationResolvedEvent) => void) | null = null;
@@ -51,6 +56,7 @@ describe('useCuePolicy', () => {
 	};
 
 	const mockCueApi = {
+		getScreenStatus: vi.fn(),
 		onActivityUpdate: vi.fn((cb: (payload: CueLogPayload) => void) => {
 			activityUpdateCb = cb;
 			return () => {
@@ -78,6 +84,7 @@ describe('useCuePolicy', () => {
 		mockPolicyApi.listEscalations.mockResolvedValue([]);
 		mockPolicyApi.listAudit.mockResolvedValue({ events: [], nextCursor: null });
 		mockSusFactorApi.listBlocks.mockResolvedValue([]);
+		mockCueApi.getScreenStatus.mockResolvedValue(SCREEN_STATUS);
 
 		(window as unknown as Record<string, unknown>).maestro = {
 			...(window.maestro ?? {}),

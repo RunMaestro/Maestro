@@ -66,6 +66,8 @@ export interface PianolaScopeOwner {
 	isPianola: boolean;
 	/** Another machine. Excluded unless reachable over SSH or hosted through Federation. */
 	remote: boolean;
+	/** Auto Drive answers this agent's finished turns. Not part of its identity. */
+	autoDrive?: boolean;
 	/**
 	 * This desktop runs its CLI through ssh, so the native turn, the transcript and the
 	 * only queue that sends to it are here, and every fence holds as it does for a local

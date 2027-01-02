@@ -92,6 +92,7 @@ export interface PhoneSheetOptionRowProps {
 	label: string;
 	/** Second line under the label, for options that need explaining. */
 	description?: string;
+	disabled?: boolean;
 	selected: boolean;
 	accent: string;
 	onSelect: () => void;
@@ -106,6 +107,7 @@ export interface PhoneSheetOptionRowProps {
 export function PhoneSheetOptionRow({
 	label,
 	description,
+	disabled,
 	selected,
 	accent,
 	onSelect,
@@ -118,7 +120,8 @@ export function PhoneSheetOptionRow({
 		<button
 			type="button"
 			onClick={onSelect}
-			className="card-button flex w-full items-center gap-3 pl-11 pr-4 text-left"
+			disabled={disabled}
+			className="card-button flex w-full items-center gap-3 pl-11 pr-4 text-left disabled:opacity-60 disabled:cursor-not-allowed"
 			style={{
 				minHeight: PHONE_SHEET_OPTION_HEIGHT,
 				color: selected ? accent : theme.colors.textMain,
@@ -150,6 +153,8 @@ export interface PhoneSheetActionRowProps {
 	theme: Theme;
 	/** Color for the icon. Defaults to the dim text color. */
 	iconColor?: string;
+	/** On/off state for a row that is a toggle rather than a one-shot action. */
+	pressed?: boolean;
 	testId?: string;
 }
 
@@ -159,12 +164,14 @@ export function PhoneSheetActionRow({
 	onSelect,
 	theme,
 	iconColor,
+	pressed,
 	testId,
 }: PhoneSheetActionRowProps) {
 	return (
 		<button
 			type="button"
 			onClick={onSelect}
+			aria-pressed={pressed}
 			className="flex w-full items-center gap-3 px-4 text-left border-b"
 			style={{
 				minHeight: PHONE_SHEET_ROW_HEIGHT,

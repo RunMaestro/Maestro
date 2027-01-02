@@ -47,7 +47,7 @@ not completion evidence. A later message clears completion and reveals the same
 tab. Relay must only invoke this method from a verified task completion source
 (for example an authorized user's explicit `/done`), never from assistant prose.
 
-Settings → General → Relay conversation archive controls the inactivity period
+Settings → Plugins → Relay → Hide finished Discord chats controls the inactivity period
 (`relayArchiveHours`, default 24, 0 disables). The owning desktop hides a tab only
 after explicit task completion and inactivity, protecting running/queued work,
 bookmarks, stars, saved selection, unread messages, drafts and tiled tabs. Hiding
@@ -134,6 +134,8 @@ sessions are attributed only when the private binding store proves ownership by
 Relay and that exact Maestro agent; ordinary CLI sessions remain unattributed.
 This backfill adds origin metadata, not historical turn entries. Existing History
 filter selections gain `RELAY` on upgrade; a later explicit deselection persists.
+The `RELAY` filter pill is offered only while the plugin is installed or the
+lookback window holds `RELAY` entries.
 
 ## Live activity and conversation provenance
 

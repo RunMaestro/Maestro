@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { resolveSynopsisProvider } from '../../../main/utils/director-notes-provider';
 import {
+	isExplicitSynopsisProvider,
 	pickFirstAvailableProvider,
+	resolveDirectorNotesSynopsisSource,
 	synopsisProviderChoice,
 } from '../../../shared/directorNotesProvider';
 import type { AgentDetector } from '../../../main/agents';
@@ -38,6 +40,33 @@ describe('synopsisProviderChoice', () => {
 		expect(synopsisProviderChoice({ provider: 'codex' })).toBe('auto');
 		expect(synopsisProviderChoice({ provider: 'codex', autoSelectProvider: true })).toBe('auto');
 		expect(synopsisProviderChoice({ provider: 'codex', autoSelectProvider: false })).toBe('codex');
+	});
+
+	it('sends the local-model sentinel for a local writer, whatever the agent settings say', () => {
+		expect(synopsisProviderChoice({ provider: 'codex', source: 'local' })).toBe('local-model');
+		expect(
+			synopsisProviderChoice({ provider: 'codex', autoSelectProvider: false, source: 'local' })
+		).toBe('local-model');
+		// The agent is the default writer, so an older settings record keeps its pick.
+		expect(synopsisProviderChoice({ provider: 'codex', autoSelectProvider: false })).toBe('codex');
+		expect(
+			synopsisProviderChoice({ provider: 'codex', autoSelectProvider: false, source: 'agent' })
+		).toBe('codex');
+	});
+
+	it('names one provider only for an explicit pick, so overrides never reach a sentinel', () => {
+		expect(isExplicitSynopsisProvider('codex')).toBe(true);
+		expect(isExplicitSynopsisProvider('auto')).toBe(false);
+		expect(isExplicitSynopsisProvider('local-model')).toBe(false);
+	});
+});
+
+describe('resolveDirectorNotesSynopsisSource', () => {
+	it('reads anything but local as the agent', () => {
+		expect(resolveDirectorNotesSynopsisSource('local')).toBe('local');
+		expect(resolveDirectorNotesSynopsisSource('agent')).toBe('agent');
+		expect(resolveDirectorNotesSynopsisSource(undefined)).toBe('agent');
+		expect(resolveDirectorNotesSynopsisSource('ollama')).toBe('agent');
 	});
 });
 

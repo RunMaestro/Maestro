@@ -341,16 +341,16 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 
 					// Submit to leaderboard in background. This run's time is already on
 					// the local badge, so every branch must either ship the delta or
-					// answer false, which queues it: time that never ships a delta is
+					// answer `landed: false`, which queues it: time that never ships a delta is
 					// lost for good.
-					void shipAutoRunCredit(launchElapsedMs, (deltaMs) => {
+					void shipAutoRunCredit(launchElapsedMs, (deltaMs, deltaId) => {
 						// Read now, not when the run ended: this may have waited behind
 						// another submission while the user edited the profile.
 						const reg = useSettingsStore.getState().leaderboardRegistration;
 						if (!reg?.authToken) {
 							// The token arrives when the user confirms their email.
 							logger.warn('Leaderboard submission queued: no auth token');
-							return Promise.resolve(false);
+							return Promise.resolve({ landed: false, posted: false });
 						}
 						return window.maestro.leaderboard
 							.submit({
@@ -367,6 +367,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								authToken: reg.authToken,
 								deltaMs,
 								deltaRuns: 1,
+								deltaId,
 								clientTotalTimeMs: updatedCumulativeTimeMs,
 								source: 'auto-run',
 							})
@@ -431,13 +432,13 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 										}
 									}
 								}
-								return result.success;
+								return { landed: result.success, posted: true };
 							})
 							.catch((error) => {
 								captureException(error, {
 									extra: { operation: 'leaderboard-submit', badgeLevel: updatedBadgeLevel },
 								});
-								return false;
+								return { landed: false, posted: true };
 							});
 					});
 				} else {

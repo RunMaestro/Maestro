@@ -70,6 +70,8 @@ import {
 } from '../utils/network-address-watcher';
 import { captureException } from '../utils/sentry';
 import { WebSocketMessageHandler } from './handlers';
+import { handleACappellaSignalDisconnect } from './handlers/messageHandlers/acappellaSignal';
+import { handleDeviceSpeechDisconnect } from './handlers/messageHandlers/deviceSpeech';
 import { BroadcastService } from './services';
 import {
 	ApiRoutes,
@@ -94,6 +96,7 @@ import {
 } from './asset-compression';
 import { clearStaticRouteCaches } from './routes/staticRoutes';
 import { webLoginPreHandler } from './auth/web-login-hook';
+import { closeServerNow } from './close-now';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
@@ -639,6 +642,7 @@ export class WebServer {
 			true,
 			undefined,
 			undefined,
+			undefined,
 			true
 		);
 	}
@@ -661,8 +665,9 @@ export class WebServer {
 			prompt,
 			true,
 			placement.hidden,
-			undefined,
-			undefined,
+			undefined, // consultChain
+			undefined, // mentionRouting
+			undefined, // control
 			placement.quietCompletion
 		);
 	}
@@ -985,6 +990,11 @@ export class WebServer {
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
 			},
 			onClientDisconnect: (clientId) => {
+				// Tears down any A Cappella peer connection and closes the voice
+				// session if this socket's device was holding the microphone. A
+				// dropped socket must not leave a hot mic behind.
+				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				// Release only this connection's capture/input lease. Accepted host
 				// work and terminals survive disconnecting a browser or Lite.
 				void this.releaseWebClient(clientId);
@@ -994,6 +1004,8 @@ export class WebServer {
 				);
 			},
 			onClientError: (clientId) => {
+				handleACappellaSignalDisconnect(clientId);
+				handleDeviceSpeechDisconnect(clientId);
 				void this.releaseWebClient(clientId);
 			},
 			handleMessage: (clientId, message) => {
@@ -1689,7 +1701,8 @@ export class WebServer {
 		}
 	}
 
-	async stop(): Promise<void> {
+	/** Stop serving. `force` destroys open connections instead of waiting for them to close. */
+	async stop({ force = false }: { force?: boolean } = {}): Promise<void> {
 		const wasRunning = this.isRunning;
 		// Mark stopped first so an in-flight startTunnel observes shutdown immediately.
 		this.isRunning = false;
@@ -1751,8 +1764,9 @@ export class WebServer {
 		}
 
 		try {
+			if (force) await closeServerNow(this.server);
 			if (clientReleasePromise) await clientReleasePromise;
-			await this.server.close();
+			if (!force) await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);
 		} catch (error) {

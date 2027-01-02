@@ -1,3 +1,13 @@
+import { isAutoModel } from '../../autoModel';
+import { resolveAutoTurn } from '../../autoTurn';
+import { resolveCommandTurnSettings } from '../../customCommandLevels';
+import { parseRunOnTarget } from '../../local-models/run-on';
+import { withTurnOverrideSettings, withWireTurnSettings } from '../../queuedTurnSettings';
+import { prepareTabForSend, TranslationSendWaitError } from '../translation/send';
+import type { NativeTranslationService } from '../translation/service';
+import { projectTabProvider, type ProviderSwitchAgent } from '../agents/providerSwap';
+import { createRuntimeTranslationService } from './translation';
+import { createRuntimeSendHost } from './translation-send';
 /**
  * The runtime's turns: send, queue, stop, and the per-tab event stream (CH-2 to CH-5, gap L10).
  *
@@ -88,7 +98,7 @@ import type { SessionImageStore } from '../store/session-images';
 import { transcriptOf, type LogEntryRecord } from '../store/transcript';
 import { agentIdCanReadImages } from '../providers/capabilities';
 import { getAgentDisplayName } from '../../agentMetadata';
-import { isCodexTransport } from '../../codexTransport';
+import { isCodexTransport, type CodexTransport } from '../../codexTransport';
 import { steeringSocketPathFor } from '../../chatSteeringSocket';
 import type { BinaryDetectionResult } from '../launch/path-prober';
 import { createOutputParser } from '../parsers/parser-factory';
@@ -112,7 +122,7 @@ import {
 	turnModelEffort,
 } from '../turns/assemble';
 import { loadTurnContext, readTurnEffortSupport } from '../turns/context';
-import { resolveSlashCommand } from '../turns/prompt';
+import { resolveSlashCommand, turnAgentNotes } from '../turns/prompt';
 import {
 	buildUserTranscriptEntry,
 	createTurnRecorder,
@@ -138,6 +148,8 @@ import { createRuntimeSteering, type SteeredTurnHandle } from './steering';
 import type { DataDirVerdict } from './data-dir-lock';
 import type { ProcessRegistry } from './processes';
 import { createSshRemoteStore } from './ssh-store';
+import { createRuntimeHelperModels } from './helper-models';
+import type { HelperModels } from '../helpers/models';
 import { createTurnRetries, retryEndedText, retryWaitingText } from './turn-retries';
 import { parseSavedItem, type TurnItem } from './turn-item';
 import { createWaitingTurnsStore, type TurnRetry } from './waiting-turns-store';
@@ -182,6 +194,7 @@ export interface RuntimeTurnOptions {
 
 /** Seams for tests: the provider launch and the probes `loadTurnContext` makes. */
 export interface RuntimeTurnDeps {
+	translation?: Pick<NativeTranslationService, 'run'>;
 	runAgentTurn: typeof runAgentTurn;
 	probeBinary?(binaryName: string, customPath?: string): Promise<BinaryDetectionResult>;
 	readGitBranch?(cwd: string): Promise<string | undefined>;
@@ -236,8 +249,12 @@ export interface RuntimeTurns {
 	readonly sideQuestions: Pick<RuntimeSideQuestions, 'ask'>;
 	/** One unattended turn for another machine. The consults own its Stop and shutdown. */
 	readonly agentRuns: AgentRunLedger;
+	/** One short answer from a provider's cheap model, for Maestro itself. */
+	readonly helperModels: HelperModels;
 	/** The agent's tabs whose failed turn this host retries (`AITabRecord.retryPending`). */
 	retryingTabs(agentId: string): ReadonlySet<string>;
+	/** A turn runs, or a message waits, on the tab. */
+	isTabBusy(agentId: string, tabId: string): boolean;
 	/** Take up the messages the last host left waiting. Once, when everything a turn needs is up. */
 	restore(): Promise<void>;
 	/** Settles when what waits is on disk. */
@@ -283,30 +300,71 @@ function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTur
 		...(item.overrides?.saveToHistory !== undefined
 			? { saveToHistory: item.overrides.saveToHistory }
 			: {}),
+		...(item.overrides?.autoDrive ? { autoDrive: true as const } : {}),
 	};
 }
 
-/** The settings a message runs with, as they stand now: the sender's own choice, else the tab's, else the agent's. */
+/** The item once the person's own words are in it: no longer Auto Drive's message. */
+function asPersonsMessage(item: TurnItem): TurnItem {
+	if (!item.overrides?.autoDrive) return item;
+	const { autoDrive: _mark, ...overrides } = item.overrides;
+	return { ...item, overrides };
+}
+
+/** An agent and one of its tabs as one provider runs them: `provider`, else the one the tab is on. */
+export function projectTurnRecords(
+	record: AgentRecord,
+	tabRecord: AITabRecord,
+	provider?: ToolType
+) {
+	return projectTabProvider(
+		{
+			...record,
+			toolType: record.toolType as ToolType,
+			contextWindowSource:
+				record.contextWindowSource === 'user-edited' ? ('user-edited' as const) : undefined,
+			runOn: record.runOn,
+			providerOverrides: record.providerOverrides as ProviderSwitchAgent['providerOverrides'],
+		},
+		{
+			...tabRecord,
+			tabProvider: tabRecord.tabProvider as ToolType | undefined,
+			agentSessionId: tabRecord.agentSessionId ?? null,
+		},
+		provider
+	);
+}
+
+/**
+ * The settings a message runs with, as they stand now: the sender's own choice, else the tab's,
+ * else the agent's, on the provider the tab is on.
+ */
 function turnSettingsNow(
 	record: AgentRecord,
 	tabRecord: AITabRecord,
 	overrides: TurnOverrides | undefined
 ): Pick<TurnItem, 'turnSettings' | 'settingsProvider'> {
-	const agent = toTurnAgent(record);
+	const projected = projectTurnRecords(record, tabRecord).agent;
+	const agent = toTurnAgent(projected);
 	const tab = toTurnTab(tabRecord);
+	const runOn = parseRunOnTarget(projected.runOn ?? { type: 'provider' });
+	if (!runOn.ok) throw new Error(runOn.error);
+	const isCodex = projected.toolType === 'codex';
+	const own: TurnItem['turnSettings'] = {
+		runOn: structuredClone(runOn.target),
+		model: tab.customModel ?? agent?.customModel,
+		effort: tab.customEffort ?? agent?.customEffort,
+		...(isCodex && {
+			cyberAccessProgram: tab.cyberAccessProgram ?? agent?.cyberAccessProgram ?? null,
+		}),
+	};
 	return {
-		turnSettings: {
-			model: overrides?.model ?? tab.customModel ?? agent?.customModel,
-			effort: overrides?.effort ?? tab.customEffort ?? agent?.customEffort,
-			...(record.toolType === 'codex' && {
-				cyberAccessProgram:
-					overrides?.cyberAccessProgram ??
-					tab.cyberAccessProgram ??
-					agent?.cyberAccessProgram ??
-					null,
-			}),
-		},
-		settingsProvider: record.toolType,
+		turnSettings: withTurnOverrideSettings(own, {
+			model: overrides?.model,
+			effort: overrides?.effort,
+			cyberAccessProgram: isCodex ? overrides?.cyberAccessProgram : undefined,
+		}),
+		settingsProvider: projected.toolType,
 	};
 }
 
@@ -314,6 +372,12 @@ function turnSettingsNow(
 function inlineQueuedImages(images: readonly string[]): { images?: string[] } {
 	const { inline } = inlineImageList(images);
 	return inline.length > 0 ? { images: inline } : {};
+}
+
+/** The stored Codex transport of an agent record, which carries it only as an untyped field. */
+function codexTransportOf(agent: object): CodexTransport | undefined {
+	const value = (agent as { codexTransport?: unknown }).codexTransport;
+	return isCodexTransport(value) ? value : undefined;
 }
 
 /**
@@ -359,6 +423,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	});
 
 	const sshStore = createSshRemoteStore(paths);
+	const translation =
+		deps.translation ?? createRuntimeTranslationService(paths, repository, registry);
 
 	/**
 	 * Admitted images kept in the image store: their refs, in order. Inline as given when this
@@ -612,11 +678,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 
 	async function startItem(agentId: string, queued: TurnItem): Promise<QueuedTurnHandle> {
 		let item = queued;
-		const record = repository.getAgent(agentId);
+		let record = repository.getAgent(agentId);
 		if (!record) throw new Error(`No agent ${agentId}.`);
 		const lifted = liftedSendRefusal(record);
 		if (lifted) throw new Error(lifted);
-		const tabRecord = repository.getTab(agentId, item.tabId);
+		let tabRecord = repository.getTab(agentId, item.tabId);
 		if (!tabRecord) throw new Error(`The tab ${item.tabId} no longer exists.`);
 		// A resend runs on what is chosen now: a new model is often what ends the outage.
 		if (retries.of(agentId, item.tabId)?.itemId === item.id) {
@@ -653,8 +719,31 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			if (!held || isSameUserEntry(held, sent)) startedEntries.set(key, item.id);
 		}
 
-		const agent = toTurnAgent(record);
+		try {
+			await prepareTabForSend(
+				item.tabId,
+				item.settingsProvider as ToolType,
+				createRuntimeSendHost({
+					repository,
+					registry,
+					translation,
+					agentId,
+					tabId: item.tabId,
+					sending: { entryId: item.entryId, queuedItemId: item.id },
+				})
+			);
+		} catch (error) {
+			if (error instanceof TranslationSendWaitError) throw new TurnCollisionError();
+			throw error;
+		}
+		record = repository.getAgent(agentId);
+		if (!record) throw new Error(`No agent ${agentId}.`);
+		tabRecord = repository.getTab(agentId, item.tabId);
+		if (!tabRecord) throw new Error(`The tab ${item.tabId} no longer exists.`);
+		const projected = projectTurnRecords(record, tabRecord, item.settingsProvider as ToolType);
+		const agent = toTurnAgent(projected.agent);
 		if (!agent) throw new Error('The agent has no working directory to run in.');
+		tabRecord = projected.tab!;
 		const tab: TurnTab = toTurnTab(tabRecord);
 		const expected: NonNullable<TabSessionUpdate['expected']> = {
 			turnId: item.id,
@@ -727,22 +816,57 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		});
 		if (!loaded.ok) throw new Error(loaded.message);
 
+		const target = item.turnSettings.runOn;
+		if (target?.type === 'source')
+			throw new Error(
+				'This runtime host cannot prepare a Local Models source. Send this turn through the desktop.'
+			);
+		const command = resolveSlashCommand(item.text, loaded.commands, agent.agentCommands);
+		// A command's own tier and effort outrank Auto and the captured selection.
+		const commandSettings = resolveCommandTurnSettings(
+			item.settingsProvider as ToolType,
+			command,
+			item.turnSettings.model,
+			item.turnSettings.effort,
+			{ runOn: target }
+		);
+		if (commandSettings?.refusal) throw new Error(commandSettings.refusal.message);
+		// Hosts without a model router use the shared no-decision resolution.
+		// The Auto selection is never handed to a provider as a model name.
+		const settings =
+			commandSettings ??
+			(isAutoModel(item.turnSettings.model)
+				? resolveAutoTurn({
+						toolType: item.settingsProvider as ToolType,
+						agentEffort: item.turnSettings.effort,
+						routing: { runOn: target },
+					})
+				: item.turnSettings);
 		if (agent.toolType === 'grok' && (!writeGuard!() || nativeSelectionKey() !== selectionKey))
 			throw new TurnStartRefusal(
 				'grok-native-session-refused',
 				'The Grok tab or launch selection changed while loading context.'
 			);
-		const command = resolveSlashCommand(item.text, loaded.commands, agent.agentCommands);
+		const agentNotes = turnAgentNotes({
+			agentNotes: item.agentNotes,
+			autoDrive: item.overrides?.autoDrive,
+		});
 		const message: TurnMessage = {
 			text: item.text,
 			...(item.images?.length ? { images: item.images } : {}),
-			// Frozen settings only hold on the provider they were frozen on (see `settingsProvider`).
-			...(item.settingsProvider === agent.toolType ? { turnSettings: item.turnSettings } : {}),
+			// Queuing is sending: provider, model and effort remain the captured choice.
+			// A command's levels and Auto decide model and effort only, so the captured program stays.
+			turnSettings: {
+				...settings,
+				...(item.turnSettings.cyberAccessProgram !== undefined && {
+					cyberAccessProgram: item.turnSettings.cyberAccessProgram,
+				}),
+			},
 			...(command ? { command } : {}),
 			...(item.readOnly ? { readOnly: true } : {}),
 			...(item.overrides?.readOnly !== undefined ? { tabReadOnly: item.overrides.readOnly } : {}),
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
-			...(item.agentNotes ? { agentNotes: item.agentNotes } : {}),
+			...(agentNotes ? { agentNotes } : {}),
 			...(item.automated ? { automated: true } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
@@ -785,8 +909,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				? { recheckNativeSelection: () => writeGuard!() && nativeSelectionKey() === selectionKey }
 				: {}),
 			sshStore,
-			claudeTokenSource: getClaudeTokenSourceFields(record as ClaudeTokenSourceFields),
-			codexTransport: isCodexTransport(record.codexTransport) ? record.codexTransport : undefined,
+			claudeTokenSource: getClaudeTokenSourceFields(projected.agent as ClaudeTokenSourceFields),
+			// Read from the projection, which clears the transport for a tab on a foreign provider.
+			codexTransport: codexTransportOf(projected.agent),
 			maestroPBinPath: host.maestroPBinPath ?? null,
 		});
 		if (!started.ok) throw new Error(started.message);
@@ -826,6 +951,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			const built: LogEntryRecord = {
 				...buildUserTranscriptEntry(turn.entry, startedAt, ctx),
 				queuedItemId: item.id,
+				...(item.overrides?.autoDrive ? { autoDrive: true } : {}),
 				...(item.originHost ? { sentFrom: item.originHost } : {}),
 				...(item.byPianola ? { byPianola: item.byPianola } : {}),
 			};
@@ -847,6 +973,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					userEntry,
 					provider: provider as ToolType,
 					consumedMergedContext: turn.consumedMergedContext,
+					consumedProviderHandoff: turn.consumedProviderHandoff,
 				},
 				...(writeGuard ? [writeGuard] : [])
 			);
@@ -869,6 +996,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				writeGuard,
 				userEntryId: userEntry.id,
 				...(item.originHost ? { originHost: item.originHost } : {}),
+				...(item.overrides?.autoDrive ? { autoDrive: true } : {}),
 				...(item.overrides?.saveToHistory !== undefined
 					? { saveToHistory: item.overrides.saveToHistory }
 					: {}),
@@ -901,11 +1029,13 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		originHost?: string;
 		/** The sender's save-to-History chip for this turn (`TurnOverrides.saveToHistory`). */
 		saveToHistory?: boolean;
+		/** Auto Drive wrote the message (`TurnOverrides.autoDrive`). */
+		autoDrive?: boolean;
 	}): Promise<void> {
 		const { agentId, item, turn, run, startedAt, expected, writeGuard, originHost } = input;
 		const { tabId } = item;
 		const { userEntryId } = input;
-		const { saveToHistory } = input;
+		const { saveToHistory, autoDrive } = input;
 		const provider = turn.settings.provider;
 		const mapper = createTurnEventMapper({
 			agentId: provider,
@@ -1084,6 +1214,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				writeGuard: provider === 'grok' ? () => !identityFailure && writeGuard!() : undefined,
 				...(originHost ? { originHost } : {}),
 				...(saveToHistory !== undefined ? { saveToHistory } : {}),
+				...(autoDrive ? { autoDrive } : {}),
 			});
 			if (!recorded.transcript.ok && recorded.transcript.error.code !== 'not-found') {
 				logger.warn(
@@ -1226,7 +1357,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 							type: 'unknown',
 							message: `The message was not sent: ${event.error.message}`,
 							recoverable: true,
-							agentId: repository.getAgent(agentId)?.toolType ?? 'unknown',
+							agentId: event.item.settingsProvider,
 							timestamp: deps.now(),
 						},
 					});
@@ -1361,7 +1492,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			return ok({ status: 'ran' });
 		}
 		if (!tabRecord) return fail(method, 'not-found', `No tab ${tabId}.`);
-		const agent = toTurnAgent(record);
+		const projected = projectTurnRecords(record, tabRecord);
+		const agent = toTurnAgent(projected.agent);
 		if (!agent) return fail(method, 'rejected', 'The agent has no working directory to run in.');
 		const tab = toTurnTab(tabRecord);
 		// The sender's own chips stand in for the tab's, for this message only (`TurnOverrides`).
@@ -1416,6 +1548,9 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		}
 		const staleError = checkExpectedLastMessage(currentTab);
 		if (staleError) return fail(method, 'rejected', staleError);
+
+		const runOn = parseRunOnTarget(projected.agent.runOn ?? { type: 'provider' });
+		if (!runOn.ok) return fail(method, 'invalid', runOn.error);
 
 		const item: TurnItem = {
 			id: ctx.newId(),
@@ -1532,7 +1667,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				const mergedIntoId =
 					queues.get(agentId)?.merge(itemId, (upper, lower) => {
 						const images = joinMergedQueueImages(upper.images, lower.images);
-						const { images: _upperImages, imageBytes: _upperBytes, ...rest } = upper;
+						const {
+							images: _upperImages,
+							imageBytes: _upperBytes,
+							...rest
+						} = lower.overrides?.autoDrive ? upper : asPersonsMessage(upper);
 						return {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
@@ -1590,9 +1729,11 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				const found =
 					queues.get(agentId)?.update(itemId, (item) => {
 						const next: TurnItem = {
-							...item,
+							...asPersonsMessage(item),
 							text: edit.text,
-							...(edit.turnSettings ? { turnSettings: { ...edit.turnSettings } } : {}),
+							...(edit.turnSettings
+								? { turnSettings: withWireTurnSettings(item.turnSettings, edit.turnSettings) }
+								: {}),
 						};
 						if (images !== undefined) {
 							if (images.length > 0) {
@@ -1635,10 +1776,17 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		sideQuestions: { ask: sideQuestions.ask },
 		agentRuns,
 		drain: (agentId) => queues.get(agentId)?.drain(),
+		helperModels: createRuntimeHelperModels({ paths, repository, registry, host, deps }),
 		drainAll: () => {
 			for (const queue of queues.values()) queue.drain();
 		},
 		retryingTabs: (agentId) => retries.tabs(agentId),
+		isTabBusy: (agentId, tabId) => {
+			const queue = queues.get(agentId);
+			return (
+				!!queue && (queue.isTabBusy(tabId) || queue.items().some((item) => item.tabId === tabId))
+			);
+		},
 		restore: async () => {
 			const saved = await waiting.load();
 			// In one step from here: a turn that starts meanwhile must not save a half restored queue.

@@ -19,6 +19,7 @@ import { useAutoRunElapsedMs } from '../../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRunProgressStats';
 import type { AutoRunProgressLayout } from './AutoRunProgressStats';
 import { Checkbox } from '../ui/Checkbox';
+import { TurnSettingPills } from '../ui/TurnSettingPills';
 
 interface AutoRunProgressBarProps {
 	theme: Theme;
@@ -174,6 +175,27 @@ export const AutoRunDocumentProgress = memo(function AutoRunDocumentProgress({
 		</div>
 	);
 });
+
+/**
+ * The model and effort the run's latest turn was sent with. They can change at
+ * any task (a `MAESTRO:MODEL` hint, the Auto model, an agent edit), so this is
+ * the recorded dispatch, not the agent's setting. Draws nothing before the first
+ * turn, or for a run whose host does not say.
+ */
+export function AutoRunTurnPills({ theme, batchState }: AutoRunDocumentProgressProps) {
+	const turn = batchState.currentTurn;
+	if (!turn) return null;
+	return (
+		<div className="flex items-center gap-1.5 shrink-0" data-testid="autorun-turn-pills">
+			<TurnSettingPills
+				theme={theme}
+				model={turn.model ?? 'default'}
+				effort={turn.effort}
+				runOn={turn.runOn}
+			/>
+		</div>
+	);
+}
 
 interface AutoFollowToggleProps {
 	theme: Theme;

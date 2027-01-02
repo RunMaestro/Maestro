@@ -12,37 +12,30 @@
  * that test for any new visible string you want guaranteed-findable.
  */
 
+import type { SettingsTab } from '../../types';
 import { GENERAL_SETTINGS } from './searchableSettingsGeneral';
+import { CONVERSATIONS_SETTINGS } from './searchableSettingsConversations';
+import { AUTOMATION_SETTINGS } from './searchableSettingsAutomation';
+import { ENVIRONMENT_SETTINGS } from './searchableSettingsEnvironment';
 import { DISPLAY_SETTINGS } from './searchableSettingsDisplay';
 import {
 	SHORTCUTS_SETTINGS,
 	THEME_SETTINGS,
 	SSH_SETTINGS,
-	ENVIRONMENT_SETTINGS,
 	PROMPTS_SETTINGS,
 	ABOUT_SETTINGS,
 } from './searchableSettingsMisc';
 import { NOTIFICATION_SETTINGS, AI_COMMANDS_SETTINGS } from './searchableSettingsNotifications';
 import { ENCORE_SETTINGS } from './searchableSettingsEncore';
+import { LOCAL_MODELS_SETTINGS } from './searchableSettingsLocalModels';
+import { builtinExtensionKey, pluginExtensionKey } from './Extensions/extensionModel';
 import type { EncoreFeatureFlags } from '../../types';
 
 export interface SearchableSetting {
 	/** Unique id used as data-setting-id on the DOM element */
 	id: string;
 	/** Which tab this setting lives in */
-	tab:
-		| 'about'
-		| 'general'
-		| 'display'
-		| 'shortcuts'
-		| 'theme'
-		| 'notifications'
-		| 'aicommands'
-		| 'ssh'
-		| 'environment'
-		| 'encore'
-		| 'prompts'
-		| `plugin-settings:${string}`;
+	tab: SettingsTab | `plugin-settings:${string}`;
 	/** Human-readable tab label */
 	tabLabel: string;
 	/** The setting's visible title */
@@ -60,6 +53,13 @@ export interface SearchableSetting {
 	 * does render so the result still lands somewhere meaningful.
 	 */
 	jumpToId?: string;
+	/**
+	 * Place inside `tab` that holds this setting, for a tab that splits itself
+	 * (Models: a sub-tab path such as `system-one` or `library/engines`). A jump
+	 * to the setting moves there first, because only the open place renders its
+	 * `data-setting-id`.
+	 */
+	subTab?: string;
 	/**
 	 * Encore Feature this setting configures. The entry is left out of search
 	 * while that feature is off, so a disabled feature's options cannot be
@@ -81,6 +81,12 @@ export interface SearchableSetting {
 	 * this the jump would land on the grid and give up.
 	 */
 	encoreTile?: keyof EncoreFeatureFlags;
+	/**
+	 * Id of the plugin whose page holds this setting. The entry is left out of
+	 * search while that plugin is not installed, because its page is not there
+	 * to jump to.
+	 */
+	requiresPlugin?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,6 +95,8 @@ export interface SearchableSetting {
 export const ALL_SEARCHABLE_SETTINGS: SearchableSetting[] = [
 	...ABOUT_SETTINGS,
 	...GENERAL_SETTINGS,
+	...CONVERSATIONS_SETTINGS,
+	...AUTOMATION_SETTINGS,
 	...DISPLAY_SETTINGS,
 	...SHORTCUTS_SETTINGS,
 	...THEME_SETTINGS,
@@ -98,6 +106,7 @@ export const ALL_SEARCHABLE_SETTINGS: SearchableSetting[] = [
 	...ENVIRONMENT_SETTINGS,
 	...ENCORE_SETTINGS,
 	...PROMPTS_SETTINGS,
+	...LOCAL_MODELS_SETTINGS,
 ];
 
 const SETTING_BY_ID = new Map(ALL_SEARCHABLE_SETTINGS.map((s) => [s.id, s] as const));
@@ -105,6 +114,11 @@ const SETTING_BY_ID = new Map(ALL_SEARCHABLE_SETTINGS.map((s) => [s.id, s] as co
 /** The built-in entry with this id (plugin panels are not in the registry). */
 export function findSearchableSetting(settingId: string): SearchableSetting | undefined {
 	return SETTING_BY_ID.get(settingId);
+}
+
+/** The place inside its tab that holds a setting, or `undefined` for a setting on a plain tab. */
+export function settingSubTab(settingId: string): string | undefined {
+	return findSearchableSetting(settingId)?.subTab;
 }
 
 /**
@@ -116,6 +130,14 @@ export function encoreTileForSetting(settingId: string): keyof EncoreFeatureFlag
 	const entry = findSearchableSetting(settingId);
 	if (entry?.tab !== 'encore') return undefined;
 	return entry.encoreTile ?? entry.requiresEncore;
+}
+
+/** The `UnifiedExtension.key` of the Plugins tile a jump to `settingId` has to open, if any. */
+export function extensionKeyForSetting(settingId: string): string | undefined {
+	const pluginId = findSearchableSetting(settingId)?.requiresPlugin;
+	if (pluginId) return pluginExtensionKey(pluginId);
+	const flag = encoreTileForSetting(settingId);
+	return flag && builtinExtensionKey(flag);
 }
 
 /** The entry's `encoreKeywords` whose feature is on (all of them when no flags are given). */
@@ -184,11 +206,14 @@ function searchShortQuery(
  * Search settings by query string. Matches against label, description, tab label, and keywords.
  * Returns matching settings sorted by relevance (label match first, then description, then keywords).
  * A query under `MIN_SUBSTRING_QUERY_LENGTH` characters matches whole words only.
+ * Settings of a feature that is off or a plugin that is not installed are left out when
+ * `encoreFeatures` / `installedPlugins` are given.
  */
 export function searchSettings(
 	query: string,
 	additional: SearchableSetting[] = [],
-	encoreFeatures?: Partial<EncoreFeatureFlags>
+	encoreFeatures?: Partial<EncoreFeatureFlags>,
+	installedPlugins?: ReadonlySet<string>
 ): SearchableSetting[] {
 	if (!query.trim()) return [];
 	const q = query.toLowerCase().trim();
@@ -196,11 +221,12 @@ export function searchSettings(
 
 	const candidates = [...ALL_SEARCHABLE_SETTINGS, ...additional].filter(
 		(setting) =>
-			!encoreFeatures ||
-			!setting.requiresEncore ||
-			(encoreFeatures[setting.requiresEncore] === true &&
-				// A setting that needs one feature but sits in another's tile needs both.
-				(!setting.encoreTile || encoreFeatures[setting.encoreTile] === true))
+			(!encoreFeatures ||
+				!setting.requiresEncore ||
+				(encoreFeatures[setting.requiresEncore] === true &&
+					// A setting that needs one feature but sits in another's tile needs both.
+					(!setting.encoreTile || encoreFeatures[setting.encoreTile] === true))) &&
+			(!installedPlugins || !setting.requiresPlugin || installedPlugins.has(setting.requiresPlugin))
 	);
 	if (q.length < MIN_SUBSTRING_QUERY_LENGTH) {
 		return searchShortQuery(terms, candidates, encoreFeatures);

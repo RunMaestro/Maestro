@@ -70,6 +70,7 @@ beforeEach(() => {
 				customEnvVarsWithheld: ['ANTHROPIC_API_KEY'],
 			},
 			{ id: 'h2', name: 'Docs', toolType: 'claude-code' },
+			{ id: 'h3', name: 'Site', toolType: 'claude-code' },
 		],
 		[],
 		1
@@ -100,16 +101,20 @@ describe('noteHostSignInFailure', () => {
 		expect(hostAgent?.hostEnv).toMatchObject({ ANTHROPIC_API_KEY: 'withheld' });
 	});
 
-	it('joins the outage an agent of this computer on the same host has', () => {
+	it('joins the outage of the same host and account, and no other account', () => {
 		const local = createMockSession({
 			id: 'row',
 			toolType: 'claude-code',
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
 		});
-		noteHostSignInFailure(failure('h1'));
-		noteHostSignInFailure(failure('h2'));
-		expect(outages().map((outage) => outage.providerKey)).toEqual([providerKeyForSession(local)]);
-		expect(outages()[0].blocked.map((agent) => agent.sessionId)).toEqual(['h1', 'h2']);
+		const named = { ...local, customEnvVars: { CLAUDE_CONFIG_DIR: '/srv/.claude' } };
+		for (const id of ['h1', 'h2', 'h3']) noteHostSignInFailure(failure(id));
+		expect(
+			outages().map(({ providerKey, blocked }) => [providerKey, blocked.map((b) => b.sessionId)])
+		).toEqual([
+			[providerKeyForSession(named), ['h1']],
+			[providerKeyForSession(local), ['h2', 'h3']],
+		]);
 	});
 
 	it('leaves an agent with a record here to the hosted-agent sync', () => {

@@ -40,6 +40,7 @@ export type ReturnedQueuedMessage = Pick<
 	| 'readOnly'
 	| 'readOnlyChoice'
 	| 'saveToHistory'
+	| 'autoDrive'
 	| 'originHost'
 > & {
 	/** Absent: a message (a value written before the kind was carried). */
@@ -81,6 +82,7 @@ function asLocalQueueItem(item: ReturnedQueuedMessage, tabId: string): Record<st
 		...(item.paused ? { paused: true } : {}),
 		...returnedReadOnly(item),
 		...(item.saveToHistory !== undefined ? { turnSaveToHistory: item.saveToHistory } : {}),
+		...(item.autoDrive ? { autoDrive: true } : {}),
 		...(item.originHost ? { originHost: item.originHost } : {}),
 	};
 	const commandText = item.text.trim();
@@ -811,6 +813,7 @@ function readReturnedQueue(value: unknown): ReturnedQueuedMessage[] | undefined 
 			...(typeof raw.readOnly === 'boolean' ? { readOnly: raw.readOnly } : {}),
 			...(raw.readOnlyChoice === 'sender' ? { readOnlyChoice: 'sender' as const } : {}),
 			...(typeof raw.saveToHistory === 'boolean' ? { saveToHistory: raw.saveToHistory } : {}),
+			...(raw.autoDrive === true ? { autoDrive: true as const } : {}),
 			...(originHost ? { originHost } : {}),
 			...(raw.kind === 'command' ? { kind: 'command' as const } : {}),
 			...(images.length > 0 ? { images } : {}),

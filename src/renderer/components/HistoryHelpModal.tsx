@@ -13,6 +13,7 @@ import {
 	Zap,
 	ExternalLink,
 	MessagesSquare,
+	RadioTower,
 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -22,7 +23,7 @@ import { useModalStore } from '../stores/modalStore';
 import { formatCount } from '../../shared/formatters';
 import { openUrl } from '../utils/openUrl';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
-import { CUE_COLOR, AGENT_COLOR } from './History';
+import { CUE_COLOR, AGENT_COLOR, RELAY_COLOR } from './History';
 
 /** `data-setting-id` of the Maximum Log Buffer control in Settings > Display. */
 const MAX_LOG_BUFFER_SETTING_ID = 'display-max-log-buffer';
@@ -30,11 +31,14 @@ const MAX_LOG_BUFFER_SETTING_ID = 'display-max-log-buffer';
 interface HistoryHelpModalProps {
 	theme: Theme;
 	onClose: () => void;
+	/** The panel offers the RELAY filter, so its guide explains it. */
+	showRelay?: boolean;
 }
 
 export const HistoryHelpModal = memo(function HistoryHelpModal({
 	theme,
 	onClose,
+	showRelay = false,
 }: HistoryHelpModalProps) {
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 	const maxLogBuffer = useSettingsStore((s) => s.maxLogBuffer);
@@ -151,6 +155,22 @@ export const HistoryHelpModal = memo(function HistoryHelpModal({
 								entry names the calling agent and what it asked about.
 							</p>
 						</div>
+						{showRelay && (
+							<div className="flex items-start gap-3">
+								<span
+									className="flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold uppercase shrink-0"
+									style={{
+										backgroundColor: RELAY_COLOR + '20',
+										color: RELAY_COLOR,
+										border: `1px solid ${RELAY_COLOR}40`,
+									}}
+								>
+									<RadioTower className="w-2.5 h-2.5" />
+									RELAY
+								</span>
+								<p>Turns that came in from Discord or Slack through the Maestro Relay plugin.</p>
+							</div>
+						)}
 						{maestroCueEnabled && (
 							<div className="flex items-start gap-3">
 								<span

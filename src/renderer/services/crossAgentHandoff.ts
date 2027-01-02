@@ -34,7 +34,7 @@ import { collapseWhitespace } from '../../shared/stringUtils';
 import type { AITab, ConsultHoldTarget, LogEntry, MentionHandoff, Session } from '../types';
 import { updateAiTab, updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
-import { isSelfContainedCard } from '../utils/logEntries';
+import { isAnswerEntry } from '../utils/logEntries';
 import { generateId } from '../utils/ids';
 import { formatConsultedAgentNames } from '../../shared/crossAgentContext';
 import { registerManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
@@ -45,15 +45,6 @@ export interface HandoffTurn {
 	answer: string;
 	/** Everything before the turn's user message, for the target's context. */
 	priorLogs: LogEntry[];
-}
-
-/** Assistant output that can carry the answer (cards own their own text). */
-function isAnswerEntry(entry: LogEntry): boolean {
-	return (
-		(entry.source === 'ai' || entry.source === 'stdout') &&
-		!isSelfContainedCard(entry) &&
-		!!entry.text?.trim()
-	);
 }
 
 /**
@@ -219,6 +210,7 @@ export function releaseMentionHandoff(
 			sourceLogs: turn.priorLogs,
 			sourceCwd: session.cwd,
 			handoffAnswer: turn.answer,
+			...(handoff.sourceConsultChain && { sourceConsultChain: handoff.sourceConsultChain }),
 		});
 	}
 }

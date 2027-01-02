@@ -12,7 +12,7 @@ None of these load automatically. Read the one that matches the task before you 
 | [[CLAUDE-IPC.md]]                                      | Adding or calling a `window.maestro.*` API                                                                                                                          |
 | [[CLAUDE-PERFORMANCE.md]]                              | Performance-sensitive renderer work (React optimization, debouncing, batching) or capturing a perf trace                                                            |
 | [[CLAUDE-WIZARD.md]]                                   | Editing the Onboarding Wizard, Inline Wizard, or Tour System                                                                                                        |
-| [[CLAUDE-FEATURES.md]]                                 | Editing the Usage Dashboard or Document Graph                                                                                                                       |
+| [[CLAUDE-FEATURES.md]]                                 | Editing the Usage Dashboard, Document Graph, or Delegation Graph                                                                                                    |
 | [[CLAUDE-AGENTS.md]]                                   | Adding or changing a provider, or looking up what a provider supports                                                                                               |
 | [[CLAUDE-SESSION.md]]                                  | Touching the `Session` interface (the agent data model)                                                                                                             |
 | [[CLAUDE-PLATFORM.md]]                                 | Anything path-, shell-, or OS-specific (Windows, Linux, macOS, SSH remote)                                                                                          |
@@ -54,6 +54,7 @@ None of these load automatically. Read the one that matches the task before you 
 | Release step, tag, bump, or announcement                        | [RELEASE-RUNBOOK.md](docs/agent-guides/RELEASE-RUNBOOK.md)       |
 | Vulnerability report, advisory, CVE, or credit                  | [SECURITY-RUNBOOK.md](docs/agent-guides/SECURITY-RUNBOOK.md)     |
 | Plugin media isolation or a bounded native tool                 | [PLUGIN-MEDIA-TOOLS.md](docs/agent-guides/PLUGIN-MEDIA-TOOLS.md) |
+| Local Models, the token proxy, System One, or voice             | [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)             |
 | Docs or site screenshot                                         | [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) |
 | Dataview query, vault index, or DataviewJS sandbox              | [DATAVIEW.md](docs/agent-guides/DATAVIEW.md)                     |
 | SQLite viewer (a user's database in a file tab)                 | [SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)           |
@@ -63,7 +64,69 @@ None of these load automatically. Read the one that matches the task before you 
 
 ### Commonly-reimplemented functions (do NOT add new copies)
 
-The canonical utility index lives in the domain guides above (under `## Commonly-reimplemented functions: <domain>`) so `CLAUDE.md` stays lean on every turn. Full rationales and invariants live in [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md): search before writing any new helper (`grep -n "<topic>" docs/agent-guides/CANONICAL-UTILITIES.md`). `npm run docs:verify` validates every spilled guide against `CANONICAL-UTILITIES.md` and verifies every `src/` path still resolves.
+More than 1,000 canonical utilities are indexed. This file holds only the ones agents rewrite most often; the rest are one line each in the guides. **Search the index before you write a helper, hook, component, type, or constant:**
+
+```bash
+npm run -s utils:find -- toast            # every index line with this word
+npm run -s utils:find -- remote path      # lines with all of these words
+npm run -s utils:find -- --full modal layer  # the full entries: invariants, traps, what went wrong before
+```
+
+Search by what the code does and by the symbol name you would give it, and try a second word before you decide that nothing exists. If a line matches, import the canonical one. Read its `--full` entry before you extend it or work around it.
+
+For more than a one-line change in a domain, read the index section of its guide (`## Commonly-reimplemented functions: <domain>`):
+
+- Formatting, IDs, pricing, paths, files, strings: [SHARED-UTILS.md](docs/agent-guides/SHARED-UTILS.md)
+- Main-process stores, persistence, platform: [MAIN-LIFECYCLE.md](docs/agent-guides/MAIN-LIFECYCLE.md)
+- Spawning and stopping agents, processes, SSH, env, logs: [PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)
+- Providers, accounts, auth, translation: [AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)
+- Agents and tabs in the renderer: [STATE-PATTERNS.md](docs/agent-guides/STATE-PATTERNS.md)
+- Composer, queue, transcript: [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)
+- Auto Run, Director's Notes, CLI verbs: [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)
+- UI components, notifications, modals, markdown, layout, shortcuts, settings forms: [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)
+- Others: Cue ([CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)), group chat ([GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)), stats and the Usage Dashboard ([STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)), Local Models and voice ([LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md)), Federation ([FEDERATION.md](docs/agent-guides/FEDERATION.md)), peers ([PEER-AGENTS.md](docs/agent-guides/PEER-AGENTS.md)), Dataview ([DATAVIEW.md](docs/agent-guides/DATAVIEW.md)), the SQLite viewer ([SQLITE-VIEWER.md](docs/agent-guides/SQLITE-VIEWER.md)), transcripts not in memory ([PARKED-TRANSCRIPTS.md](docs/agent-guides/PARKED-TRANSCRIPTS.md)), phone and touch ([WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md))
+
+**The ones rewritten most often:**
+
+- **ID generation:** `generateId()` in `src/renderer/utils/ids.ts`, `generateUUID()` in `src/shared/uuid.ts`
+- **Format file size:** `formatSize()` in `src/shared/formatters.ts`
+- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact), `formatCountNoun()` (exact count and its noun), `formatContextWindow()` (`128K`, `1M`) in `src/shared/formatters.ts`
+- **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()`, `estimateTokensFromBytes()` in `src/shared/formatters.ts`
+- **Humanized durations:** everything in `src/shared/duration.ts`: `humanizeDuration(ms, opts)` plus its presets (never another `Math.floor(ms / 86400000)` ladder)
+- **Format relative time:** `formatRelativeTime()` in `src/shared/formatters.ts`
+- **Format cost:** `formatCost()` in `src/shared/formatters.ts`
+- **Path utilities:** `truncatePath()`, `getParentDir()`, `truncateCommand()`, `isAbsolutePath()`, `getBasename()`, `joinPath()` in `src/shared/formatters.ts`
+- **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
+- **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
+- **Platform detection:** `isWindows()`, `isMacOS()`, `isLinux()` in `src/shared/platformDetection.ts`; renderer-only `isWindowsPlatform()` and siblings in `src/renderer/utils/platformUtils.ts` (never `process.platform` in the renderer)
+- **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()`, `isFetchUnreachableError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
+- **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
+- **Launching an agent (env layers, prompt delivery, SSH target):** `buildAgentLaunchPlan()` in `src/shared/maestro-lib/launch/launch-plan.ts` (env in `launch/env.ts`, prompt in `launch/prompt-delivery.ts`, SSH target in `launch/ssh-remote-resolver.ts`)
+- **Stopping a process (interrupt, terminate, kill the tree):** `stopProcess(target, options)` in `src/shared/maestro-lib/control/termination.ts` (never a bare `kill('SIGTERM')` + `setTimeout`)
+- **Session lookup:** `selectActiveSession()`, `selectSessionById()` in `src/renderer/stores/sessionStore.ts`; `useActiveSession()` hook in `src/renderer/hooks/session/useActiveSession.ts`
+- **Session mutation:** `updateSessionWith()`, `updateAiTab()`, `updateFileTab()`, `updateBrowserTab()` in `src/renderer/stores/sessionStore.ts` (never `setSessions(prev => prev.map(...))` for one agent or tab)
+- **Making a tab the visible one:** `aiTabFocusFields()`, `fileTabFocusFields()`, `browserTabFocusFields()`, `sketchTabFocusFields()`, `terminalTabFocusFields()`, `standaloneFocusPatch(ref)` in `src/renderer/utils/tabHelpers/focusFields.ts` (never hand-roll the literal)
+- **Any CLI verb that can move the Maestro view:** `resolveBackgroundFlag()` (CLI) / `readBackgroundField()` (handler) in `src/shared/focusPlacement.ts` (never `message.background !== false`)
+- **Sending a prompt to an agent from outside the composer:** `enqueuePromptForTab()`, `buildQueuedMessageItem()`, `readQueuedTurn()` in `src/renderer/services/queuedPrompt.ts` (queue it, do not spawn it; `planMentions: false` for text the user did not write)
+- **Toast notifications:** `notifyToast({ color, title, message, dismissible?, actions?, showWhenToastsOff? })` in `src/renderer/stores/notificationStore.ts` (async results, errors, sticky messages)
+- **Center flash (rapid acks):** `notifyCenterFlash()` in `src/renderer/stores/centerFlashStore.ts`; `flashCopiedToClipboard()` in `src/renderer/utils/flashCopiedToClipboard.ts` (momentary acks; never a Toast for clipboard)
+- **Modal layer and its Tab trap:** `useModalLayer()` in `src/renderer/hooks/ui/useModalLayer.ts` (do NOT use manual `registerLayer()` boilerplate); `trapTabKey()` in `src/renderer/utils/focusTrap.ts`
+- **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`
+- **Opening a clicked link:** `openUrl(url, { ctrlKey })` in `src/renderer/utils/openUrl.ts`, over `parseUrlRoutingHint()` / `isWebUrl()` / `stripUrlRoutingHint()` in `src/shared/urlRoutingHint.ts`
+- **A spinning loading icon:** `<Spinner>` in `src/renderer/components/ui/Spinner.tsx` (never `animate-spin` on an `<svg>`)
+- **Color math and contrast:** `readableTextOn()`, `isReadableOn()`, `contrastRatio()`, `colorDistance()`, `blendColors()`, `transparentize()`, `adjustBrightness()`, `hexToRgb()` in `src/shared/colorContrast.ts`
+- **Render markdown:** `<Markdown preset="chat | document | release-notes">` from `src/renderer/components/Markdown/`; document map `createMarkdownComponents()` in `src/renderer/utils/markdownConfig.ts`
+- **Guarded `localStorage` access:** `safeLocalStorage()`, `safeSessionStorage()`, `writeStorageValue()`, `safeStorageGet()` / `safeStorageSet()` in `src/renderer/utils/safeLocalStorage.ts`
+- **Focus after render:** `useFocusAfterRender()`, `useFocusOnMount()`, `useFocusOnClose(ref, isOpen)` in `src/renderer/hooks/utils/useFocusAfterRender.ts` (never `useEffect` + `setTimeout(() => ref.focus())`)
+- **Event listeners:** `useEventListener()` in `src/renderer/hooks/utils/useEventListener.ts` (do NOT pair raw `addEventListener`/`removeEventListener` inside useEffect)
+- **Debounce/throttle:** `useDebouncedValue()`, `useDebouncedCallback()`, `useThrottledCallback()` in `src/renderer/hooks/utils/useThrottle.ts` (filename is misleading - all three live here)
+- **Data a surface fetches that must survive it unmounting:** `useCachedResource()`, `revalidateCachedResource()`, `readCachedResource()` in `src/renderer/hooks/utils/useCachedResource.ts`; `useDashboardResource()`, `useTokenUsage()` in `src/renderer/components/UsageDashboard/`
+
+If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry (name, symbols, home file; no rationale) under the same title in the guide of its domain, not here. `npm run docs:verify` fails when a line grows past one line, when an entry exists in only one place, or when this file passes its size budget (`MAX_INDEX_DOC_CHARS`).
+
+The tracker at [DEDUP-TRACKER.md](docs/agent-guides/DEDUP-TRACKER.md) lists all known duplication findings.
+
+---
 
 ## Constitution: If the User Can Do It, `maestro-cli` Can Do It
 
@@ -170,6 +233,20 @@ Use "agent" in user-facing language. Reserve "session" for provider-level conver
 
 - **Cue** - Event-driven automation system (Maestro Cue), gated as an Encore Feature. Watches for file changes, time intervals, agent completions, GitHub PRs/issues, and pending markdown tasks to trigger automated prompts. Configured via `.maestro/cue.yaml` per project.
 - **Cue Modal** - Dashboard for managing Cue subscriptions and viewing activity (`CueModal/CueModal.tsx`)
+
+### Voice
+
+- **A Cappella** - The voice interface, gated as an Encore Feature and off by default. Speech in, routing to an agent and tab, spoken reply back. The session itself lives in the MAIN process (`src/main/acappella/voice-session-service.ts`); every renderer holds a projection of its event stream, never authority. Architecture: [docs/architecture/acappella/](docs/architecture/acappella/). User docs: [docs/voice-mode.md](docs/voice-mode.md).
+- **Conductor** - The routing model that decides which agent and tab an utterance meant. It is a router, not a second assistant: it never answers a question itself.
+- **Voice HUD** - The one on-screen surface for a session (`VoiceHud.tsx`), in a desktop floating widget (`acappella-voice`) or the browser's in-app panel. The originating app window publishes its projection; the widget mirrors it and sends controls back. Desktop minimize and close keep the session and return to the dock; browser close ENDS it.
+- **Voice floor** - Which microphone currently holds the session. One floor app-wide, held locally or by a paired device.
+- **Local Models** - The core service A Cappella CONSUMES for every model: the catalog, downloads, native runtimes, speech-to-text engines, and the assigned Brain (`src/shared/local-models/`, `src/main/local-models/`). It is not an Encore Feature and serves other features too (tab naming, AI command mode, semantic search, the Cue gate, dictation), so voice owns no model stack: see [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#voice-owns-no-model-stack). Architecture: [docs/architecture/local-models.md](docs/architecture/local-models.md). User docs: [docs/local-models.md](docs/local-models.md).
+
+Three invariants to know before touching it, each once a shipped bug:
+
+1. **Nothing starts itself.** Enabling the feature opens no device, downloads nothing, and registers no hotkey. A session begins only from an explicit trigger. Voice Setup, the one surface that appears on its own, is a consent prompt: see [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#voice-setup-is-consent-not-a-session).
+2. **One session belongs to ONE window.** Voice events reach every renderer, so a surface that does not gate on `useOwnsVoiceSession()` appears in all of them at once.
+3. **A missing capability is refused by name, never substituted.** The gate (`models/capability-gate.ts`) reports the specific slot and its recovery. It never swaps in a cloud provider for a local one that will not load: that spends the user's money and ships their microphone where they did not choose.
 
 ### Agent States (color-coded)
 
@@ -339,6 +416,16 @@ Field data from production crashes is how bugs get found, so do NOT swallow erro
 - Report with context through `captureException()` / `captureMessage()` in `src/main/utils/sentry.ts`.
 
 Code examples: [[CLAUDE-PATTERNS.md]] §15.
+
+### Local Inference Goes Through `runLocalInference()`
+
+**Non-negotiable.** `runLocalInference()` in `src/main/local-models/pool/pool-router.ts` is the one place that decides which of the user's computers runs a local model (the Maestro Pool). Every feature, plugin, and task that runs one MUST go through it.
+
+- **Call a service or a task:** `generateText()`, `embedTexts()`, `classifyText()`, `transcribeSpeech()`, or the task router. They call it for you.
+- **Never** open an engine, import an inference package, or call a hardcoded Ollama or LM Studio address from a feature. Never add a per-task pool switch.
+- ESLint enforces this (`local-inference/no-local-inference-bypass`, in CI). Its `ALLOWED` list holds the few exceptions with reasons. Do not add a feature to it, and never disable the rule: extend a service instead.
+
+Why, and what is exempt: [LOCAL-MODELS.md](docs/agent-guides/LOCAL-MODELS.md#all-local-inference-goes-through-one-function).
 
 ### SSH Remote Execution Awareness
 

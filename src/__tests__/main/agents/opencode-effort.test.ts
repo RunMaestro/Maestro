@@ -174,6 +174,8 @@ describe('spawn paths', () => {
 		expect(skipping).toEqual([
 			// Claude, Codex and Pi/OMP runs only: OpenCode never takes these paths.
 			'cli/services/native-sdk-agent.ts',
+			// Names no agent, model or effort: it converts a transcript and runs no turn.
+			'main/provider-translation-ssh.ts',
 			// Reuses the overrides router.ts resolved for the turn.
 			'shared/maestro-lib/groupchat/spawn.ts',
 			// Pure: its callers read the support first, with readTurnEffortSupport().

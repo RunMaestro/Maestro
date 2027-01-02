@@ -300,21 +300,25 @@ export function QueueDragShimmer({ theme, visible }: QueueDragShimmerProps) {
 }
 
 /**
- * Drag-state style overlay shared by queue cards. Returns only the properties
- * that change while grabbing/dragging so callers can spread it over their own
- * background/border/opacity base style.
+ * Held and waiting cards still have usable controls. Their badges convey
+ * status. Only dim siblings during a drag and preserve the idle selection ring.
  */
 export function queueDragCardStyle(
 	theme: Theme,
-	{ isDragging, showGrabbed }: { isDragging: boolean; showGrabbed: boolean }
+	{
+		isDragging,
+		showGrabbed,
+		isDimmed,
+	}: { isDragging: boolean; showGrabbed: boolean; isDimmed: boolean }
 ): React.CSSProperties {
 	return {
 		transform: isDragging ? 'scale(1.02) rotate(1deg)' : showGrabbed ? 'scale(1.01)' : 'scale(1)',
-		boxShadow: isDragging
-			? `0 8px 32px ${theme.colors.accent}40, 0 4px 16px rgba(0,0,0,0.3)`
-			: showGrabbed
-				? `0 4px 16px ${theme.colors.accent}20`
-				: 'none',
+		opacity: isDragging ? 0.95 : isDimmed ? 0.5 : 1,
+		...(showGrabbed && {
+			boxShadow: isDragging
+				? `0 8px 32px ${theme.colors.accent}40, 0 4px 16px rgba(0,0,0,0.3)`
+				: `0 4px 16px ${theme.colors.accent}20`,
+		}),
 		transition: isDragging ? 'none' : 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
 	};
 }

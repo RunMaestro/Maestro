@@ -402,17 +402,17 @@ export function CrewModelOrchestrationView({
 							{
 								value: 'orchestration',
 								label: 'Topology & Slice Size',
-								icon: <Cpu className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: Cpu,
 							},
 							{
 								value: 'verifiers',
 								label: 'Cross-Family Verifiers',
-								icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: ShieldCheck,
 							},
 							{
 								value: 'personas',
 								label: 'Persona Lanes & Volume',
-								icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: Users,
 							},
 						]}
 					/>

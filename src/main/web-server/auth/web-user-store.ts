@@ -372,6 +372,17 @@ export class WebUserStore {
 		await this.persist();
 	}
 
+	/** End every browser session of every account. Accounts and passwords stay. */
+	async logoutAll(): Promise<number> {
+		this.load();
+		const count = this.data.sessions.length;
+		if (count === 0) return 0;
+		this.data.sessions = [];
+		this.sessionsById.clear();
+		await this.persist();
+		return count;
+	}
+
 	/** Test seam. */
 	resetForTests(): void {
 		this.data = { version: 1, users: [], sessions: [] };

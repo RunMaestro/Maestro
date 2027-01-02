@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dispatchToastClickAction } from '../../../renderer/services/toastClickActions';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useCenterFlashStore, dismissCenterFlash } from '../../../renderer/stores/centerFlashStore';
 
@@ -39,5 +40,15 @@ describe('dispatchToastClickAction: copy and reveal buttons', () => {
 		expect(dispatchToastClickAction({ kind: 'reveal-path', path: '/Desktop/p.zip' })).toBe(true);
 
 		expect(showItemInFolder).toHaveBeenCalledWith('/Desktop/p.zip');
+	});
+
+	it('open-sketch does nothing, and says nothing, once Sketch Book is off', () => {
+		const { encoreFeatures } = useSettingsStore.getState();
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, sketchBook: false } });
+
+		expect(dispatchToastClickAction({ kind: 'open-sketch', sessionId: 's1', sketchId: 'k1' })).toBe(
+			false
+		);
+		expect(useNotificationStore.getState().toasts).toEqual([]);
 	});
 });

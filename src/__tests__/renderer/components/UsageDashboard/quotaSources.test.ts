@@ -8,6 +8,7 @@ import {
 import { useAntigravityUsageStore } from '../../../../renderer/stores/antigravityUsageStore';
 import { useClaudeUsageStore } from '../../../../renderer/stores/claudeUsageStore';
 import { useCodexUsageStore } from '../../../../renderer/stores/codexUsageStore';
+import { resolveUiSurface } from '../../../../shared/uiSurfaces';
 
 const STORES = [useAntigravityUsageStore, useClaudeUsageStore, useCodexUsageStore];
 const reset = () => STORES.forEach((store) => store.getState().__resetForTests());
@@ -56,11 +57,25 @@ describe('QUOTA_SOURCES', () => {
 });
 
 describe('buildUsageDashboardTabs', () => {
-	it('offers one Provider Usage tab, and only with a reading', () => {
+	it('offers one Providers tab, and only with a reading', () => {
 		const ids = (hasProviderUsage: boolean) =>
 			buildUsageDashboardTabs({ cueTabEnabled: false, hasProviderUsage }).map((tab) => tab.value);
 		expect(ids(false)).not.toContain('provider-usage');
 		expect(ids(true).filter((id) => id.endsWith('-usage'))).toEqual(['provider-usage']);
+	});
+
+	it('puts Providers directly after Models', () => {
+		const labels = buildUsageDashboardTabs({ cueTabEnabled: true, hasProviderUsage: true }).map(
+			(tab) => tab.label
+		);
+		expect(labels[labels.indexOf('Models') + 1]).toBe('Providers');
+	});
+
+	it('lists the tabs in the order the CLI surface registry does', () => {
+		const ids = buildUsageDashboardTabs({ cueTabEnabled: true, hasProviderUsage: true }).map(
+			(tab) => tab.value
+		);
+		expect(resolveUiSurface('usage-dashboard')!.tabs!.map((tab) => tab.id)).toEqual(ids);
 	});
 });
 

@@ -3,17 +3,18 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import {
 	HamburgerMenuContent,
 	sortFeatureEntries,
 } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
-import { useAgentModalStore } from '../../../../renderer/stores/agentModalStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
-import type { AgentModalRecord } from '../../../../shared/agentModal';
+import { THEMES } from '../../../../renderer/constants/themes';
+import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
+import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../shared/colorContrast';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 
@@ -59,6 +60,31 @@ describe('HamburgerMenuContent', () => {
 		ownsSession = undefined;
 	});
 
+	it('keeps menu text readable on the surface under it and on a hovered row', () => {
+		const setMenuOpen = vi.fn();
+		const { rerender } = render(
+			<HamburgerMenuContent theme={THEMES.dracula} setMenuOpen={setMenuOpen} />
+		);
+		for (const theme of Object.values(THEMES)) {
+			rerender(<HamburgerMenuContent theme={theme} setMenuOpen={setMenuOpen} />);
+			const menu = getElevatedSurfaceColors(theme.colors).background;
+			for (const [text, surface] of [
+				['NAVIGATE', menu],
+				['Command Palette', menu],
+				['Docs', theme.colors.bgActivity],
+				[/^v1\.0\.0/, theme.colors.bgActivity],
+			] as const) {
+				const ink = cssColorToHex(getComputedStyle(screen.getByText(text)).color);
+				if (!ink) throw new Error(`Missing ${text} color in ${theme.id}`);
+				for (const fill of [surface, theme.colors.bgSidebar]) {
+					expect(contrastRatio(ink, fill), `${theme.id} ${text} on ${fill}`).toBeGreaterThanOrEqual(
+						AA_CONTRAST
+					);
+				}
+			}
+		}
+	});
+
 	const turnEveryFeatureOff = () =>
 		useSettingsStore.setState((prev) => ({
 			encoreFeatures: Object.fromEntries(
@@ -89,18 +115,6 @@ describe('HamburgerMenuContent', () => {
 		expect(setMenuOpen).toHaveBeenCalledWith(false);
 	});
 
-	it('always lists Agent Modals, and counts only the waiting ones', () => {
-		useAgentModalStore.setState({ modals: [], activeId: null, shownIds: [] });
-		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
-		expect(screen.queryByTestId('hamburger-agent-modal-count')).toBeNull();
-		act(() =>
-			useAgentModalStore.setState({ modals: [{ id: 'a' }, { id: 'b' }] as AgentModalRecord[] })
-		);
-		expect(screen.getByTestId('hamburger-agent-modal-count')).toHaveTextContent('2');
-		fireEvent.click(screen.getByText('Agent Modals'));
-		expect(useModalStore.getState().modals.get('agentModals')?.open).toBe(true);
-	});
-
 	it('shows Tasks only while the Dataview Encore Feature is on', () => {
 		const setDataview = (on: boolean) =>
 			useSettingsStore.setState((prev) => ({
@@ -113,6 +127,17 @@ describe('HamburgerMenuContent', () => {
 		setDataview(true);
 		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={vi.fn()} />);
 		expect(rowLabels()).toContain('Tasks');
+	});
+
+	it('opens Remote Control from the first section', () => {
+		const setMenuOpen = vi.fn();
+		render(<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />);
+		const labels = rowLabels();
+		expect(labels.indexOf('Remote Control')).toBeLessThan(labels.indexOf('Command Palette'));
+		fireEvent.click(screen.getByText('Remote Control'));
+		expect(useModalStore.getState().isOpen('remoteControl')).toBe(true);
+		expect(setMenuOpen).toHaveBeenCalledWith(false);
+		useModalStore.getState().closeModal('remoteControl');
 	});
 
 	it('offers Season in Review only from December 1 to January 15', () => {

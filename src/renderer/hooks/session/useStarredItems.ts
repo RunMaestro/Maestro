@@ -26,8 +26,42 @@ import { focusAiTabInSession, getTabDisplayName } from '../../utils/tabHelpers';
 import { onStarredSessionsChanged, persistSessionStarred } from '../../utils/starredSessions';
 import { captureException } from '../../utils/sentry';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { memoizeByIdentity } from '../../../shared/memoizeByIdentity';
+import { resolveTabProvider } from '../../utils/providerTabSessions';
 import { collectSnoozedAiTabs } from '../../utils/snoozeHelpers';
 import type { AITab, Session } from '../../types';
+
+// ============================================================================
+// Star/open-tab signature
+// ============================================================================
+
+// Cached per object: the store runs this on every update, and agents here hold
+// hundreds of hidden tabs. Only an agent or tab that was replaced is read again.
+const tabStarSignature = memoizeByIdentity((tab: AITab) =>
+	canonicalJson([
+		tab.id,
+		tab.starred ?? false,
+		tab.hasUnread ?? false,
+		tab.tabProvider ?? null,
+		tab.pendingTranslation ?? null,
+		tab.agentSessionId ?? null,
+		Object.entries(tab.providerSessions ?? {}).map(([provider, slot]) => [
+			provider,
+			slot?.agentSessionId ?? null,
+		]),
+		getTabDisplayName(tab),
+	])
+);
+
+const agentStarSignature = memoizeByIdentity((sess: Session) => {
+	const tabs = (sess.aiTabs ?? []).map((tab) => tabStarSignature(tab)).join(',');
+	return `${sess.id}|${sess.name}|${sess.toolType}|${sess.projectRoot}|${Object.keys(
+		sess.providerOverrides ?? {}
+	)
+		.sort()
+		.join(',')}|${tabs}`;
+});
 
 // ============================================================================
 // Types
@@ -109,12 +143,26 @@ interface StarredNamedSession {
 
 const normalizePath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
 
-/** The loaded agent a closed starred session resumes against. */
+/**
+ * The loaded agent a closed starred session resumes against: one in its folder that runs its
+ * provider or has a tab or settings for it, else any agent in the folder.
+ */
 function findParentAgent(sessions: Session[], closed: StarredNamedSession): Session | undefined {
-	return sessions.find(
-		(s) =>
-			s.toolType === closed.agentId &&
-			normalizePath(s.projectRoot) === normalizePath(closed.projectPath)
+	return (
+		sessions.find(
+			(s) =>
+				normalizePath(s.projectRoot) === normalizePath(closed.projectPath) &&
+				(s.toolType === closed.agentId ||
+					s.aiTabs?.some(
+						(t) =>
+							resolveTabProvider(t, s) === closed.agentId ||
+							t.providerSessions?.[
+								closed.agentId as keyof NonNullable<typeof t.providerSessions>
+							] !== undefined
+					) ||
+					s.providerOverrides?.[closed.agentId as keyof NonNullable<typeof s.providerOverrides>] !==
+						undefined)
+		) ?? sessions.find((s) => normalizePath(s.projectRoot) === normalizePath(closed.projectPath))
 	);
 }
 
@@ -157,6 +205,7 @@ function findTabsToRelink(
 		);
 		return unlinked.flatMap((tab) => {
 			if (tab.state === 'busy' || tab.awaitingSessionId) return [];
+			if (resolveTabProvider(tab, session) !== 'claude-code') return [];
 			if (Object.values(tab.providerSessions ?? {}).some((slot) => slot?.agentSessionId)) return [];
 			if (tabs.some((t) => t !== tab && t.starred && t.name === tab.name)) return [];
 			const matches = closed.filter((c) => c.sessionName === tab.name);
@@ -182,17 +231,7 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	// PERF: Star/open-tab signature only - streaming log/token flushes must not wake
 	// App via this hook. List builders read sessions at memo/event time via getState().
 	const starredOpenSignature = useSessionStore((s) =>
-		s.sessions
-			.map((sess) => {
-				const tabs = (sess.aiTabs ?? [])
-					.map(
-						(t) =>
-							`${t.id}:${t.starred ? 1 : 0}:${t.hasUnread ? 1 : 0}:${t.agentSessionId ?? ''}:${getTabDisplayName(t)}`
-					)
-					.join(',');
-				return `${sess.id}|${sess.name}|${sess.toolType}|${sess.projectRoot}|${tabs}`;
-			})
-			.join('\n')
+		s.sessions.map((sess) => agentStarSignature(sess)).join('\n')
 	);
 	const sessionCount = useSessionStore((s) => s.sessions.length);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
@@ -309,7 +348,14 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 				s.aiTabs.filter((t) => t.starred && t.agentSessionId).map((t) => t.name)
 			);
 			for (const t of s.aiTabs) {
-				if (t.agentSessionId) openAgentSessionIds.add(t.agentSessionId);
+				const provider = resolveTabProvider(t, s);
+				const slots = { ...t.providerSessions, [provider]: t };
+				for (const [owner, slot] of Object.entries(slots)) {
+					if (slot?.agentSessionId)
+						openAgentSessionIds.add(
+							canonicalJson([owner, normalizePath(s.projectRoot), slot.agentSessionId])
+						);
+				}
 				if (!t.starred) continue;
 				if (t.name) openStarNames.add(nameKey(s.id, t.name));
 				if (isUnlinkedStar(t) && linkedNames.has(t.name)) continue;
@@ -325,12 +371,17 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 			}
 		}
 		for (const closed of starredNamedSessions) {
-			if (openAgentSessionIds.has(closed.agentSessionId)) continue;
+			if (
+				openAgentSessionIds.has(
+					canonicalJson([closed.agentId, normalizePath(closed.projectPath), closed.agentSessionId])
+				)
+			)
+				continue;
 			const parent = findParentAgent(sessions, closed);
 			if (!parent || openStarNames.has(nameKey(parent.id, closed.sessionName))) continue;
 			items.push({
 				kind: 'closed',
-				key: `closed:${parent.id}:${closed.agentSessionId}`,
+				key: `closed:${parent.id}:${closed.agentId}:${closed.agentSessionId}`,
 				displayName: closed.sessionName,
 				agentName: parent.name,
 				parentSessionId: parent.id,

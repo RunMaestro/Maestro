@@ -1,6 +1,7 @@
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
+import type { GroupSettingsUpdateResult } from '../../../shared/groupSettingsUpdate';
 
 export function registerGroupCrudCallbacks(
 	server: WebServer,
@@ -24,6 +25,21 @@ export function registerGroupCrudCallbacks(
 			// Update a group's name, appearance, or parent; renderer answers `false`
 			// when the group is gone or the reparent is illegal.
 			updateGroup: { fallback: false },
+			// Write a group's Group Settings profile and pill label. The renderer
+			// owns the group list and the validator the dialog saves with, so the
+			// request goes there; its reply is a result object (what was stored, and
+			// what a publish reached), not a boolean.
+			updateGroupSettings: {
+				fallback: { success: false, error: 'Renderer did not respond in time' },
+				parse: (r) =>
+					(r ?? {
+						success: false,
+						error: 'Renderer did not respond in time',
+					}) as GroupSettingsUpdateResult,
+				// A publish writes every member and flushes each to the main store.
+				timeoutMs: 30000,
+				timeoutLogDetail: (groupId) => `for group ${groupId}`,
+			},
 			renameGroup: {
 				fallback: false,
 				parse: (r) => (r ?? false) as boolean,

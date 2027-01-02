@@ -578,6 +578,7 @@ async function runStewardPass(
 				undefined,
 				true,
 				undefined,
+				undefined,
 				true
 			);
 			if (accepted) {

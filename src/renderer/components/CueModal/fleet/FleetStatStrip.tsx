@@ -6,6 +6,7 @@
  * dressed up as all-time.
  */
 
+import { BatteryCharging } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { formatCount, formatNumber } from '../../../../shared/formatters';
 
@@ -30,6 +31,9 @@ export interface FleetStatStripProps {
 	 * alert threshold. Shown only when there are some.
 	 */
 	lastRunFailed?: number;
+	/** Subscriptions that wait for power now. 0 on power, or with Save battery off. */
+	waitingOnBattery?: number;
+	onOpenBattery?: () => void;
 }
 
 export function FleetStatStrip({
@@ -43,6 +47,8 @@ export function FleetStatStrip({
 	queued,
 	failing,
 	lastRunFailed = 0,
+	waitingOnBattery = 0,
+	onOpenBattery,
 }: FleetStatStripProps) {
 	const plural = (n: number, one: string, many = `${one}s`) =>
 		`${formatCount(n)} ${n === 1 ? one : many}`;
@@ -92,6 +98,19 @@ export function FleetStatStrip({
 			>
 				{formatCount(queued)} queued
 			</span>
+			{waitingOnBattery > 0 && (
+				<button
+					type="button"
+					onClick={onOpenBattery}
+					className={`${item} flex items-center gap-1.5 rounded hover:underline`}
+					style={{ color: theme.colors.warning }}
+					title="They start when power returns. Click to see which ones."
+					data-testid="cue-fleet-strip-battery"
+				>
+					<BatteryCharging className="w-3.5 h-3.5" aria-hidden />
+					{formatCount(waitingOnBattery)} waiting: on battery
+				</button>
+			)}
 			<span className="flex-1" />
 			{lastRunFailed > 0 && (
 				<span

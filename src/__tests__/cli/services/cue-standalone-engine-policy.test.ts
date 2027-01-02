@@ -23,10 +23,10 @@ import {
 import { setInstalledCueEnterprisePolicyProvider } from '../../../main/enterprise/cue-policy';
 import { createCueGuardedEmitter } from '../../../main/cue/triggers/cue-guarded-emit';
 import {
-	extractWebhookScorableText,
 	guardWebhookEvent,
 	setSusFactorScanRequirementProvider,
 } from '../../../main/cue/cue-susfactor';
+import { extractWebhookScorableText } from '../../../shared/cue/outside-text';
 import { resolveCueSpawnPermissionMode } from '../../../main/cue/cue-spawn-builder';
 import type { CueExecutionConfig } from '../../../main/cue/cue-executor';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';

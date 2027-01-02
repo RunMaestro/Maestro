@@ -1,3 +1,4 @@
+import { OffboardingProgressHost } from './GroupLifecycle/OffboardingProgressHost';
 import { useSettingsStore } from '../stores/settingsStore';
 import { memo, useMemo, useSyncExternalStore } from 'react';
 import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
@@ -9,6 +10,7 @@ import {
 	selectModalData,
 } from '../stores/modalStore';
 import { DraftMessagesModalHost } from './DraftMessagesModal';
+import { SignInEverywhereModalHost } from './SignInEverywhereModal';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
@@ -46,6 +48,8 @@ import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 
 import { NotificationCenterHost } from './NotificationCenter';
 import { LinkStationModalHost } from './LinkStationModal';
+import { RemoteControlModalHost } from './RemoteControl/RemoteControlModalHost';
+import type { UseLiveModeReturn } from '../hooks/remote/useLiveMode';
 import { useRemoteAccessVisibility } from './RemoteDesktopAccess/useRemoteAccessVisibility';
 const RemoteDesktopAccessModal = createRetryableLazy(async () => ({
 	default: (await import('./RemoteDesktopAccess/RemoteDesktopAccessModal'))
@@ -68,6 +72,9 @@ const WidgetGallery = createRetryableLazy(async () => ({
 }));
 const ProfilingCaptureModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingCaptureModal')).ProfilingCaptureModal,
+}));
+const DeclinedStepModal = createRetryableLazy(async () => ({
+	default: (await import('./DeclinedStepModal')).DeclinedStepModal,
 }));
 const ProfilingStartModal = createRetryableLazy(async () => ({
 	default: (await import('./ProfilingStartModal')).ProfilingStartModal,
@@ -116,9 +123,6 @@ const AgentBundleModals = createRetryableLazy(async () => ({
 }));
 const MoveToHostModalHost = createRetryableLazy(async () => ({
 	default: (await import('./MoveToHostModal')).MoveToHostModalHost,
-}));
-const AddHostedAgentModalHost = createRetryableLazy(async () => ({
-	default: (await import('./AddHostedAgentModal')).AddHostedAgentModalHost,
 }));
 
 import type {
@@ -267,6 +271,9 @@ function WizardLazyErrorFallback({ theme, onRetry }: { theme: Theme; onRetry: ()
 export interface AppStandaloneModalsProps {
 	theme: Theme;
 
+	// --- Remote Control ---
+	liveMode: UseLiveModeReturn;
+
 	// --- Debug / Playground ---
 	onCloseDebugPackage: () => void;
 	setSuppressWindowsWarning: (value: boolean) => void;
@@ -350,6 +357,7 @@ export interface AppStandaloneModalsProps {
 
 function AppStandaloneModalsInner({
 	theme,
+	liveMode,
 	// Debug / Playground
 	onCloseDebugPackage,
 	setSuppressWindowsWarning,
@@ -427,6 +435,8 @@ function AppStandaloneModalsInner({
 	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
 	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
 	const profilingStartOpen = useModalStore(selectModalOpen('profilingStart'));
+	const declinedStepOpen = useModalStore(selectModalOpen('declinedStep'));
+	const declinedStepData = useModalStore(selectModalData('declinedStep'));
 	const playgroundOpen = useModalStore(selectModalOpen('playground'));
 	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
 	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
@@ -453,7 +463,6 @@ function AppStandaloneModalsInner({
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
 	const moveToHostOpen = useModalStore(selectModalOpen('moveToHost'));
-	const addHostedAgentOpen = useModalStore(selectModalOpen('addHostedAgent'));
 	const linkStationOpen = useModalStore(selectModalOpen('linkStation'));
 	const remoteDesktopAccessOpen = useModalStore(selectModalOpen('remoteDesktopAccess'));
 	const seasonReviewOpen = useModalStore(selectModalOpen('seasonReview'));
@@ -542,20 +551,17 @@ function AppStandaloneModalsInner({
 			>
 				{moveToHostOpen && <MoveToHostModalHost theme={theme} />}
 			</LazyBoundary>
-			<LazyBoundary
-				errorFallback={
-					addHostedAgentOpen
-						? renderLazyModalErrorFallback(
-								theme,
-								'Add Hosted Agent dialog',
-								modalCloser('addHostedAgent')
-							)
-						: null
-				}
-			>
-				{addHostedAgentOpen && <AddHostedAgentModalHost theme={theme} />}
-			</LazyBoundary>
+			<OffboardingProgressHost theme={theme} />
 			{linkStationOpen && <LinkStationModalHost theme={theme} />}
+			<RemoteControlModalHost
+				theme={theme}
+				{...liveMode}
+				errorFallback={renderLazyModalErrorFallback(
+					theme,
+					'Remote Control',
+					modalCloser('remoteControl')
+				)}
+			/>
 			<LazyBoundary
 				errorFallback={
 					remoteDesktopAccessOpen
@@ -582,6 +588,7 @@ function AppStandaloneModalsInner({
 				<NotificationCenterHost theme={theme} />
 			)}
 			<DraftMessagesModalHost theme={theme} />
+			<SignInEverywhereModalHost theme={theme} />
 			<OneTimeAnnouncementModal theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
@@ -794,6 +801,27 @@ function AppStandaloneModalsInner({
 			>
 				{profilingStartOpen && (
 					<ProfilingStartModal theme={theme} onClose={modalCloser('profilingStart')} />
+				)}
+			</LazyBoundary>
+
+			{/* --- DECLINED STEP: WHAT GOES TO THE REFUSAL MODEL --- */}
+			<LazyBoundary
+				errorFallback={
+					declinedStepOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Ask a Refusal model',
+								modalCloser('declinedStep')
+							)
+						: null
+				}
+			>
+				{declinedStepOpen && declinedStepData && (
+					<DeclinedStepModal
+						theme={theme}
+						onClose={modalCloser('declinedStep')}
+						{...declinedStepData}
+					/>
 				)}
 			</LazyBoundary>
 

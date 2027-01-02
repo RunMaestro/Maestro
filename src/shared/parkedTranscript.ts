@@ -35,6 +35,14 @@ export interface ParkedTranscript {
 	lastId: string;
 	lastTextLength: number;
 	parkedAt: number;
+	/** Work the tab handed to other agents, for a reader that counts hand-offs without the rows. */
+	dispatches?: ParkedDispatch[];
+}
+
+/** One hand-off a parked transcript records. */
+export interface ParkedDispatch {
+	toSessionId: string;
+	at: number;
 }
 
 /** The part of a transcript row these rules read. */
@@ -43,6 +51,7 @@ export interface ParkableRow {
 	timestamp?: number;
 	text?: string;
 	source?: string;
+	delegation?: { kind?: string; toSessionId?: string };
 }
 
 /** The part of a tab record these rules read. */
@@ -130,9 +139,14 @@ export function describeParkedRows(
 	rows: readonly ParkableRow[]
 ): Pick<
 	ParkedTranscript,
-	'rows' | 'storedRows' | 'firstAt' | 'lastAt' | 'lastId' | 'lastTextLength'
+	'rows' | 'storedRows' | 'firstAt' | 'lastAt' | 'lastId' | 'lastTextLength' | 'dispatches'
 > {
 	const last = rows[rows.length - 1];
+	const dispatches = rows.flatMap(({ delegation, timestamp }) =>
+		delegation?.kind === 'dispatch' && delegation.toSessionId && timestamp !== undefined
+			? [{ toSessionId: delegation.toSessionId, at: timestamp }]
+			: []
+	);
 	return {
 		rows: rows.length,
 		storedRows: trimPersistedLogs(rows as ParkableRow[]).length,
@@ -140,6 +154,7 @@ export function describeParkedRows(
 		lastAt: last?.timestamp ?? 0,
 		lastId: last?.id ?? '',
 		lastTextLength: last?.text?.length ?? 0,
+		...(dispatches.length > 0 ? { dispatches } : {}),
 	};
 }
 

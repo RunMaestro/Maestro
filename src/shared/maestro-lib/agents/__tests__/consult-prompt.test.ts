@@ -122,7 +122,7 @@ describe('buildCrossAgentPrompt', () => {
 		const prompt = buildCrossAgentPrompt(
 			request({ sourceCwd: '/Users/me/proj', userPrompt: 'Fix the bug' })
 		);
-		expect(prompt).toContain('Settings > General > Cross-Agent Mentions');
+		expect(prompt).toContain('Settings > Automation > Cross-Agent Mentions');
 		// The remedy has to name the setting as the user sees it in Settings, or
 		// the target sends them hunting for a control that is labeled otherwise.
 		expect(prompt).toContain('Consult or Delegate');
@@ -143,7 +143,7 @@ describe('buildCrossAgentPrompt', () => {
 		);
 		expect(prompt).toContain('permission to READ and MODIFY');
 		expect(prompt).not.toContain('Do NOT modify or create files');
-		expect(prompt).not.toContain('Settings > General > Cross-Agent Mentions');
+		expect(prompt).not.toContain('Settings > Automation > Cross-Agent Mentions');
 	});
 
 	it('names the writable mode a delegation so the target knows it may apply changes', () => {

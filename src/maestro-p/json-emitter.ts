@@ -40,6 +40,8 @@ export interface EmitResultOptions {
 	durationMs: number;
 	isError: boolean;
 	error?: string;
+	/** Why the model stopped, when the caller must know: `refusal`, as `claude -p` reports it. */
+	stopReason?: string;
 	result?: string;
 	usage?: unknown;
 	modelUsage?: unknown;
@@ -178,6 +180,12 @@ export class JsonEmitter {
 		return { type, message, parent_tool_use_id: parentToolUseId, session_id: this.sessionId };
 	}
 
+	/** Forward a row about a model refusal, built by `claudeRefusalNoticeFrame()`. */
+	emitRefusalNotice(frame: Record<string, unknown>): void {
+		this.requireInitOpen('emitRefusalNotice');
+		this.writeLine({ ...frame, session_id: this.sessionId });
+	}
+
 	/**
 	 * Report what became of one chat-steering attempt (see shared/chatSteering.ts).
 	 *
@@ -211,6 +219,7 @@ export class JsonEmitter {
 		// Optional fields are emitted only when supplied so callers can omit
 		// them on error paths without polluting the envelope with `null`s.
 		if (options.error !== undefined) envelope.error = options.error;
+		if (options.stopReason !== undefined) envelope.stop_reason = options.stopReason;
 		if (options.result !== undefined) envelope.result = options.result;
 		if (options.usage !== undefined) envelope.usage = options.usage;
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;

@@ -79,6 +79,7 @@ describe.skipIf(!canLoadNodeSqlite())('getCueEventsForStats (real SQLite)', () =
 			parentEventId: null,
 			providerSessionId: 'provider-1',
 			streamUsageJson: null,
+			refusal: null,
 			orphaned: false,
 		});
 		expect(rows[1]).not.toHaveProperty('fullOutput');

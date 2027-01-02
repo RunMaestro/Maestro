@@ -21,7 +21,9 @@ import {
 	windowsCommandLineLength,
 	type PromptDelivery,
 } from './prompt-delivery';
-import { logger } from '../host';
+import { logger, resolveSshTranslationFs } from '../host';
+import { bindRemoteProjectKnowledge } from '../translation/knowledge-binding';
+import type { ProjectKnowledge } from '../translation/types';
 import { DEFAULT_QUERY_SOURCE, QUERY_SOURCE_ENV_VAR, type QuerySource } from '../../querySource';
 import { stripBlankEnvVars } from '../../agentEnvironment';
 import { isWindows } from '../../platformDetection';
@@ -97,6 +99,11 @@ export interface SshSpawnWrapConfig {
 	prompt?: string;
 	/** Final private file source; args already contain its canonical file arguments. */
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
+	/**
+	 * The agent record's `projectKnowledge`. The wrapper names its files in the prompt
+	 * after it has checked them on the remote host. A local launch gets them from its plan.
+	 */
+	projectKnowledge?: ProjectKnowledge;
 	/** Custom environment variables */
 	customEnvVars?: Record<string, string>;
 	/** Agent's promptArgs function (for building prompt flags) */
@@ -139,6 +146,11 @@ export interface SshSpawnWrapResult {
 	customEnvVars?: Record<string, string>;
 	/** The prompt to pass to ProcessManager (undefined for SSH prompts sent via stdinScript) */
 	prompt?: string;
+	/**
+	 * The prompt as the remote agent gets it, project knowledge included. For a host
+	 * that opens a second launch beside this one (the Codex app-server).
+	 */
+	deliveredPrompt?: string;
 	/** Private local artifact, unchanged when SSH is not used. */
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
 	/** Private remote cleanup metadata; bind through recordRemoteAgent before spawning. */
@@ -222,6 +234,20 @@ export async function wrapSpawnWithSsh(
 		};
 	}
 
+	const remote = sshResult.config;
+	const boundPrompt = await bindRemoteProjectKnowledge(
+		config.prompt,
+		config.projectKnowledge,
+		remote,
+		() => resolveSshTranslationFs(remote),
+		(reason) =>
+			logger.warn(`${reason} The turn runs without it.`, LOG_CONTEXT, { remoteId: remote.id })
+	);
+	if (boundPrompt !== config.prompt) {
+		// Knowledge names the user's files. Keep it off SSH argv even when the index is short.
+		config = { ...config, prompt: boundPrompt, launchViaStdinScript: true };
+	}
+
 	logger.info('Wrapping spawn with SSH remote execution', LOG_CONTEXT, {
 		remoteId: sshResult.config.id,
 		remoteName: sshResult.config.name,
@@ -265,6 +291,7 @@ export async function wrapSpawnWithSsh(
 			prompt: undefined,
 			sshStdinScript: sshCommand.stdinScript,
 			sshRemoteCommand: sshCommand.remoteCommandLine,
+			deliveredPrompt: config.prompt,
 			sshRemoteUsed: sshResult.config,
 		};
 	}
@@ -329,6 +356,7 @@ export async function wrapSpawnWithSsh(
 			prompt: undefined,
 			sshStdinScript: sshCommand.stdinScript,
 			sshRemoteCommand: sshCommand.remoteCommandLine,
+			deliveredPrompt: config.prompt,
 			sshRemoteUsed: sshResult.config,
 			...(config.promptArtifact ? { promptArtifactPath: config.promptArtifact.path } : {}),
 		};
@@ -351,6 +379,7 @@ export async function wrapSpawnWithSsh(
 		customEnvVars: undefined,
 		prompt: undefined,
 		sshRemoteCommand: sshCommand.remoteCommandLine,
+		deliveredPrompt: config.prompt,
 		sshRemoteUsed: sshResult.config,
 	};
 }

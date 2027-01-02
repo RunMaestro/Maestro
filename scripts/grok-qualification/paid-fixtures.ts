@@ -47,7 +47,7 @@
  * reserves for on the shared ledger (`translation:<direction>:<leg>`).
  */
 
-import { TRANSLATION_DIRECTIONS } from '../../src/shared/maestro-lib/translation/support';
+import { getDeclaredTranslationDirection } from '../../src/shared/maestro-lib/translation/support';
 
 export const PAID_FIXTURE_SCHEMA = 'grok-paid-fixture/v1';
 
@@ -186,8 +186,13 @@ export interface PaidFixture {
 	unevaluated: Array<{ id: string; detail: string; owner: string }>;
 }
 
-/** A provider an E11 direction pairs with Grok. */
-export type CrossProviderPeer = 'claude-code' | 'codex';
+/**
+ * The providers E11 pairs with Grok: the ones the harness has a home, a
+ * credential reference and a staging channel for. Production declares more
+ * directions; one joins here only with that support, since each adds paid turns.
+ */
+const CROSS_PROVIDER_PEERS = ['claude-code', 'codex'] as const;
+export type CrossProviderPeer = (typeof CROSS_PROVIDER_PEERS)[number];
 
 /**
  * One declared translation direction with Grok on one side. The
@@ -800,32 +805,38 @@ export const TRANSLATION_FAULT_LEGS = Object.freeze([
 export type TranslationFaultLeg = (typeof TRANSLATION_FAULT_LEGS)[number];
 
 /**
- * Every production direction with Grok on one side; each runs its
- * `translate-resume` leg. A peer-to-Grok direction also runs the
+ * The production directions between Grok and each supported peer, Grok-to-peer
+ * first; each runs its `translate-resume` leg. A peer-to-Grok direction also runs the
  * `reverse` leg (the peer session the Grok-to-peer leg resumed, translated
  * back to Grok), and both directions one hop of each round trip:
  * every hop is one leg on the direction it travels, billed to its destination.
  */
 export const CROSS_PROVIDER_DIRECTIONS: readonly CrossProviderDirectionSpec[] = Object.freeze(
-	TRANSLATION_DIRECTIONS.filter((d) => (d.source === 'grok') !== (d.destination === 'grok')).map(
-		(d): CrossProviderDirectionSpec => ({
-			id: `${d.source}-to-${d.destination}`,
-			source: d.source as CrossProviderDirectionSpec['source'],
-			destination: d.destination as CrossProviderDirectionSpec['destination'],
-			peer: (d.source === 'grok' ? d.destination : d.source) as CrossProviderPeer,
-			sourceVersions: [...d.sourceTestedVersions],
-			destinationVersions: [...d.destinationTestedVersions],
+	[
+		...CROSS_PROVIDER_PEERS.map((peer) => ({ source: 'grok' as const, destination: peer, peer })),
+		...CROSS_PROVIDER_PEERS.map((peer) => ({ source: peer, destination: 'grok' as const, peer })),
+	].map(({ source, destination, peer }): CrossProviderDirectionSpec => {
+		const id = `${source}-to-${destination}`;
+		const declared = getDeclaredTranslationDirection(source, destination);
+		if (!declared) throw new Error(`Production declares no ${id} translation direction`);
+		return {
+			id,
+			source,
+			destination,
+			peer,
+			sourceVersions: [...declared.sourceTestedVersions],
+			destinationVersions: [...declared.destinationTestedVersions],
 			legs: [
 				'translate-resume',
-				...(d.destination === 'grok' ? ['reverse'] : []),
+				...(destination === 'grok' ? ['reverse'] : []),
 				...Array.from({ length: TRANSLATION_ROUND_TRIPS }, (_, i) =>
 					translationRoundTripLeg(i + 1)
 				),
 				...TRANSLATION_FAULT_LEGS,
 			],
 			maxTurns: 1,
-		})
-	)
+		};
+	})
 );
 
 /**

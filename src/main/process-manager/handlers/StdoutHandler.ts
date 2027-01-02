@@ -8,6 +8,7 @@ import { readCodexLastCallUsage } from '../utils/codexLastCallUsage';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import { emitTurnRefusal } from '../utils/turnRefusal';
 import {
 	emitToolResultBlocks,
 	getEmittedToolCallIds,
@@ -763,6 +764,14 @@ export class StdoutHandler {
 			this.emitSessionIdIfNeeded(sessionId, managedProcess, extractCopilotSessionId(parsed));
 		}
 
+		// The model refused the turn. Ahead of the error detection below: Claude can
+		// also end a refused turn as a failed result, and the renderer has to know it
+		// is a refusal before it hears the error.
+		if (parsed !== null) {
+			const turn = outputParser?.extractRefusal?.(parsed);
+			if (turn) emitTurnRefusal(this.emitter, sessionId, managedProcess, turn, { turnEnded: true });
+		}
+
 		// ── Held in-turn error notice ──
 		// Not after a Stop: a result the CLI flushes on its way out would otherwise
 		// raise the held notice for a turn the user abandoned. Exit drops it.
@@ -1183,9 +1192,6 @@ export class StdoutHandler {
 			?.copied_from_session_id;
 		if (typeof copiedFrom === 'string' && copiedFrom) managedProcess.sessionCopiedFrom = copiedFrom;
 
-		const notice = outputParser.extractNotice?.(parsed);
-		if (notice) this.emitter.emit('stderr', sessionId, `${notice}\n`);
-
 		const event = outputParser.parseJsonObject(parsed);
 
 		if (!event) return;
@@ -1247,6 +1253,12 @@ export class StdoutHandler {
 			this.emitter.emit('slash-commands', sessionId, slashCommands);
 		}
 
+		// The model the provider says the turn runs on (a turn sent on Auto with no
+		// model named reads it back as what it ran on).
+		if (event.servedModel) {
+			this.emitter.emit('served-model', sessionId, event.servedModel);
+		}
+
 		// Reasoning that rode in on another event (Antigravity reads a model step's
 		// thinking from its conversation store). Emitted first so it precedes the
 		// step's own text, and never added to streamedText.
@@ -1267,8 +1279,15 @@ export class StdoutHandler {
 			if (route.thinking) {
 				// Flagged when it is also answer text, so a Federation client draws a cut turn's
 				// streamed answer as its reply, as this desktop does (R58).
-				if (route.answer) this.emitter.emit('thinking-chunk', sessionId, event.text, true);
-				else this.emitter.emit('thinking-chunk', sessionId, event.text);
+				// A transport retry notice is shown, but is not model output: an auto-retry must
+				// not read "Reconnecting..." as proof that its resend got through.
+				if (event.isRetryNotice) {
+					this.emitter.emit('thinking-chunk', sessionId, event.text, false, true);
+				} else if (route.answer) {
+					this.emitter.emit('thinking-chunk', sessionId, event.text, true);
+				} else {
+					this.emitter.emit('thinking-chunk', sessionId, event.text);
+				}
 			}
 			if (route.answer) {
 				managedProcess.streamedText = (managedProcess.streamedText || '') + event.text;

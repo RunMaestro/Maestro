@@ -29,6 +29,7 @@ import {
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { AUTO_DRIVE_LABEL, AUTO_DRIVE_QUEUED_TITLE } from '../../shared/autoDrive';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -38,6 +39,7 @@ import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
+import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
@@ -46,6 +48,7 @@ import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
 import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { useOptionalContentFits } from '../hooks/ui/useOptionalLabelFits';
 import { useUIStore } from '../stores/uiStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { StudioQueuedActions, type StudioQueuedSend } from './StudioQueuedActions';
@@ -307,7 +310,6 @@ export const QueuedItemsList = memo(
 			}
 			for (let i = filteredQueue.length - 1; i >= 0; i--) {
 				const item = filteredQueue[i];
-				if (item.forceParallel) continue;
 				// Ask the shared helper, not the busy-tab shape of it. The old test
 				// skipped any item with an idle target and nothing else running -
 				// exactly the case where force send is ALWAYS allowed - so the
@@ -396,16 +398,17 @@ export const QueuedItemsList = memo(
 				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
-						// Ask for eligibility whenever a handler is wired and the item is
-						// not already flagged to run in parallel. `forcedParallelEnabled` is
-						// deliberately NOT a gate here: it is one of the inputs the shared
+						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`
+						// is deliberately NOT a gate here: it is one of the inputs the shared
 						// helper weighs, and gating on it up front hid the button in every
 						// case where force send is allowed without it - jumping the queue
-						// order, or releasing a held item on an otherwise idle agent.
+						// order, or releasing a held item on an otherwise idle agent. Nor is
+						// `forceParallel`: that stamp says how the item runs once it is sent,
+						// not that it was sent. A forced message still waiting in the queue
+						// is exactly the one the user wants out, and the Execution Queue
+						// modal already offers it.
 						const forceSendContext =
-							onForceSendQueuedItem && getForceSendContext && !item.forceParallel
-								? getForceSendContext(item)
-								: null;
+							onForceSendQueuedItem && getForceSendContext ? getForceSendContext(item) : null;
 						// Same rule as the Execution Queue modal, deliberately - see
 						// shouldOfferForceSend for why a busy target tab hides the button
 						// rather than dimming it.
@@ -769,6 +772,56 @@ function QueuedItemRow({
 	const showMarkdown = !isCommand && renderMarkdown;
 	const accent = isCommand ? theme.colors.success : theme.colors.accent;
 
+	// Force Send and Steer (Studio has its own send): the footer's left group, or a row
+	// of their own when they do not fit beside the icon cluster (see the footer).
+	const leadingControls = (
+		<>
+			{!studio && showForceSendButton && (
+				<button
+					onClick={onForceSend}
+					aria-disabled={!canForceSend}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
+						color: theme.colors.warning,
+						opacity: canForceSend ? 1 : 0.5,
+					}}
+					title={forceSendTitle}
+				>
+					<Hammer className="w-3.5 h-3.5" />
+					Force Send
+				</button>
+			)}
+			{!studio && showSteerButton && (
+				// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
+				// unless its reason shows as soon as the pointer lands on it, and the
+				// native tooltip waits about a second and often never appears.
+				<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
+					<button
+						onClick={canSteer ? onSteer : undefined}
+						aria-disabled={!canSteer}
+						aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
+						className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+						style={{
+							backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+							color: theme.colors.accent,
+							opacity: canSteer ? 1 : 0.5,
+						}}
+					>
+						<Navigation className="w-3.5 h-3.5" />
+						Steer
+					</button>
+				</HoverTooltip>
+			)}
+		</>
+	);
+	const footerRef = useRef<HTMLDivElement>(null);
+	const controlsFitOneRow = useOptionalContentFits(footerRef, {
+		contentKey: [studio, showForceSendButton, showSteerButton, onMergeUp, onEdit, onTogglePause]
+			.map((shown) => (shown ? 1 : 0))
+			.join(''),
+	});
+
 	return (
 		<div
 			ref={rowRef}
@@ -781,19 +834,10 @@ function QueuedItemRow({
 				// Styling hooks only (studio.css), here and on the content and footer below.
 				data-queued-card={isDimmed ? 'dimmed' : ''}
 				style={{
-					backgroundColor: accent + '20',
+					backgroundColor: accent + '10',
 					borderLeft: `3px solid ${accent}`,
 					cursor: canDrag ? (isDragging ? 'grabbing' : 'grab') : 'default',
-					...queueDragCardStyle(theme, { isDragging, showGrabbed }),
-					// Queued items render dimmed (they're pending); lift the grabbed one and
-					// recede the rest while a drag is in progress.
-					opacity: isDragging
-						? 0.95
-						: isPaused || isWaitingForConnection || isAwaitingConsult
-							? 0.35
-							: isDimmed
-								? 0.3
-								: 0.6,
+					...queueDragCardStyle(theme, { isDragging, showGrabbed, isDimmed }),
 				}}
 				{...cardHandlers}
 			>
@@ -804,10 +848,19 @@ function QueuedItemRow({
 					sender ||
 					isWaitingForConnection ||
 					isAwaitingConsult ||
-					isHeldForRetry) && (
+					isHeldForRetry ||
+					item.autoDrive) && (
 					<div
 						className={`flex flex-wrap items-center gap-1.5 ${canDrag ? 'pl-4 mb-1.5' : 'mb-1.5'}`}
 					>
+						{item.autoDrive && (
+							<MiniBadge
+								label={AUTO_DRIVE_LABEL}
+								theme={theme}
+								color={theme.colors.accent}
+								title={AUTO_DRIVE_QUEUED_TITLE}
+							/>
+						)}
 						{sender && <OriginHostPill hostname={sender} theme={theme} titlePrefix="Sent from" />}
 						{isHeldForRetry && <HeldForRetryBadge theme={theme} />}
 						{isPaused && !heldTogether && (
@@ -831,7 +884,6 @@ function QueuedItemRow({
 						)}
 					</div>
 				)}
-
 				{/* Item content */}
 				<div
 					data-queued-content
@@ -951,56 +1003,34 @@ function QueuedItemRow({
 					</div>
 				)}
 
-				{/* Bottom footer: Force Send anchored bottom-left, control
-				    buttons anchored bottom-right (always visible), model/effort
-				    pills centered between them. mt-auto pushes the row to the
-				    bottom of the flex column. The three-column grid is what puts
-				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's. When the card is too narrow
-				    for all three groups, the controls keep their width and the pills
-				    give way: off center first, then dropped (FittingPillRow). */}
+				{/* Bottom footer: the leading controls (Force Send, Steer) on the
+				    left, the icon cluster on the right, the turn's pills
+				    centered between them. mt-auto pushes the row to the bottom of the
+				    flex column. The three-column grid is what puts the pills on the
+				    card's true center line the way the finished turn's pills sit on
+				    the message's. When the card is too narrow for all three groups,
+				    the controls keep their width and the pills give way: off center
+				    first, then dropped (FittingPillRow).
+
+				    When even the controls do not fit one row (Force Send
+				    beside Steer on a narrow card), the leading controls
+				    move to a wrapping row of their own above the footer, so the icon
+				    cluster never leaves the card. Measured, not a breakpoint: which
+				    controls show varies per card and the font size is a setting. */}
+				{!controlsFitOneRow && (
+					<div
+						className={`mt-auto pt-2 flex flex-wrap items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					>
+						{leadingControls}
+					</div>
+				)}
 				<div
-					className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
+					ref={footerRef}
+					className={`${controlsFitOneRow ? 'mt-auto pt-2' : 'pt-1.5'} gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
 					data-queued-footer
 				>
 					<div className="flex items-center gap-2 min-w-0">
-						{!studio && showForceSendButton && (
-							<button
-								onClick={onForceSend}
-								aria-disabled={!canForceSend}
-								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-								style={{
-									backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
-									color: theme.colors.warning,
-									opacity: canForceSend ? 1 : 0.5,
-								}}
-								title={forceSendTitle}
-							>
-								<Hammer className="w-3.5 h-3.5" />
-								Force Send
-							</button>
-						)}
-						{!studio && showSteerButton && (
-							// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
-							// unless its reason shows as soon as the pointer lands on it, and the
-							// native tooltip waits about a second and often never appears.
-							<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
-								<button
-									onClick={canSteer ? onSteer : undefined}
-									aria-disabled={!canSteer}
-									aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
-									className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-									style={{
-										backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-										color: theme.colors.accent,
-										opacity: canSteer ? 1 : 0.5,
-									}}
-								>
-									<Navigation className="w-3.5 h-3.5" />
-									Steer
-								</button>
-							</HoverTooltip>
-						)}
+						{controlsFitOneRow && leadingControls}
 					</div>
 
 					{/* What this item will actually run under. The queue can sit through
@@ -1008,11 +1038,7 @@ function QueuedItemRow({
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
 					<FittingPillRow>
-						<TurnSettingPills
-							theme={theme}
-							model={item.turnSettings?.model}
-							effort={item.turnSettings?.effort}
-						/>
+						<TurnSettingPills theme={theme} providerLast {...queuedTurnPills(item.turnSettings)} />
 					</FittingPillRow>
 
 					{studio ? (

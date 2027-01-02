@@ -11,6 +11,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { openInMaestroBrowser, openInSystemBrowser } from '../utils/openUrl';
 import { isWebUrl, stripUrlRoutingHint } from '../../shared/urlRoutingHint';
 import { ContextMenu, ContextMenuItem } from './ui/ContextMenu';
+import { contextMenuIconStyle } from './ui/ContextMenuHeader';
 
 export interface LinkContextMenuState {
 	x: number;
@@ -44,23 +45,27 @@ export function LinkContextMenu({ menu, theme, onDismiss }: LinkContextMenuProps
 		onDismiss();
 	}, [menu.url, isOpenable, onDismiss]);
 
+	// Icons in the accent, labels in the main text color: the shared
+	// right-click menu look (see ContextMenuHeader).
+	const iconStyle = contextMenuIconStyle(theme);
+
 	return (
 		<ContextMenu x={menu.x} y={menu.y} theme={theme} onDismiss={onDismiss} minWidth="12.5rem">
 			<ContextMenuItem
 				theme={theme}
-				icon={<Copy className="w-3.5 h-3.5" />}
+				icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
 				label="Copy Link"
 				onClick={handleCopy}
 			/>
 			<ContextMenuItem
 				theme={theme}
-				icon={<Globe className="w-3.5 h-3.5" />}
+				icon={<Globe className="w-3.5 h-3.5" style={iconStyle} />}
 				label="Open in Maestro Browser"
 				onClick={handleOpenMaestro}
 			/>
 			<ContextMenuItem
 				theme={theme}
-				icon={<ExternalLink className="w-3.5 h-3.5" />}
+				icon={<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />}
 				label="Open in System Browser"
 				onClick={handleOpenSystem}
 			/>

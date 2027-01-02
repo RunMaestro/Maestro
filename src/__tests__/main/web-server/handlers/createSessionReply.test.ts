@@ -40,6 +40,8 @@ describe('handleCreateSession - the reply the caller waits on', () => {
 			type: 'create_session_result',
 			success: true,
 			sessionId: 'new-1',
+			seededFromGroup: null,
+			skipped: [],
 			requestId: 'req-1',
 		});
 	});
@@ -52,6 +54,8 @@ describe('handleCreateSession - the reply the caller waits on', () => {
 			type: 'create_session_result',
 			success: false,
 			sessionId: undefined,
+			seededFromGroup: null,
+			skipped: [],
 			error: 'Maestro did not confirm that the new agent was saved.',
 			requestId: 'req-1',
 		});

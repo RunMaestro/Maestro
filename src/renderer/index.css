@@ -938,6 +938,13 @@ textarea::placeholder {
    to animating <path> children. That is the mistake this comment exists to
    prevent a fourth time.
 
+   The loop is `paused` and moved by `--motion-clock`, five times a second (see
+   src/renderer/utils/motionClock.ts). A running loop wakes the compositor and
+   the GPU process on every vsync even when it is fully composited, and that
+   cost never shows up as main-thread time: a Dec 2026 trace of an idle window
+   drew 120 frames a second for the whole capture. `steps()` only halves it,
+   because the wake-ups stay. Do not remove `paused`.
+
    `will-change` names `opacity` because that is what actually animates, and the
    classes are only present while animating, so nothing is promoted at rest. */
 svg.wand-sparkle-active,
@@ -959,7 +966,7 @@ svg.wand-profiling-active {
 }
 
 svg.wand-sparkle-active {
-	animation: wand-breathe 2.4s ease-in-out infinite;
+	animation: wand-breathe 2.4s linear var(--motion-clock, 0s) infinite paused;
 }
 
 /* ==========================================
@@ -1091,17 +1098,17 @@ button.maestro-keycap-hint:hover {
 .wand-glint-1 {
 	top: 0;
 	left: 4%;
-	animation: wand-glint 2.4s ease-in-out infinite;
+	animation: wand-glint 2.4s linear var(--motion-clock, 0s) infinite paused;
 }
 .wand-glint-2 {
 	top: 16%;
 	right: 0;
-	animation: wand-glint 2.4s ease-in-out 0.8s infinite;
+	animation: wand-glint 2.4s linear calc(var(--motion-clock, 0s) - 1.6s) infinite paused;
 }
 .wand-glint-3 {
 	bottom: 8%;
 	right: 20%;
-	animation: wand-glint 2.4s ease-in-out 1.6s infinite;
+	animation: wand-glint 2.4s linear calc(var(--motion-clock, 0s) - 0.8s) infinite paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1141,7 +1148,7 @@ button.maestro-keycap-hint:hover {
 svg.wand-profiling-active {
 	color: #ef4444 !important;
 	filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.85));
-	animation: wand-profiling-pulse 1.5s ease-in-out infinite;
+	animation: wand-profiling-pulse 1.6s linear var(--motion-clock, 0s) infinite paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1220,6 +1227,22 @@ svg.wand-profiling-active {
 	stroke-width: 2;
 	stroke-dasharray: 6 3;
 	fill: none;
+}
+
+/* Keep all seven Cue labels and the Safety count at the modal minimum. */
+.cue-tabs {
+	container: cue-tabs / inline-size;
+}
+
+@container cue-tabs (max-width: 58rem) {
+	.cue-tabs [role='tab'] {
+		flex-grow: 1;
+		padding-inline: 0.375rem;
+	}
+
+	.cue-tabs [role='tab'] > svg {
+		display: none;
+	}
 }
 
 /* Reduced motion preference - accessibility best practice */
@@ -1660,9 +1683,6 @@ html.motion-paused
 		.animate-bounce,
 		.animate-status-pulse,
 		.quota-refresh-sweep,
-		svg.wand-sparkle-active,
-		svg.wand-profiling-active,
-		.wand-glint,
 		.profiling-progress-indeterminate,
 		.marquee-sign,
 		.marquee-sign-title,
@@ -2605,8 +2625,8 @@ html[data-gloss='max'] .chrome-raised-active {
       to make these themes read richer, and it is wrong here: `filter` makes
       the element a containing block for `position: fixed` descendants, and
       `.chrome-sheen` is the Left Bar root, whose `SessionContextMenu`,
-      `GroupContextMenu`, `LiveOverlayPanel`, and collapsed-pill tooltips are
-      all fixed and NOT portaled. Every one of them would start measuring from
+      `GroupContextMenu`, and collapsed-pill tooltips are all
+      fixed and NOT portaled. Every one of them would start measuring from
       the sidebar instead of the viewport, which reads as right-click menus
       landing in the wrong place. The accent wash below buys the same warmth
       through `background-image`, which composes with the chrome's own
@@ -2704,16 +2724,8 @@ html[data-theme-mode='light'] .chrome-raised-active {
    wrapper, and the actions cluster cannot be pulled onto the meta line, since
    the two live in different parents.
 
-   NOTHING HERE CHANGES LEGIBILITY. An earlier draft also demoted the provider
-   label to 9px at opacity .5 and faded the group chip to .7, and both were
-   wrong for the same measured reason: CSS opacity nests, `.row-meta` already
-   carries `opacity-70`, so the effective alpha was .35 rather than .5. On the
-   shipped palettes that put the label at 1.46:1 on Dracula and 2.34:1 on Olive
-   Nights, against 2.18:1 and 6.13:1 today, and at 9px none of it qualifies as
-   large text, so even the relaxed 3:1 floor is missed on every theme. Moving
-   text costs nothing and buys the actual fix; dimming text costs real
-   legibility and buys an impression. Do not reintroduce a dim here without
-   running the contrast numbers on more than one theme.
+   The provider inherits textDim. Keep the metadata row opaque so the mode
+   and jump badges retain their own contrast on selected rows.
    ============================================================================ */
 
 .session-row {
@@ -2761,6 +2773,32 @@ html[data-theme-mode='light'] .chrome-raised-active {
 	grid-column: 1;
 	grid-row: 2;
 	min-width: 0;
+}
+
+.session-row:hover .row-provider {
+	color: var(--text-main);
+}
+
+/* At narrow widths reclaim the decorative pulse and some horizontal space
+   before truncating the provider. Keep the badges and actions at full size. */
+html:not([data-studio]) [data-tour='session-list'] {
+	container: session-list / inline-size;
+}
+
+@container session-list (max-width: 18rem) {
+	.session-row {
+		padding-inline: 0.5rem;
+		column-gap: 0.25rem;
+	}
+
+	.session-row .row-meta,
+	.session-row .row-actions {
+		gap: 0.25rem;
+	}
+
+	.session-row .row-provider-icon {
+		display: none;
+	}
 }
 
 .session-row .row-actions {

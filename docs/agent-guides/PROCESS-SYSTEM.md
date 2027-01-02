@@ -451,17 +451,26 @@ Central type definitions for the entire web-server module:
 - Callback type aliases for all web server operations (see `CallbackRegistry.ts` for the full list)
 - Usage and response types: `SessionUsageStats`, `LastResponsePreview`
 
-## Commonly-reimplemented functions: spawning, SSH, env, and prompts
+## Commonly-reimplemented functions: spawning, processes, ports, and logs
 
-These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Main process: stores, persistence, platform
+
+- **Running one shell command string, here or on an agent's SSH host:** `resolveShellSpawn()`, `runShellSpawn()` in `src/main/utils/shell-command-runner.ts`.
+- **Memory and CPU of a process tree:** `readProcessTreeUsage(roots)`, `summarizeProcessTrees()` in `src/main/utils/process-usage.ts`, over `descendantsOf()` in `src/shared/maestro-lib/control/process-tree.ts`
+- **What Maestro costs this computer (Application Stats):** `collectAppStats()` in `src/main/app-stats.ts`, `collectLocalModelResources()` in `src/main/local-models/resource-report.ts`; `AppStatsSnapshot` in `src/shared/appStats.ts`
+- **Serializing a read-modify-write across PROCESSES:** `withDirectoryLock(lockDir, fn, opts?)`, `sleepSync(ms)` in `src/shared/directoryLock.ts` (for a file the app AND `maestro-cli` write; `createKeyedWriteQueue()` covers one process only)
+- **Choosing a port for a local server:** `pickFreePort(host)`, `probePort(port, host)`, `isTcpPort()` in `src/main/utils/tcp-port.ts` (choose once and persist; never move a persisted port)
+- **A size-capped log file for a supervised process:** `openCappedLogFile(path, { maxBytes?, onError? })`, `readCappedLogTail()` in `src/main/utils/capped-log-file.ts`
+- **Showing a process log in the System Log Viewer (a source pill):** `LOG_SOURCES`, `parseLogSourceEntries()` in `src/shared/logSources.ts`; `readLogSource()` in `src/main/log-sources.ts`; `useLogFileSources()` in `src/renderer/hooks/utils/useLogFileSources.ts`; `openLogViewer()` in `src/renderer/stores/modalStore.ts`
 
 #### Spawning and stopping agents (process, SSH, env, prompts)
 
-- **Running one shell command string, here or on an agent's SSH host:** `resolveShellSpawn()`, `runShellSpawn()` in `src/main/utils/shell-command-runner.ts`.
+- **Reading one shell command, without running it:** `readLiteralCommand()`, `readCommandCall()`, `literalCommandTokens()` in `src/shared/literalCommand.ts` (null for a pipe, `;`, a redirect, an expansion or a comment)
 - **A secret a server supplies by name:** `lookupSecret()`, `resolveSecrets()`, `isValidSecretName()` in `src/shared/serverSecrets.ts` ($CREDENTIALS_DIRECTORY, /run/secrets, then env)
 - **maestro-lib as a library for a program outside this repository:** `MAESTRO_LIB_VERSION`, `planSessionTurn` in `src/shared/maestro-lib/index.ts`, built by `npm run build:maestro-lib` and documented in `docs/maestro-lib.md`
 - **Escaping for a Windows cmd.exe launch:** `escapeCmdArgs()` in `src/shared/maestro-lib/launch/windows-shell-escape.ts`, `windowsShellReason()`, `cmdShellArgProblem()`, `cmdShellArgsRefusal()` in `src/shared/maestro-lib/launch/windows-command.ts`
-- **Launching an agent (env layers, prompt delivery, SSH target):** `buildAgentLaunchPlan()` in `src/shared/maestro-lib/launch/launch-plan.ts` (env in `launch/env.ts`, prompt in `launch/prompt-delivery.ts`, SSH target in `launch/ssh-remote-resolver.ts`)
 - **Whether a prompt fits on the command line, or must stay off it:** `promptGoesOverStdin()`, `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts`
 - **Writing a prompt to a CLI's stdin (raw text or a message envelope):** `encodeStdinPrompt()` in `src/shared/maestro-lib/launch/prompt-delivery.ts`, over a definition's `stdinPromptArgs` / `stdinPromptEncoder`
 - **Pre-answering a provider's folder-trust question:** `folderTrustEnv()`, `ensureFolderTrust()`, `buildRemoteFolderTrustLine()`, `applyFolderTrustFile()` in `src/shared/maestro-lib/launch/folder-trust.ts`
@@ -469,7 +478,6 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Joining a provider's partial text into an answer:** `streamsTokenDeltaText()` in `src/shared/agentConstants.ts`
 - **Which partial text is a thinking chunk:** `partialTextRoute(provider, isReasoning)` in `src/shared/maestro-lib/turns/turn-events.ts`
 - **Starting, streaming, stopping and resuming an agent turn:** `startTurn()` in `src/shared/maestro-lib/run/start-turn.ts`, `runTurn()` / `runToCompletion()` in `src/shared/maestro-lib/run/run-to-completion.ts`, `planSessionTurn()` in `src/shared/maestro-lib/run/session.ts`
-- **Stopping a process (interrupt, terminate, kill the tree):** `stopProcess(target, options)` in `src/shared/maestro-lib/control/termination.ts` (never a bare `kill('SIGTERM')` + `setTimeout`)
 - **Whether a Claude turn runs the maestro-p TUI or `claude --print`:** `resolveClaudeSpawnModeCore()`, `applyClaudeSpawnDecision()` in `src/shared/maestro-lib/launch/interactive-mode.ts`; `claudeTurnMayUseTui()`, `getClaudeTokenMode()`, `isMaestroPBinaryPath()` in `src/shared/claudeTokenMode.ts`
 - **Which Grok route a turn runs on (ACP or native headless):** `selectGrokRoute()`, `beginGrokAcpNegotiation()`, `completeGrokAcpNegotiation()`, `grokAcpProcessSpec()`, `grokAcpRouteOptions()`, `isGrokRouteDecisionCurrent()` in `src/shared/maestro-lib/grok/route.ts`
 - **The host seams of the Grok ACP route (digest, effect authority):** `sha256Hex()`, `grokInstallationId()`, `GrokEffectAuthority`, `grokEffectGranted()` in `src/shared/maestro-lib/grok/host-seams.ts`
@@ -482,7 +490,6 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Whether a working directory can be spawned into:** `unusableCwdReason(cwd)`, `unusableDirectoryReason(dir, label)` in `src/main/process-manager/utils/spawnCwd.ts`
 - **Which binary an agent's turn runs (its own custom path first):** `resolveAgentBinary()` in `src/shared/maestro-lib/launch/agent-binary.ts`
 - **Whether an agent is working right now (main process):** `isAgentBusy()`, `isAiTabProcessActive()` in `src/main/utils/agent-busy.ts` (never the persisted `state`)
-- **Shell escape:** `shellEscape()`, `shellEscapeArgs()`, `shellEscapeForDoubleQuotes()` in `src/main/utils/shell-escape.ts`
 - **Resuming a provider session a background synopsis may still hold:** `awaitSynopsisWriters()` in `src/main/process-manager/utils/synopsisWriterGate.ts`
 - **A path handed to a REMOTE shell (`cd`, `ls`, `stat` over SSH):** `shellEscapeRemotePath()` in `src/main/utils/shell-escape.ts` (`shellEscape()` stops `~` from expanding)
 - **Template variables in a shell command:** `substituteShellTemplateVariables()`, `ShellTemplateError` in `src/shared/shellTemplateVariables.ts`
@@ -513,3 +520,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Image refs as data URLs where images leave a machine:** `inlineImageList()`, `withInlineEntryImages()`, `inlineEntryImages()` in `src/shared/maestro-lib/launch/image-refs.ts`
 - **Recording a finished turn (transcript, History, usage):** `createTurnRecorder()`, `buildTurnTranscript()`, `TurnSummaryHandoff` in `src/shared/maestro-lib/turns/record-turn.ts`
 - **Serving a runtime to other processes (`maestro-cli host`):** `startRuntimeServer()` in `src/shared/maestro-lib/runtime/server.ts`, `withLiveTabState()` in `src/shared/maestro-lib/runtime/server-frames.ts`
+
+#### Markdown, text, and fonts
+
+- **The agent a spawned process belongs to:** `agentIdFromProcessId(processId)` in `src/main/utils/process-ids.ts` (strips `-ai-{tab}`, `-batch-{ts}`, `-synopsis-{ts}` and `-cue-...`; stripping only `-ai-` reads an Auto Run task as an agent that does not exist)

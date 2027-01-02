@@ -41,10 +41,6 @@ export const ALLOWLIST: Record<string, string> = {
 	'components/TabSwitcherModal.tsx':
 		'Tab switcher list navigation: Enter delegates to useListNavigation',
 
-	// Execution queue: Enter on list item opens item action menu (ignores button targets)
-	'components/ExecutionQueueBrowser.tsx':
-		'Queue list navigation: Enter opens action menu on selected list item',
-
 	// Image canvas crop tool: Enter applies crop when crop tool is active (no text input active)
 	'components/ImageAnnotator/ImageAnnotator.tsx':
 		'Crop tool: Enter applies crop rectangle when tool === "crop"',
@@ -54,6 +50,8 @@ export const ALLOWLIST: Record<string, string> = {
 		'Document graph canvas: Enter previews document node (no text inputs)',
 
 	// Modals and dialogs where Enter activates buttons or confirms actions (no text inputs)
+	'components/ConfirmModal.tsx':
+		'Confirm dialog: Enter on the Cancel button only stops propagation; no text input',
 	'components/DeleteAgentConfirmModal.tsx':
 		'Confirmation dialog buttons: Enter activates Cancel or Delete button',
 	'components/DeleteWorktreeModal.tsx':

@@ -135,8 +135,9 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 				color: theme.colors.textDim,
 			}}
 		>
-			{/* Left segments: vim, warm badge, mode, model+effort, fast/slow, path, git, pr, extension badges */}
-			<div className="flex items-center gap-2 min-w-0">
+			{/* Left segments: vim, warm badge, mode, model+effort, fast/slow, path, git, pr, extension badges.
+			    It scrolls by itself, so a narrow pane never runs it under the right group. */}
+			<div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
 				{composerVimMode && (
 					<span
 						className="px-1.5 py-0.5 rounded font-bold uppercase shrink-0"

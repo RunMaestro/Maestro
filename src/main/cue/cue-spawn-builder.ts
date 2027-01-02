@@ -23,6 +23,12 @@ import {
 	buildAgentLaunchPlan,
 	describeUndeliveredSecrets,
 } from '../../shared/maestro-lib/launch/launch-plan';
+import {
+	ensureTokenProxyForGateway,
+	tokenProxyLaunchGatewayUrl,
+} from '../local-models/proxy/service';
+import { logRunOnLaunch, prepareLaunchRunOn } from '../local-models/run-on';
+import { runOnHarnessMode } from '../../shared/local-models/run-on';
 import { buildSpawnPath } from '../utils/spawnPath';
 import {
 	cmdShellArgsRefusal,
@@ -591,7 +597,8 @@ export type SpawnBuildResult = SpawnBuildSuccess | SpawnBuildError;
  * 2. Build base args via buildAgentArgs
  * 3. Apply config overrides (custom model, args)
  * 4. Plan the launch (target, command, env, prompt delivery) via
- *    `buildAgentLaunchPlan`, failing on an unresolvable SSH remote
+ *    `buildAgentLaunchPlan`, failing on an unresolvable SSH remote, a gateway
+ *    that cannot be used, or a model source that cannot run
  * 5. Wrap a remote launch with SSH, or realize a local maestro-p decision
  */
 export async function buildSpawnSpec(
@@ -606,6 +613,8 @@ export async function buildSpawnSpec(
 		customPath,
 		customArgs,
 		customEnvVars,
+		gatewayUrl,
+		runOn,
 		requiredSecrets,
 		customModel,
 		customEffort,
@@ -652,6 +661,7 @@ export async function buildSpawnSpec(
 		// args - e.g. Codex loses its `exec` subcommand and launches its TUI,
 		// which immediately dies with "Error: stdin is not a terminal".
 		forceBatchMode: true,
+		agentSessionId: config.resumeSessionId,
 	});
 
 	// 3. Apply config overrides (custom model, custom args, custom env vars)
@@ -680,14 +690,14 @@ export async function buildSpawnSpec(
 	// otherwise embedded into the prompt. Done before the launch plan, which takes
 	// the prompt already final, so both the SSH stdin path and the local argv
 	// carry it, and before the maestro-p rewrite, which forwards the flag to the
-	// TUI. A Cue run never resumes a provider session, so the embed is never
-	// skipped.
+	// TUI. Only a run that continues after a refusal resumes a session, and that
+	// session already holds an embedded prompt.
 	const delivered = await applySystemPromptDelivery({
 		args: finalArgs,
 		prompt: substitutedPrompt,
 		systemPrompt: config.appendSystemPrompt,
 		supportsAppendSystemPrompt: !!agentConfig.capabilities?.supportsAppendSystemPrompt,
-		isResume: false,
+		isResume: !!config.resumeSessionId,
 		// A remote launch runs from a script, so it never needs the temp file.
 		isSshSession: !!sshRemoteConfig?.enabled && !!sshStore,
 		sessionId: `cue-${config.runId}`,
@@ -721,6 +731,32 @@ export async function buildSpawnSpec(
 	const fileTarget = agentDef.promptFile
 		? resolveSshLaunchTarget(sshStore, sshRemoteConfig)
 		: undefined;
+	const sessionEnvVars = sanitizeLayer(customEnvVars);
+	const agentEnvVars = sanitizeLayer(
+		(agentConfigValues as Record<string, unknown> | undefined)?.customEnvVars as
+			| Record<string, string>
+			| undefined
+	);
+
+	// The agent's model source: its source looked up and asked whether it can
+	// serve the model, before the plan. A Cue run is the agent working
+	// unattended, so it runs where the agent's own turns run. One that cannot
+	// fails the run by name; it never runs on the provider's model.
+	const preparedRunOn = await prepareLaunchRunOn({
+		toolType,
+		target: runOn,
+		userEnvVars: sessionEnvVars ?? agentEnvVars,
+		sshRemoteConfig,
+		sshStore,
+	});
+	if (preparedRunOn.kind === 'refused') {
+		return { ok: false, message: preparedRunOn.message };
+	}
+
+	// A gateway that is the Maestro token proxy carries the agent's id in its
+	// path for this launch, so the proxy applies the agent's mode and counts the
+	// run under it. Any other gateway comes back unchanged.
+	const launchGatewayUrl = await tokenProxyLaunchGatewayUrl(session.id, gatewayUrl);
 	const planResult = buildAgentLaunchPlan({
 		surface: 'cue',
 		agent: { ...agentDef, capabilities: agentConfig.capabilities },
@@ -742,17 +778,20 @@ export async function buildSpawnSpec(
 					),
 				}
 			: {}),
-		agentCustomEnvVars: sanitizeLayer(
-			(agentConfigValues as Record<string, unknown> | undefined)?.customEnvVars as
-				| Record<string, string>
-				| undefined
-		),
-		sessionCustomEnvVars: sanitizeLayer(customEnvVars),
+		agentCustomEnvVars: agentEnvVars,
+		sessionCustomEnvVars: sessionEnvVars,
+		// The agent's Local Models gateway. A gateway that cannot be used (a
+		// loopback URL for an SSH remote) fails the run by name below. A model
+		// source takes its place: the plan then skips it.
+		gateway: { toolType, url: launchGatewayUrl },
+		runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
 		// A Cue run is a Cue run no matter what the agent's env overrides say.
 		// Without this every downstream consumer of the spawned process (Claude
 		// Code hooks, telemetry sidecars) sees a turn indistinguishable from one
 		// the user typed, because Cue prompts ARE the user's words from cue.yaml.
 		querySource: 'cue',
+		isResuming: !!config.resumeSessionId,
+		disableRefusalFallback: config.disableRefusalFallback,
 		isServerMode: config.isServerMode,
 		// The secrets this agent declared, into this run's environment only.
 		requiredSecrets,
@@ -763,6 +802,15 @@ export async function buildSpawnSpec(
 		return { ok: false, message: planResult.error };
 	}
 	const plan = planResult.plan;
+	if (plan.runOn) {
+		logRunOnLaunch('[CueSpawnBuilder]', { sessionId: `cue-${config.runId}`, toolType }, plan.runOn);
+	}
+	// A gateway that is the Maestro token proxy must be up before the run is
+	// sent to its port. One that cannot start fails the run by name.
+	if (plan.gateway) {
+		const proxy = await ensureTokenProxyForGateway(plan.gateway.url);
+		if (!proxy.ok) return { ok: false, message: proxy.error };
+	}
 	const promptArtifact = plan.prompt.via === 'file' ? { ...plan.prompt.artifact } : undefined;
 	// Names only: the run still starts, and the agent reports its own auth error.
 	const undeliveredSecrets = describeUndeliveredSecrets(session?.name ?? toolType, plan.secrets);
@@ -799,14 +847,18 @@ export async function buildSpawnSpec(
 	const remoteMaestroPAvailable = remoteTarget
 		? await ensureRemoteMaestroPProbed(remoteTarget)
 		: undefined;
-	const tokenMode = getClaudeTokenMode(
-		{
-			enableMaestroP: config.enableMaestroP,
-			maestroPMode: config.maestroPMode,
-		},
-		// Remote agents default to the TUI when the user hasn't chosen, unless the
-		// remote has no maestro-p to run it (then API).
-		{ sshEnabled: !!remoteTarget, sshMaestroPAvailable: remoteMaestroPAvailable }
+	const tokenMode = runOnHarnessMode(
+		runOn,
+		getClaudeTokenMode(
+			{
+				enableMaestroP: config.enableMaestroP,
+				maestroPMode: config.maestroPMode,
+			},
+			// Remote agents default to the TUI when the user hasn't chosen, unless the
+			// remote has no maestro-p to run it (then API).
+			{ sshEnabled: !!remoteTarget, sshMaestroPAvailable: remoteMaestroPAvailable }
+		),
+		'api'
 	);
 	const claudeSpawnDecision = resolveClaudeSpawnMode({
 		agent: {
@@ -854,6 +906,7 @@ export async function buildSpawnSpec(
 			promptArgs: agentDef.promptArgs,
 			noPromptSeparator: agentDef.noPromptSeparator,
 			querySource: 'cue',
+			projectKnowledge: plan.projectKnowledge,
 			// Every Cue SSH run records its remote pid, so Stop, the timeout and
 			// shutdown reach the agent on its host (cue-process-lifecycle.ts).
 			launchViaStdinScript: true,

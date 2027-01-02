@@ -6,6 +6,7 @@
 
 import type { ToolType } from '../../types';
 import type { HarnessControlMode } from '../providers/native-control';
+import type { ProjectKnowledge } from '../translation/types';
 
 /**
  * The agent-level overrides that belong to one provider. They are parked under
@@ -34,6 +35,8 @@ export interface ProviderAgentOverrides {
 	maestroPPath?: string;
 	/** Native vs current transport mode is provider-specific and must never leak across swaps (e.g. OMP -> Claude). */
 	harnessControlMode?: HarnessControlMode;
+	/** The live project files this provider must be told about; a conversion to it wrote them. */
+	projectKnowledge?: ProjectKnowledge;
 }
 
 // Keyed by every field of ProviderAgentOverrides, so a field added there fails
@@ -53,6 +56,7 @@ const OVERRIDE_KEY_SET: Record<keyof ProviderAgentOverrides, true> = {
 	maestroPMode: true,
 	maestroPPath: true,
 	harnessControlMode: true,
+	projectKnowledge: true,
 };
 
 /** Every agent-level field a provider switch parks and restores. */
@@ -93,7 +97,8 @@ export function providerOverridesFor(
 	agent: ProviderOverridesHolder,
 	provider: ToolType
 ): ProviderAgentOverrides {
-	if (provider === agent.toolType) return liveProviderOverrides(agent);
+	// A legacy agent stored no provider and runs as the default one.
+	if (provider === (agent.toolType ?? 'claude-code')) return liveProviderOverrides(agent);
 	return { ...agent.providerOverrides?.[provider] };
 }
 

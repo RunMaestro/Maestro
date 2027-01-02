@@ -14,6 +14,7 @@ import {
 	Hammer,
 	GitFork,
 	Pin,
+	ShipWheel,
 } from 'lucide-react';
 import type { LogItemProps } from '../types';
 import type { LogEntry } from '../../../types';
@@ -37,18 +38,26 @@ import { displayImageSrc } from '../../../utils/sessionImageSrc';
 import { RetryStatusCard } from '../../RetryStatusCard';
 import { SnoozeReturnCard } from '../../SnoozeReturnCard';
 import { AgentDelegationCard } from '../../AgentDelegationCard';
+import { DelegationSummaryCard } from '../../DelegationSummaryCard';
 import { DispatchCallbackCard } from '../../DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallbackCard';
 import { ContextCompactionCard } from '../../ContextCompactionCard';
+import { DeclinedStepCard } from '../../DeclinedStepCard';
+import { RefusalSideStepCard, refusalSideStepColor } from '../../RefusalSideStepCard';
+import { ContextTranslationCard } from '../../ContextTranslationCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
-import { TurnSettingPills } from '../../ui/TurnSettingPills';
+import { turnPillStyles, TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
 import { isWebKitEngine } from '../../../utils/platformUtils';
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
-import { steerJoinsRunningTurn } from '../../../utils/logEntries';
+import { BubbleHeaderBar } from '../../ui/BubbleHeaderBar';
+import { AUTO_DRIVE_LABEL } from '../../../../shared/autoDrive';
+import { findHeldQuestion } from '../../../../shared/autorunMarkers';
+import { MarkerPill } from '../../Markdown/components/MarkerPill';
+import { isAnswerEntry, steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
 import { StudioThinkingFold } from './StudioThinkingFold';
@@ -157,7 +166,7 @@ function LogTimestamp({ timestamp }: { timestamp: number }): React.ReactElement 
 
 /**
  * Shared row shell for non-bubble transcript cards (shell commands, snooze
- * returns, delegations, dispatch callbacks, context compactions, retry status)
+ * returns, delegations, dispatch callbacks, context compactions, side-stepped refusals, retry status)
  * so every card aligns with the message gutter and carries the same
  * `data-log-*` attributes and content-visibility hint. `reversed` mirrors the
  * row, gutter on the right, the way a reversed message bubble does.
@@ -299,7 +308,9 @@ const LogItemInner = memo(
 		bionifyAlgorithm,
 		userMessageAlignment,
 		responseDurationMs,
+		showTurnProvider,
 		steerRunContinues,
+		refusalSideStepRow,
 		awaitsApproval,
 		showSender,
 		codexDirectives,
@@ -501,6 +512,10 @@ const LogItemInner = memo(
 				? { sessionId, tabId: codexFollowupTabId }
 				: undefined;
 
+		// A question only the user can answer. Its marker is a comment, which renders
+		// as nothing, so the pill is how the user sees that Auto Drive left it alone.
+		const heldQuestion = isAIMode && isAnswerEntry(log) ? findHeldQuestion(log.text) : null;
+
 		const isUserMessage = log.source === 'user';
 		// Which way a row on the agent's side runs. The delegation cards use this
 		// directly: a dispatch callback is stored as a user message, but it is the
@@ -648,6 +663,25 @@ const LogItemInner = memo(
 			);
 		}
 
+		// Every hand-off above has reported back: what happened, in one card. It
+		// speaks for the agent, so it sits on the agent's side of the chat.
+		if (log.delegationSummary) {
+			return (
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					reversed={isReversed}
+					contentVisibility={OFFSCREEN_ROW_120}
+					timestamp={log.timestamp}
+					fontFamily={fontFamily}
+					textDim={theme.colors.textDim}
+				>
+					<DelegationSummaryCard record={log.delegationSummary} theme={theme} />
+				</LogCardRow>
+			);
+		}
+
 		// A dispatch this agent sent has finished and woken it. The wake arrives
 		// as the raw `[Maestro dispatch callback]` prompt (it must stay a real
 		// turn the agent reads); here we parse that known text back into a clean
@@ -673,9 +707,12 @@ const LogItemInner = memo(
 			);
 		}
 
-		// Maestro compacted the conversation to get a refused turn through. Same
-		// clean pill row as a hand-off: it marks where it happened and asks nothing.
-		if (log.contextCompaction) {
+		// A side-step pill whose question is in the transcript is that question's
+		// header (see refusalSideStepRows), not a row of its own.
+		if (refusalSideStepRow?.role === 'marker') return null;
+
+		// Context changes share the compact hand-off row, outside response grouping.
+		if (log.contextCompaction || log.contextTranslation || log.refusalSideStep) {
 			return (
 				<LogCardRow
 					rowRef={logItemRef}
@@ -684,7 +721,38 @@ const LogItemInner = memo(
 					compact
 					contentVisibility={OFFSCREEN_ROW_36}
 				>
-					<ContextCompactionCard log={log} theme={theme} />
+					{log.contextTranslation ? (
+						<ContextTranslationCard
+							translation={log.contextTranslation}
+							text={log.text}
+							theme={theme}
+						/>
+					) : log.refusalSideStep ? (
+						<RefusalSideStepCard record={log.refusalSideStep} theme={theme} />
+					) : (
+						<ContextCompactionCard log={log} theme={theme} />
+					)}
+				</LogCardRow>
+			);
+		}
+
+		// The offer under a reply that declined a step. `codexFollowupTabId` is the tab drawn here.
+		if (log.declinedStep) {
+			if (log.declinedStep.status === 'dismissed') return null;
+			return (
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					compact
+					contentVisibility={OFFSCREEN_ROW_36}
+				>
+					<DeclinedStepCard
+						log={log}
+						theme={theme}
+						sessionId={sessionId}
+						tabId={codexFollowupTabId}
+					/>
 				</LogCardRow>
 			);
 		}
@@ -727,6 +795,14 @@ const LogItemInner = memo(
 		const crossAgentBubbleBorder = isCrossAgentError
 			? theme.colors.error + '66'
 			: (theme.colors.crossAgentBubbleBorder ?? theme.colors.accent + '55');
+		// A side-stepped refusal: the message asked again and the Refusal model's
+		// answer share one hue, so the detour reads as a pair in the conversation.
+		const sideStepColor = refusalSideStepRow ? refusalSideStepColor(theme) : undefined;
+		const sideStepBubbleBg = sideStepColor
+			? isUserMessage
+				? `color-mix(in srgb, ${sideStepColor} 20%, ${theme.colors.bgSidebar})`
+				: `color-mix(in srgb, ${sideStepColor} 10%, ${theme.colors.bgActivity})`
+			: undefined;
 
 		const jumpToTop = showHoverActions && (
 			<JumpToMessageTopButton
@@ -740,7 +816,14 @@ const LogItemInner = memo(
 		const showsTurnPills =
 			!crossAgent &&
 			log.source !== 'user' &&
-			Boolean((isClaudeCode && showProviderModePill) || log.turnModel || log.turnEffort);
+			Boolean(
+				(isClaudeCode && showProviderModePill) ||
+				showTurnProvider ||
+				log.turnModel ||
+				log.turnEffort ||
+				log.turnRunOn ||
+				log.turnAuto
+			);
 		const turnPills = showsTurnPills && (
 			<>
 				{isClaudeCode &&
@@ -753,18 +836,21 @@ const LogItemInner = memo(
 						return (
 							<span
 								className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-								style={{
-									backgroundColor: `${theme.colors.accent}20`,
-									color: theme.colors.accent,
-									opacity: 0.7,
-								}}
+								style={turnPillStyles(theme.colors).accent}
 								title={title}
 							>
 								{label}
 							</span>
 						);
 					})()}
-				<TurnSettingPills theme={theme} model={log.turnModel} effort={log.turnEffort} />
+				<TurnSettingPills
+					theme={theme}
+					provider={showTurnProvider ? log.turnProvider : undefined}
+					model={log.turnModel}
+					effort={log.turnEffort}
+					runOn={log.turnRunOn}
+					auto={log.turnAuto}
+				/>
 			</>
 		);
 
@@ -799,6 +885,8 @@ const LogItemInner = memo(
 				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
 				data-log-role={isUserMessage ? 'user' : 'agent'}
 				data-log-source={log.source}
+				// Styling hook (studio.css): this row is half of a side-stepped refusal.
+				data-refusal-side-step={refusalSideStepRow?.role}
 				data-studio-reply={isStudioOrdinaryReply || undefined}
 				data-studio-attributed={(isStudioOrdinaryReply && Boolean(turnPills)) || undefined}
 				data-stitched-steer={isStitchedSteer || undefined}
@@ -860,24 +948,35 @@ const LogItemInner = memo(
 					style={{
 						backgroundColor: crossAgent
 							? crossAgentBubbleBg
-							: isUserMessage
-								? isAIMode
-									? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
-									: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
-								: log.source === 'stderr' || log.source === 'error'
-									? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
-									: isAIMode
-										? theme.colors.bgActivity
-										: 'transparent',
+							: sideStepBubbleBg
+								? sideStepBubbleBg
+								: isUserMessage
+									? isAIMode
+										? `color-mix(in srgb, ${theme.colors.accent} 20%, ${theme.colors.bgSidebar})`
+										: `color-mix(in srgb, ${theme.colors.accent} 15%, ${theme.colors.bgActivity})`
+									: log.source === 'stderr' || log.source === 'error'
+										? `color-mix(in srgb, ${theme.colors.error} 8%, ${theme.colors.bgActivity})`
+										: isAIMode
+											? theme.colors.bgActivity
+											: 'transparent',
 						borderColor: crossAgent
 							? crossAgentBubbleBorder
-							: isStitchedSteer
-								? theme.colors.accent + 'AA'
-								: isUserMessage && isAIMode
-									? theme.colors.accent + '40'
-									: log.source === 'stderr' || log.source === 'error'
-										? theme.colors.error
-										: theme.colors.border,
+							: sideStepColor
+								? sideStepColor + '66'
+								: isStitchedSteer
+									? theme.colors.accent + 'AA'
+									: isUserMessage && isAIMode
+										? theme.colors.accent + '40'
+										: log.source === 'stderr' || log.source === 'error'
+											? theme.colors.error
+											: theme.colors.border,
+						// Studio draws its own bubbles; these let it keep the side-step pair's hue.
+						...(sideStepColor
+							? ({
+									'--side-step-bg': sideStepBubbleBg,
+									'--side-step-border': sideStepColor + '66',
+								} as React.CSSProperties)
+							: {}),
 						// Drives the accent hue of the streaming pulse (.animate-status-glow).
 						...(isCrossAgentStreaming
 							? ({ '--status-glow-color': theme.colors.accent } as React.CSSProperties)
@@ -902,6 +1001,21 @@ const LogItemInner = memo(
 						</Suspense>
 					)}
 					{isSteered && <SteeredMessageHeader state={log.steerState} theme={theme} />}
+					{isUserMessage && isAIMode && log.autoDrive && (
+						<BubbleHeaderBar
+							theme={theme}
+							icon={ShipWheel}
+							label={AUTO_DRIVE_LABEL}
+							title="Auto Drive sent this message for you, from this agent's Auto Drive instructions"
+							tint={theme.colors.accent}
+							data-testid="auto-drive-message-header"
+						/>
+					)}
+					{refusalSideStepRow?.role === 'question' && (
+						<div className="mb-2" data-testid="refusal-side-step-header">
+							<RefusalSideStepCard record={refusalSideStepRow.record} theme={theme} />
+						</div>
+					)}
 					{/* Local filter icon for system output only */}
 					{log.source !== 'user' && isTerminal && (
 						<div className="absolute top-2 right-2 flex items-center gap-2">
@@ -1370,6 +1484,19 @@ const LogItemInner = memo(
 								)}
 							</>
 						))}
+					{heldQuestion && (
+						<div className="mt-2">
+							<MarkerPill
+								kind="hitl"
+								status="live"
+								scope="document"
+								label="Only you can answer"
+								detail={heldQuestion.reason}
+								artifact={heldQuestion.artifact}
+								theme={theme}
+							/>
+						</div>
+					)}
 					{/* Session-not-found recovery card. Rendered inline directly
 					    under the system message that announced the dead session. The
 					    card reads the tab from the store so we don't have to pass the
@@ -1613,16 +1740,24 @@ const LogItemInner = memo(
 			prevProps.log.delivered === nextProps.log.delivered &&
 			prevProps.log.readOnly === nextProps.log.readOnly &&
 			prevProps.log.forceParallel === nextProps.log.forceParallel &&
+			prevProps.log.autoDrive === nextProps.log.autoDrive &&
 			prevProps.log.steered === nextProps.log.steered &&
 			// A steer's verdict lands on the bubble long after its text, and a
 			// neighbor's verdict changes whether this row's connector runs on.
 			prevProps.log.steerState === nextProps.log.steerState &&
 			prevProps.steerRunContinues === nextProps.steerRunContinues &&
+			prevProps.refusalSideStepRow === nextProps.refusalSideStepRow &&
 			prevProps.awaitsApproval === nextProps.awaitsApproval &&
 			prevProps.showSender === nextProps.showSender &&
 			prevProps.log.sentFrom === nextProps.log.sentFrom &&
 			prevProps.log.byPianola === nextProps.log.byPianola &&
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
+			prevProps.log.turnProvider === nextProps.log.turnProvider &&
+			prevProps.log.contextTranslation === nextProps.log.contextTranslation &&
+			prevProps.log.turnModel === nextProps.log.turnModel &&
+			prevProps.log.turnEffort === nextProps.log.turnEffort &&
+			prevProps.log.turnRunOn === nextProps.log.turnRunOn &&
+			prevProps.log.turnAuto === nextProps.log.turnAuto &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&
 			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
@@ -1656,6 +1791,8 @@ const LogItemInner = memo(
 			prevProps.log.delegation?.toTabId === nextProps.log.delegation?.toTabId &&
 			// A compaction pill settles the same way: spinner to outcome, same text.
 			prevProps.log.contextCompaction?.status === nextProps.log.contextCompaction?.status &&
+			// So does a declined step: offered to sent or dismissed, same text.
+			prevProps.log.declinedStep === nextProps.log.declinedStep &&
 			prevProps.isExpanded === nextProps.isExpanded &&
 			prevProps.localFilterQuery === nextProps.localFilterQuery &&
 			prevProps.filterMode.mode === nextProps.filterMode.mode &&
@@ -1676,10 +1813,10 @@ const LogItemInner = memo(
 			prevProps.onTogglePin === nextProps.onTogglePin &&
 			prevProps.onShowPins === nextProps.onShowPins &&
 			prevProps.publishedGistUrl === nextProps.publishedGistUrl &&
-			// Unlike isClaudeCode/isAdaptiveMode, which are fixed for the life of an
-			// agent, this one is a toggle the user flips while looking at the
-			// transcript - leave it out and every message already on screen keeps its
-			// pill until something unrelated re-renders it.
+			// Captured attribution can arrive without changing the message text.
+			prevProps.showTurnProvider === nextProps.showTurnProvider &&
+			prevProps.isClaudeCode === nextProps.isClaudeCode &&
+			prevProps.isAdaptiveMode === nextProps.isAdaptiveMode &&
 			prevProps.responseDurationMs === nextProps.responseDurationMs &&
 			prevProps.showProviderModePill === nextProps.showProviderModePill &&
 			prevProps.chatRawTextKeys === nextProps.chatRawTextKeys

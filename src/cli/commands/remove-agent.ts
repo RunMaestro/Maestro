@@ -1,11 +1,13 @@
 // Remove agent command - delete an agent from the Maestro desktop app
 
 import { withMaestroClient } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
+import { getSessionById, readGroups, resolveAgentId } from '../services/storage';
 import { formatError, formatSuccess } from '../output/formatter';
-import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
+import { exitIfMaestroNotRunning, failCommand, failFromError } from '../services/session-command';
 import { errorText } from '../../shared/serializeError';
+import { ExitCode, exitWith } from '../exit-codes';
 import { pluralize } from '../../shared/stringUtils';
+import { firingLifecycleHook, offboardingTimeoutMs } from '../../shared/groupLifecycle';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -13,7 +15,6 @@ import {
 	withPeerAgent,
 	type PeerTarget,
 } from '../services/peer-resolver';
-import { ExitCode } from '../exit-codes';
 import {
 	runningTurnWhere,
 	type RunningTurnProbe,
@@ -43,6 +44,31 @@ export function removedSummary(agent: { aiTabs?: readonly unknown[] } | undefine
 	return `${tabs}, closed tabs and playbooks are gone and its processes stopped; its History, provider sessions and working directory are kept`;
 }
 
+/** The Offboarding the app runs before it removes an agent, read from the stored group. */
+export interface PendingOffboarding {
+	groupId: string;
+	groupName: string;
+	timeoutMinutes: number;
+}
+
+/**
+ * Whether removing this agent waits on its group's Offboarding prompt. The app
+ * applies the same rule (`firingLifecycleHook`), runs the turn, and removes the
+ * agent when it ends or its time limit passes, so the CLI must not say
+ * "Removed" before that happens.
+ */
+export function pendingOffboarding(sessionId: string): PendingOffboarding | null {
+	const agent = getSessionById(sessionId);
+	if (!agent) return null;
+	const firing = firingLifecycleHook(agent, readGroups(), 'offboarding');
+	if (!firing) return null;
+	return {
+		groupId: firing.group.id,
+		groupName: firing.group.name,
+		timeoutMinutes: offboardingTimeoutMs(firing.hook) / 60_000,
+	};
+}
+
 export async function removeAgent(agentId: string, options: RemoveAgentOptions): Promise<void> {
 	// `peer:agent` removes the agent on that Federation peer's host, a headless host or a desktop
 	// one (the copy a Move Back left there while the host was down). Read it with `show agent`.
@@ -53,10 +79,18 @@ export async function removeAgent(agentId: string, options: RemoveAgentOptions):
 	try {
 		sessionId = resolveAgentId(agentId);
 	} catch (error) {
-		return failCommand(errorText(error), options.json);
+		return failFromError(error, options.json);
 	}
 
 	try {
+		// Read before the delete is sent, while the stored agent is surely there. A
+		// failed read only loses the note, never the removal.
+		let offboarding: PendingOffboarding | null = null;
+		try {
+			offboarding = pendingOffboarding(sessionId);
+		} catch {
+			offboarding = null;
+		}
 		const result = await withMaestroClient(async (client) => {
 			// The bridge's list reads each agent's live processes (`isAgentBusy()`).
 			const listed = await client.sendCommand<{
@@ -86,7 +120,20 @@ export async function removeAgent(agentId: string, options: RemoveAgentOptions):
 		if (result.success) {
 			const removed = removedSummary(result.live);
 			if (options.json) {
-				console.log(JSON.stringify({ success: true, agentId: sessionId, removed }));
+				console.log(
+					JSON.stringify({
+						success: true,
+						agentId: sessionId,
+						removed,
+						...(offboarding ? { offboarding } : {}),
+					})
+				);
+			} else if (offboarding) {
+				console.log(
+					formatSuccess(
+						`Removing agent ${sessionId} after group "${offboarding.groupName}" runs its Offboarding prompt (up to ${pluralize(offboarding.timeoutMinutes, 'minute')}): ${removed}`
+					)
+				);
 			} else {
 				console.log(formatSuccess(`Removed agent ${sessionId}: ${removed}`));
 			}
@@ -95,7 +142,7 @@ export async function removeAgent(agentId: string, options: RemoveAgentOptions):
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		return failCommand(errorText(error), options.json);
+		return failFromError(error, options.json);
 	}
 }
 
@@ -136,6 +183,6 @@ async function removePeerAgent(target: PeerTarget, options: RemoveAgentOptions):
 		} else {
 			console.error(formatError(msg));
 		}
-		process.exit(peerError?.exitCode ?? ExitCode.GeneralError);
+		exitWith(peerError?.exitCode ?? ExitCode.GeneralError);
 	}
 }

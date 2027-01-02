@@ -65,6 +65,7 @@ import {
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { extractGoalSynopsis } from '../../../../shared/maestro-lib/autorun/synopsis';
 import { formatGoalStartDetails } from '../../../../shared/maestro-lib/autorun/history-entries';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { guardAutoRun, type AutoRunGuardDeps, type AutoRunLaunch } from './guardedAutoRun';
@@ -272,10 +273,11 @@ export function useGoalRunner({
 			// spawn uses the session's configured model, then the agent default.
 			// Nothing here is written back to the session.
 			const runOverrides: SpawnAgentRunOverrides | undefined =
-				config.model || config.effort
+				config.model || config.effort || config.runOn
 					? {
 							...(config.model && { modelOverride: config.model }),
 							...(config.effort && { effortOverride: config.effort }),
+							...(config.runOn && { runOnOverride: config.runOn }),
 						}
 					: undefined;
 
@@ -512,6 +514,9 @@ export function useGoalRunner({
 
 			// State machine: INITIALIZING -> RUNNING.
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
+			);
 
 			// Prevent system sleep while the goal run is active.
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -690,7 +695,7 @@ export function useGoalRunner({
 				const passClockStartMs = timeTracking.getElapsedTime(sessionId);
 				let result: Awaited<ReturnType<SpawnAgentFn>>;
 				try {
-					result = await onSpawnAgent(
+					result = await spawnTurn(
 						sessionId,
 						prompt,
 						effectiveCwd !== session.cwd ? effectiveCwd : undefined,
@@ -1083,6 +1088,9 @@ export function useGoalRunner({
 										// back to the session's model exactly as the iteration's spawn did.
 										customModel: config.model || session.customModel,
 										customEffort: config.effort || session.customEffort,
+										// Resume where the iteration ran: a session started on the run's
+										// model source lives on that source, not the agent's own.
+										...(config.runOn && { runOnOverride: config.runOn }),
 										customContextWindow: session.customContextWindow,
 										enableMaestroP: session.enableMaestroP,
 										maestroPMode: session.maestroPMode,

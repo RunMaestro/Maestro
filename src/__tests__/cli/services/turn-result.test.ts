@@ -347,6 +347,22 @@ describe('resolveCliTurnResult', () => {
 		}
 	});
 
+	it('carries the served model through every outcome, and adds no key when none was reported', () => {
+		for (const overrides of [
+			{},
+			{ exitCode: 1, resultMessageSeen: false },
+			{ interrupted: true },
+			{ errorText: 'x' },
+		]) {
+			const served = resolveCliTurnResult(
+				input({ servedModel: 'claude-sonnet-4-5', ...overrides })
+			);
+			expect(served.servedModel).toBe('claude-sonnet-4-5');
+			const unreported = resolveCliTurnResult(input(overrides));
+			expect('servedModel' in unreported).toBe(false);
+		}
+	});
+
 	it('falls back to a generic message when a crash has no text at all', () => {
 		const result = resolveCliTurnResult(
 			input({ exitCode: 9, answerText: undefined, resultMessageSeen: false })

@@ -1,3 +1,4 @@
+import type { AutoDrivePatch } from '../../autoDrive';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
@@ -36,8 +37,11 @@ import type { QueueSteerResult } from '../../chatSteering';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
+import type { PoolJob } from '../../local-models/pool';
+import type { RunOnTarget } from '../../local-models/run-on';
 import type { ProjectTokenUsage, ProjectTokenUsageProject } from '../../projectTokenUsage';
 import type { HarnessControlMode } from '../providers/native-control';
+import type { PeerAccess, PeerAgent } from '../../types';
 import type { AutoRunLaunchInput, GoalRunLaunchInput } from '../autorun/launch';
 import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../groupchat/chat';
@@ -131,6 +135,9 @@ export type ClientMethod =
 	| 'history.remove'
 	| 'usage.projectTokens'
 	| 'crewMirror.getSnapshot'
+	| 'inference.offer'
+	| 'inference.run'
+	| 'inference.cancel'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
 	| 'autoRun.stop'
@@ -244,6 +251,8 @@ export interface AgentCreateInput {
 	newSessionMessage?: string;
 	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Auto Drive on the host's own copy of the agent (`shared/autoDrive.ts`). */
+	autoDrive?: AutoDrivePatch;
 	/**
 	 * Control Mode, as New Agent offers it. Only `'native'` is stored, and only for a provider with
 	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
@@ -378,10 +387,29 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/**
+	 * Peer Agents: the explicit rows, replaced whole, naming agents by their id on THIS host.
+	 * `null` clears them. A conductor sends only the rows it can name here
+	 * (`splitPeerRowsForHost()`); a row for an agent on another machine stays with it.
+	 */
+	peerAgents?: PeerAgent[] | null;
+	/** The group grant: every other agent in this agent's group on the host. `null` is off. */
+	groupPeerAccess?: PeerAccess | null;
+	/** The worktree grant: the worktree family on the host. `null` is off. */
+	worktreePeerAccess?: PeerAccess | null;
+	/** The all-agents grant: every other agent on the host. `null` is off. */
+	allPeerAccess?: PeerAccess | null;
+	/** How peers see this agent: its advertised specialty. */
+	peerDescription?: string | null;
 	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
 	sessionKind?: 'agent' | 'conversation' | null;
 	/** Browser tabs load through the machine the agent runs on. `true` and `null` are stored as unset (on). */
 	remoteBrowserTunnel?: boolean | null;
+	/**
+	 * Auto Drive on the host's own copy of the agent; null removes it. Only `maestro-cli` beside the
+	 * host sets it: a conductor keeps its own answers and never sends them.
+	 */
+	autoDrive?: AutoDrivePatch | null;
 	/**
 	 * The run settings (`AGENT_RUN_SETTINGS`): a host without `agent-run-settings` in its
 	 * capabilities is not asked, the update answers `unsupported`. A directory the host does not
@@ -671,6 +699,8 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `turn-agent-text`: it puts a turn's `agentContext` and `agentNotes` into the prompt.
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
+ * - `auto-drive-mark`: it marks a message the sender's Auto Drive wrote (`TurnOverrides.autoDrive`).
+ *   The limit on Auto Drive messages in a row is counted from those marks.
  * - `import-durable`: an `ok` to an import means the agent is in the host's sessions file. A desktop
  *   host without it answered from memory, and a restart there could lose the agent. A headless host
  *   has always written first.
@@ -691,6 +721,7 @@ export type HostCapability =
 	| 'import-held'
 	| 'import-durable'
 	| 'scoped-tab-reopen'
+	| 'auto-drive-mark'
 	| 'agent-run'
 	| 'agent-run-images'
 	| 'shell-command'
@@ -704,6 +735,7 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = [
 	'import-held',
 	'import-durable',
 	'scoped-tab-reopen',
+	'auto-drive-mark',
 	'agent-run',
 	'agent-run-images',
 	'shell-command',
@@ -726,6 +758,11 @@ export interface TurnOverrides {
 	cyberAccessProgram?: CodexCyberAccessProgram;
 	readOnly?: boolean;
 	saveToHistory?: boolean;
+	/**
+	 * The sender's Auto Drive wrote this message, not the person (`shared/autoDrive.ts`). Its entry
+	 * and its queued card say so. Only sent to a host that keeps the mark (`auto-drive-mark`).
+	 */
+	autoDrive?: true;
 }
 
 /**
@@ -744,6 +781,7 @@ export function normalizeTurnOverrides(value: unknown): TurnOverrides | undefine
 	}
 	if (typeof raw.readOnly === 'boolean') overrides.readOnly = raw.readOnly;
 	if (typeof raw.saveToHistory === 'boolean') overrides.saveToHistory = raw.saveToHistory;
+	if (raw.autoDrive === true) overrides.autoDrive = true;
 	return Object.keys(overrides).length > 0 ? overrides : undefined;
 }
 
@@ -810,6 +848,8 @@ export interface QueuedTurn {
 	readOnlyChoice?: 'sender';
 	/** The sender's save to History choice for this one message. Absent: the tab's own chip. */
 	saveToHistory?: boolean;
+	/** The sender's Auto Drive wrote it (`TurnOverrides.autoDrive`). */
+	autoDrive?: true;
 	/** The computer the person sent it from. Absent: the host did not say, or it was sent there. */
 	originHost?: string;
 	/**
@@ -884,10 +924,14 @@ export function parseQueuedTurnSettings(raw: unknown): QueuedTurnSettingsWire | 
  * `turnSettings`, when present, is assigned whole, so a field left out means the agent's default;
  * absent, the item keeps its own (a script that only rewrites the text). `images` likewise
  * replaces the item's images when present and keeps them when absent.
+ *
+ * `turnSettings.runOn` moves the message to another place to run; absent, a message frozen on a
+ * Local Models source stays on it. Only `{ type: 'provider' }` crosses the wire: a source belongs
+ * to the machine that saved it.
  */
 export interface QueuedTurnEdit {
 	text: string;
-	turnSettings?: QueuedTurnSettingsWire;
+	turnSettings?: QueuedTurnSettingsWire & { runOn?: RunOnTarget };
 	images?: string[];
 }
 
@@ -908,6 +952,8 @@ export function parseQueuedTurnEdit(
 	if (raw.turnSettings !== undefined && !turnSettings) {
 		return { error: 'turnSettings must be an object' };
 	}
+	const runOn = (raw.turnSettings as { runOn?: { type?: unknown } | null } | undefined)?.runOn;
+	const toProvider = runOn?.type === 'provider';
 	if (
 		raw.images !== undefined &&
 		(!Array.isArray(raw.images) || !raw.images.every((image) => typeof image === 'string'))
@@ -917,7 +963,14 @@ export function parseQueuedTurnEdit(
 	return {
 		edit: {
 			text: raw.text,
-			...(turnSettings ? { turnSettings } : {}),
+			...(turnSettings
+				? {
+						turnSettings: {
+							...turnSettings,
+							...(toProvider ? { runOn: { type: 'provider' as const } } : {}),
+						},
+					}
+				: {}),
 			...(raw.images !== undefined ? { images: raw.images as string[] } : {}),
 		},
 	};
@@ -1189,6 +1242,8 @@ export interface GroupChatsApi {
 // ---------------------------------------------------------------------------
 
 export interface ConsultAskInput {
+	/** Place already admitted by the calling CLI, forwarded across hosts. */
+	consultChain?: import('../../consultBudget').ConsultChain;
 	/** The agent to ask. */
 	targetAgentId: string;
 	/** A self-contained question: no transcript is forwarded unless `withContext`. */
@@ -1241,6 +1296,8 @@ export interface ConsultAnswer {
 	answer: string;
 	/** The consulted agent's name, as the host reports it. */
 	agentName?: string;
+	/** Provider captured from the destination consult's launch. */
+	provider?: string;
 	/** An agent run's provider session and usage, when the provider reported them. */
 	agentSessionId?: string;
 	usage?: UsageStats;
@@ -1452,6 +1509,17 @@ export interface CrewMirrorApi {
 	}): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>>;
 }
 
+/**
+ * Maestro Pool: asking another of the user's desktops to run a local model. A reply
+ * is the host's own words, unread: the caller parses it (`parsePoolOffer()`,
+ * `parsePoolJobReply()`). A host with no pool answers `unsupported`.
+ */
+export interface InferencePoolApi {
+	offer(options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
+	run(job: PoolJob, options?: { timeoutMs?: number }): Promise<ClientResult<unknown>>;
+	cancel(jobId: string): Promise<ClientResult<unknown>>;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1466,6 +1534,8 @@ export interface MaestroClient {
 	readonly usage?: UsageApi;
 	/** Served by the WebSocket client for read-only Federation Crew mirroring (Floor #7). */
 	readonly crewMirror?: CrewMirrorApi;
+	/** Served by the WebSocket client: the Maestro Pool on another desktop. */
+	readonly inference?: InferencePoolApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

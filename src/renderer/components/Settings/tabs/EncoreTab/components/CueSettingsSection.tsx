@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import {
 	AlertTriangle,
+	BatteryCharging,
 	ChevronDown,
 	ChevronRight,
 	ExternalLink,
 	Lock,
 	RotateCcw,
 	Shield,
+	ShieldAlert,
 	SlidersHorizontal,
 } from 'lucide-react';
 import {
@@ -67,6 +69,10 @@ function failModeLabel(mode: CueSusFactorFailMode): string {
 export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
+	const saveBattery = useSettingsStore((s) => s.cueSaveBattery);
+	const setSaveBattery = useSettingsStore((s) => s.setCueSaveBattery);
+	const secondOpinion = useSettingsStore((s) => s.cueInjectionSecondOpinion);
+	const setSecondOpinion = useSettingsStore((s) => s.setCueInjectionSecondOpinion);
 	const webDesktop = isWebDesktop();
 	const effectivePreset: CueBoundaryPreset = cueState.presetState?.preset ?? 'balanced';
 	const presetConfig =
@@ -87,7 +93,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 	);
 
 	const susFactorFailClosedEnforced = cueState.presetState?.requireSusFactorFailClosed === true;
-	const requestedSusFactorEnabled = cueState.cueSettings.susfactor_enabled !== false;
+	const requestedSusFactorEnabled = cueState.cueSettings.susfactor_enabled === true;
 	const effectiveSusFactorEnabled = susFactorFailClosedEnforced ? true : requestedSusFactorEnabled;
 	const selectedFailMode: CueSusFactorFailMode | 'preset' =
 		cueState.cueSettings.susfactor_fail_mode ?? 'preset';
@@ -194,11 +200,10 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 		void cueState.handlePresetChange?.(next);
 	};
 
-	const openCueSafetyTab = () => {
-		launchFromSettings(() =>
-			useModalStore.getState().openModal('cueModal', { initialTab: 'safety' })
-		);
+	const openCueTab = (initialTab: 'safety' | 'battery') => {
+		launchFromSettings(() => useModalStore.getState().openModal('cueModal', { initialTab }));
 	};
+	const openCueSafetyTab = () => openCueTab('safety');
 	return (
 		<div data-setting-id="encore-cue" className="space-y-5">
 			{/* Section 1: Safety & Boundaries */}
@@ -279,8 +284,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 						<div className="pt-3 border-t space-y-3" style={{ borderColor: theme.colors.border }}>
 							<ToggleSettingRow
 								theme={theme}
-								title="Screen external triggers with SusFactor"
-								ariaLabel="Screen external triggers with SusFactor"
+								title="Also check external triggers with SusFactor"
+								ariaLabel="Also check external triggers with SusFactor"
 								description={
 									susFactorFailClosedEnforced
 										? requestedSusFactorEnabled
@@ -288,7 +293,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 											: 'Enforced by organization policy: screening stays on even though your saved config disables it.'
 										: effectiveSusFactorEnabled
 											? 'GitHub issue and PR bodies and comments are checked for prompt injection before an agent sees them.'
-											: 'External trigger content is not screened by SusFactor.'
+											: 'Off. The local prompt-injection screen is the check in force.'
 								}
 								checked={effectiveSusFactorEnabled}
 								disabled={susFactorFailClosedEnforced}
@@ -326,7 +331,10 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 											style={{ color: theme.colors.warning }}
 										>
 											<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-											<span>External triggers will run unscreened while SusFactor is offline.</span>
+											<span>
+												External triggers run without a SusFactor verdict while SusFactor is
+												offline.
+											</span>
 										</div>
 									)}
 									<ToggleButtonGroup<CueSusFactorFailMode | 'preset'>
@@ -639,6 +647,70 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 							</div>
 						</>
 					)}
+				</SectionCard>
+			</div>
+
+			{/* Section 3: Injection screen. This computer's setting, never written to cue.yaml. */}
+			<div data-setting-id="encore-cue-second-opinion">
+				<SettingsSectionHeading
+					icon={ShieldAlert}
+					description="What happens when the local prompt-injection screen flags outside text."
+				>
+					Prompt-Injection Screen
+				</SettingsSectionHeading>
+
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Second opinion"
+						description="Before a flagged text stops a run, ask System One about it. The run starts only if the answer is a clear no. With no answer, the run stays stopped."
+						checked={secondOpinion}
+						onChange={setSecondOpinion}
+						ariaLabel="Second opinion"
+						clickableRow
+					/>
+					<p className="text-xs opacity-70">
+						The flagged text goes to your System One engine. Jev runs in the cloud and is sent only
+						text of a public GitHub repository, never webhook or workspace text.
+					</p>
+				</SectionCard>
+			</div>
+
+			{/* Section 4: Power. This computer's setting, never written to cue.yaml. */}
+			<div data-setting-id="encore-cue-save-battery">
+				<SettingsSectionHeading
+					icon={BatteryCharging}
+					description="What Maestro Cue does while this computer runs on battery."
+				>
+					Power
+				</SettingsSectionHeading>
+
+				<SectionCard theme={theme}>
+					<ToggleSettingRow
+						theme={theme}
+						title="Save battery"
+						description="Heartbeat, scheduled and GitHub agent work waits until power returns. So does agent work that another Cue run starts with cue trigger. Shell commands, notices, one-time tasks, file and webhook triggers, chains, agents on another computer, and anything you start yourself still run."
+						checked={saveBattery}
+						onChange={setSaveBattery}
+						ariaLabel="Save battery"
+						clickableRow
+					/>
+					<div className="flex items-center justify-between gap-3">
+						<p className="text-xs opacity-70">
+							See what each subscription does on battery and why. Each one can choose for itself
+							there, or on its trigger in the pipeline editor.
+						</p>
+						<button
+							type="button"
+							onClick={() => openCueTab('battery')}
+							className="inline-flex items-center gap-1 text-xs font-medium hover:underline shrink-0 whitespace-nowrap cursor-pointer"
+							style={{ color: theme.colors.accent }}
+							data-testid="cue-settings-open-battery-btn"
+						>
+							<span>See what waits</span>
+							<ExternalLink className="w-3 h-3" />
+						</button>
+					</div>
 				</SectionCard>
 			</div>
 		</div>

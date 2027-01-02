@@ -1,5 +1,5 @@
 /**
- * AntigravityPlanUsage - the Antigravity group of the Provider Usage tab: plan quota per model group.
+ * AntigravityPlanUsage - the Antigravity group of the Providers tab: plan quota per model group.
  *
  * agy keeps one login per computer, so the shared `PlanUsagePanel` draws one
  * account row here, with a five-hour and a weekly bar for each model group.

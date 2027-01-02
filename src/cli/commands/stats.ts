@@ -1,15 +1,18 @@
 // Stats commands - introspect the Usage Dashboard.
 //
 //   maestro-cli stats [--range <r>] [--json]            -> aggregated dashboard metrics
+//   maestro-cli stats models [--range <r>] [--json]     -> the dashboard's Models tab
 //   maestro-cli stats-query "<sql>" [--json]             -> arbitrary read-only SQL
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
 //   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
-//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
+//   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Auto Drive vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
 //   maestro-cli stats-plan-usage [--json]                -> Anthropic / OpenAI / Antigravity plan usage
 //   maestro-cli stats-agents [--range <r>] [--json]      -> Agents Over Time
-//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, shortcuts
+//   maestro-cli stats-activity [--range <r>] [--json]    -> Auto Run, wizard, resilience, Auto Drive, shortcuts
+//   maestro-cli stats-refusals [--range <r>] [--json]    -> Refusals tab: refused turns and their rate
+//   maestro-cli stats-refusals-import [--days <n>]       -> import past refusals from the transcripts
 //   maestro-cli stats-export --format <f> --output <p>   -> the dashboard's Export button
 //
 // All route through the running desktop app over the WebSocket bridge, which
@@ -17,8 +20,41 @@
 // read-only enforced in the main process.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { errorFrameMessage, exitIfMaestroNotRunning } from '../services/session-command';
-import { formatError } from '../output/formatter';
+import { ExitCode, exitCodeForError } from '../exit-codes';
+import { formatModelUsage } from '../output/formatter';
+import { trackedCount } from '../../shared/delegation';
+import type { ModelUsage } from '../../shared/local-models/model-usage';
+import {
+	isStatsTimeRange,
+	STATS_TIME_RANGES,
+	type RefusalSurface,
+	type StatsTimeRange,
+} from '../../shared/stats-types';
+import {
+	formatRefusalRate,
+	REFUSAL_OUTCOME_LABELS,
+	REFUSAL_OUTCOMES,
+	REFUSAL_REASON_LABELS,
+	REFUSAL_REASONS,
+	REFUSAL_SURFACE_LABELS,
+	refusalAgentLabel,
+	type RefusalGroup,
+	type RefusalRate,
+	type RefusalStats,
+} from '../../shared/refusalStats';
+import {
+	describeRefusalImport,
+	readRefusalImportDays,
+	REFUSAL_IMPORT_DEFAULT_DAYS,
+	REFUSAL_IMPORT_MAX_DAYS,
+	type RefusalImportState,
+} from '../../shared/refusalImport';
+import { installInterruptHandler, SIGINT_EXIT_CODE } from '../utils/interrupt';
+import {
+	errorFrameMessage,
+	exitIfMaestroNotRunning,
+	failCommand,
+} from '../services/session-command';
 import { resolveCliPath } from '../utils/parse';
 import {
 	formatCalendarDay,
@@ -58,7 +94,11 @@ import {
 	type ThroughputRecord,
 } from '../../shared/throughputLevels';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
-import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
+import type {
+	CueStatsAggregation,
+	CueStatsByGroup,
+	CueStatsTotals,
+} from '../../shared/cue-stats-types';
 import { cueAggregationStartNote } from '../../shared/cue/stats-since';
 import type { SeasonReviewStats } from '../../shared/seasonReview';
 import type { SeasonReviewPlan } from '../../shared/seasonReviewPlan';
@@ -69,9 +109,6 @@ import type {
 	PlanUsageReport,
 	UsageActivityStats,
 } from '../../shared/usageDashboardReads';
-
-const VALID_RANGES = ['day', 'week', 'month', 'quarter', 'year', 'all'] as const;
-type StatsRange = (typeof VALID_RANGES)[number];
 
 interface StatsOptions {
 	range?: string;
@@ -121,6 +158,49 @@ export async function stats(options: StatsOptions): Promise<void> {
 		checkErrorFrame: false,
 		render: printAggregationSummary,
 	});
+}
+
+interface ModelUsageResponse {
+	type: string;
+	success: boolean;
+	data?: ModelUsage;
+	error?: string;
+}
+
+/**
+ * `maestro-cli stats models` - what every model other than a provider's own
+ * did in a time range: the sources, the tasks, the agents on a model source,
+ * System One's decisions and the token proxy. The record the Usage Dashboard's
+ * Models tab draws, from the same main-process read.
+ *
+ * Exit codes, for scripts: 2 for a range that is not one of the six, and the
+ * bridge's own codes when the app is not running, is an older build, or does
+ * not answer in time. A range in which nothing ran is not a failure.
+ */
+export async function statsModels(options: StatsOptions): Promise<void> {
+	const range = options.range || 'week';
+	const fail = (message: string, code: ExitCode): never => failCommand(message, options.json, code);
+
+	if (!isStatsTimeRange(range)) {
+		return fail(
+			`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	let reply: ModelUsageResponse;
+	try {
+		reply = await withMaestroClient((client) =>
+			client.sendCommand<ModelUsageResponse>({ type: 'get_model_usage', range }, 'model_usage')
+		);
+	} catch (error) {
+		return fail(error instanceof Error ? error.message : String(error), exitCodeForError(error));
+	}
+	if (!reply.success || !reply.data) {
+		return fail(reply.error || 'Model usage could not be read', ExitCode.GeneralError);
+	}
+
+	console.log(options.json ? JSON.stringify(reply.data, null, 2) : formatModelUsage(reply.data));
 }
 
 /**
@@ -629,7 +709,7 @@ function printAggregationSummary(range: string, data: StatsAggregation): void {
 
 /**
  * The Usage Dashboard's Prompts section: interactive turns only (Auto Run
- * excluded), calendar-day window. Per-day figures leave out today.
+ * and Auto Drive excluded), calendar-day window. Per-day figures leave out today.
  */
 function promptCadenceLines(p: PromptCadence): string[] {
 	const rate = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
@@ -685,12 +765,7 @@ function formatCell(value: unknown): string {
 
 function handleCommandError(error: unknown, json?: boolean): never {
 	const message = error instanceof Error ? error.message : String(error);
-	if (json) {
-		console.error(JSON.stringify({ error: message }));
-	} else {
-		console.error(formatError(message));
-	}
-	process.exit(1);
+	failCommand(message, json);
 }
 
 // ============================================================================
@@ -713,15 +788,17 @@ const SLOW_READ_TIMEOUT_MS = 120_000;
 const EXPORT_TIMEOUT_MS = 600_000;
 
 /** The validated `--range` (default week). Exits on an invalid one. */
-function readRange(options: RangeOptions): StatsRange {
-	const range = (options.range || 'week') as StatsRange;
-	if (!VALID_RANGES.includes(range)) {
+function readRange(options: RangeOptions): StatsTimeRange {
+	const range = options.range || 'week';
+	if (!isStatsTimeRange(range)) {
 		handleCommandError(
-			new Error(`Invalid range "${options.range}". Must be one of: ${VALID_RANGES.join(', ')}`),
+			new Error(
+				`Invalid range "${options.range}". Must be one of: ${STATS_TIME_RANGES.join(', ')}`
+			),
 			options.json
 		);
 	}
-	return range;
+	return range as StatsTimeRange;
 }
 
 /** Send one bridge read and unwrap `data`, failing on an error frame. */
@@ -747,13 +824,13 @@ async function readFromApp<T>(
  */
 async function runStatsRangeCommand<T extends object>(spec: {
 	options: RangeOptions;
-	buildPayload: (range: StatsRange) => Record<string, unknown>;
+	buildPayload: (range: StatsTimeRange) => Record<string, unknown>;
 	responseType: string;
 	timeoutMs?: number;
 	includeRangeInJson?: boolean;
 	checkNotRunning?: boolean;
 	checkErrorFrame?: boolean;
-	render: (range: StatsRange, data: T) => void;
+	render: (range: StatsTimeRange, data: T) => void;
 }): Promise<void> {
 	const range = readRange(spec.options);
 	try {
@@ -782,8 +859,8 @@ function windowLine(window: { startYmd: string; endYmd: string }): string {
 
 /**
  * `maestro-cli stats-delegation` - the Overview delegation score and the
- * Activity tab's delegation trend: interactive turns vs Auto Run tasks vs Cue
- * runs, for the range and per day.
+ * Activity tab's delegation trend: interactive vs Auto Run vs Auto Drive turns
+ * vs Cue runs, for the range and per day.
  */
 export async function statsDelegation(options: RangeOptions): Promise<void> {
 	return runStatsRangeCommand<DelegationStats>({
@@ -796,17 +873,16 @@ export async function statsDelegation(options: RangeOptions): Promise<void> {
 				`Delegation (${range}, ${windowLine(data.window)})`,
 				`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
 				`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
-				`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  Auto Run:        ${formatCount(totals.autoRun.count)} turns, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  Auto Drive:      ${formatCount(totals.autoDrive.count)} turns, ${formatDurationHuman(totals.autoDrive.durationMs)}`,
 				`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
 			];
-			const active = data.byDay.filter(
-				(day) => day.interactive.count + day.autoRun.count + day.cue.count > 0
-			);
+			const active = data.byDay.filter((day) => trackedCount(day) > 0);
 			if (active.length > 0) {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
+						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive, ${day.autoRun.count} Auto Run, ${day.autoDrive.count} Auto Drive, ${day.cue.count} Cue`
 					);
 				}
 			}
@@ -819,13 +895,16 @@ interface StatsCueOptions extends RangeOptions {
 	excludeTrigger?: string[];
 }
 
+const runOutcomes = (t: CueStatsTotals) =>
+	`${t.successCount} ok / ${t.failureCount} failed / ${t.refusedCount} refused`;
+
 function cueGroupLines(title: string, groups: CueStatsByGroup[]): string[] {
 	if (groups.length === 0) return [];
 	const lines = [`  ${title}:`];
 	for (const group of groups.slice(0, 10)) {
 		const t = group.totals;
 		lines.push(
-			`    ${group.label}: ${formatCount(t.occurrences)} runs (${t.successCount} ok / ${t.failureCount} failed), ${formatDurationHuman(t.totalDurationMs)}`
+			`    ${group.label}: ${formatCount(t.occurrences)} runs (${runOutcomes(t)}), ${formatDurationHuman(t.totalDurationMs)}`
 		);
 	}
 	if (groups.length > 10) lines.push(`    ... ${groups.length - 10} more (see --json)`);
@@ -853,7 +932,7 @@ export async function statsCue(options: StatsCueOptions): Promise<void> {
 			const p = data.durationPercentiles;
 			const lines = [
 				`Cue (${range})`,
-				`  Runs:            ${formatCount(t.occurrences)} (${t.successCount} ok / ${t.failureCount} failed)`,
+				`  Runs:            ${formatCount(t.occurrences)} (${runOutcomes(t)})`,
 				`  Time:            ${formatDurationHuman(t.totalDurationMs)}`,
 				`  Tokens:          ${formatTokensCompact(t.totalInputTokens)} in / ${formatTokensCompact(t.totalOutputTokens)} out`,
 			];
@@ -902,7 +981,7 @@ function planAccountLines(account: PlanUsageAccount): string[] {
 }
 
 /**
- * `maestro-cli stats-plan-usage` - the Provider Usage tab: the last sampled plan quota per account. Reads the cached snapshots; it does
+ * `maestro-cli stats-plan-usage` - the Providers tab: the last sampled plan quota per account. Reads the cached snapshots; it does
  * not re-sample.
  */
 export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<void> {
@@ -970,9 +1049,135 @@ export async function statsAgents(options: RangeOptions): Promise<void> {
 	});
 }
 
+function refusalRateText(rate: RefusalRate): string {
+	return `${formatRefusalRate(rate) ?? 'no rate'} (${formatCount(rate.refused)} of ${formatCount(rate.turns)} turns)`;
+}
+
+function refusalGroupLines(
+	title: string,
+	groups: RefusalGroup[],
+	labelOf: (key: string) => string = (key) => key || 'not given'
+): string[] {
+	if (groups.length === 0) return [];
+	return [
+		`    ${title}:`,
+		...groups
+			.slice(0, 10)
+			.map(
+				(group) =>
+					`      ${labelOf(group.key)}: ${formatCount(group.count)} (${formatCount(group.answered)} still answered)`
+			),
+		...(groups.length > 10 ? [`      ... ${groups.length - 10} more (see --json)`] : []),
+	];
+}
+
+/**
+ * `maestro-cli stats-refusals` - the Refusals tab: refused turns, what came of
+ * them, and the rate, with a model that declined and a tool call nobody could
+ * approve counted apart.
+ */
+export async function statsRefusals(options: RangeOptions): Promise<void> {
+	return runStatsRangeCommand<RefusalStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_refusal_stats', range }),
+		responseType: 'refusal_stats',
+		render: (range, data) => {
+			const lines = [`Refusals (${range}, ${windowLine(data.window)})`];
+			for (const reason of REFUSAL_REASONS) {
+				const stats = data.reasons[reason];
+				lines.push(`  ${REFUSAL_REASON_LABELS[reason]}: ${formatCount(stats.count)}`);
+				if (stats.count === 0) continue;
+				lines.push(`    Rate:          ${refusalRateText(stats.rate)}`);
+				for (const outcome of REFUSAL_OUTCOMES) {
+					if (stats.outcomes[outcome] > 0) {
+						lines.push(
+							`    ${REFUSAL_OUTCOME_LABELS[outcome]}: ${formatCount(stats.outcomes[outcome])}`
+						);
+					}
+				}
+				const agents = new Map(stats.byAgent.map((agent) => [agent.key, refusalAgentLabel(agent)]));
+				lines.push(
+					...refusalGroupLines('By model', stats.byModel),
+					...refusalGroupLines('By category', stats.byCategory),
+					...refusalGroupLines('By agent', stats.byAgent, (key) => agents.get(key) ?? key),
+					...refusalGroupLines(
+						'By surface',
+						stats.bySurface,
+						(key) => REFUSAL_SURFACE_LABELS[key as RefusalSurface]
+					)
+				);
+			}
+			if (data.rateSince) {
+				lines.push(`  Note: rates count from ${formatCalendarDay(data.rateSince)}`);
+			}
+			console.log(lines.join('\n'));
+		},
+	});
+}
+
+interface RefusalImportOptions {
+	days?: string;
+	status?: boolean;
+	cancel?: boolean;
+	json?: boolean;
+}
+
+/** How often a running import is asked how far it got. */
+const REFUSAL_IMPORT_POLL_MS = 500;
+
+/**
+ * `maestro-cli stats-refusals-import` - the Refusals tab's Import button: read past
+ * refusals out of the transcripts, and wait for the end. Ctrl+C cancels the import;
+ * `--cancel` stops one that was started elsewhere, and `--status` only reads.
+ */
+export async function statsRefusalsImport(options: RefusalImportOptions): Promise<void> {
+	const days = readRefusalImportDays(options.days ?? REFUSAL_IMPORT_DEFAULT_DAYS);
+	if (days === null) {
+		failCommand(
+			`Invalid --days "${options.days}". Use a whole number from 1 to ${REFUSAL_IMPORT_MAX_DAYS}`,
+			options.json
+		);
+	}
+	const interrupt = installInterruptHandler();
+	try {
+		const end = await withMaestroClient(async (client) => {
+			const ask = async (action: 'start' | 'status' | 'cancel') => {
+				const reply = await client.sendCommand<DataResponse<RefusalImportState>>(
+					{ type: 'refusal_import', action, days },
+					'refusal_import_state'
+				);
+				const failure = errorFrameMessage(reply);
+				if (failure) throw new Error(failure);
+				return reply.data;
+			};
+			if (options.status) return ask('status');
+
+			let current = await ask(options.cancel ? 'cancel' : 'start');
+			let told = options.cancel === true;
+			while (current.status === 'running') {
+				if (interrupt.signal.aborted && !told) {
+					told = true;
+					current = await ask('cancel');
+				}
+				if (!options.json) console.error(describeRefusalImport(current));
+				await new Promise((resolve) => setTimeout(resolve, REFUSAL_IMPORT_POLL_MS));
+				current = await ask('status');
+			}
+			return current;
+		});
+		console.log(options.json ? JSON.stringify(end, null, 2) : describeRefusalImport(end));
+		if (interrupt.signal.aborted) process.exit(SIGINT_EXIT_CODE);
+		if (end.status === 'failed') process.exit(1);
+	} catch (error) {
+		handleCommandError(error, options.json);
+	} finally {
+		interrupt.dispose();
+	}
+}
+
 /**
  * `maestro-cli stats-activity` - the Auto Run tab (runs, wizard runs), Agent
- * Resilience, and the Shortcuts tab's press counts, as range totals and daily
+ * Resilience, Auto Drive, and the Shortcuts tab's press counts, as range totals and daily
  * counts.
  */
 export async function statsActivity(options: RangeOptions): Promise<void> {
@@ -987,10 +1192,17 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
 				`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
 				`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
+				`  Auto Drive:      ${formatCount(t.autoDrive.sent)} messages sent, ${t.autoDrive.answerRate}% of ${formatCount(t.autoDrive.needed)} turns that may need an answer (${formatCount(t.autoDrive.leftForUser)} left for you, ${formatCount(t.autoDrive.unavailable)} not checked)`,
 				`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
 			];
 			const active = data.byDay.filter(
-				(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
+				(day) =>
+					day.autoRuns +
+						day.wizardRuns +
+						day.resilienceEvents +
+						day.autoDriveSent +
+						day.shortcutPresses >
+					0
 			);
 			const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
 			if (turns.length > 0) {
@@ -1010,7 +1222,7 @@ export async function statsActivity(options: RangeOptions): Promise<void> {
 				lines.push('  By day (days with activity):');
 				for (const day of active) {
 					lines.push(
-						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.autoDriveSent} Auto Drive, ${day.shortcutPresses} shortcuts`
 					);
 				}
 			}

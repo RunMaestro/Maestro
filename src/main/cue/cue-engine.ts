@@ -1,4 +1,5 @@
 import { CUE_EVENT_TYPES } from '../../shared/cue/contracts';
+import * as fs from 'fs';
 import { errorText } from '../../shared/serializeError';
 import { isDurableCueEvent } from './triggers/cue-plugin-trigger-source';
 /**
@@ -34,6 +35,7 @@ import type { SessionInfo } from '../../shared/types';
 import type { CueAutoRunCompletion } from '../../shared/cue/contracts';
 import {
 	createCueEvent,
+	DEFAULT_CUE_SETTINGS,
 	type AgentCompletionData,
 	type CueCommand,
 	type CueConfig,
@@ -100,7 +102,21 @@ import type {
 	CueRuntimeGuardHit,
 } from './cue-run-manager';
 import { createCueDispatchService } from './cue-dispatch-service';
-import type { CueDispatchService } from './cue-dispatch-service';
+import { createCueInjectionQuarantine } from './cue-injection-quarantine';
+import type { CueDispatchService, CueDispatchServiceDeps } from './cue-dispatch-service';
+import {
+	createCueBatteryHold,
+	type CueBatteryHold,
+	type CueWiredSubscription,
+} from './cue-battery-hold';
+import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
+import {
+	cueEventCanHoldOnBattery,
+	writeCueOnBatteryField,
+	type CueBatteryStatus,
+	type CueOnBattery,
+	type CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
 import type { PipelineConfigSource, PipelineFirstSeen } from './cue-pipeline-first-seen';
@@ -150,7 +166,14 @@ import {
 	replayPendingWebhookScores,
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
-import { getCueFleetHourRuns, getCueFleetSummary, type CueFleetSources } from './cue-fleet-summary';
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerStartedBy } from '../../shared/cue/trigger-origin';
+import {
+	getCueBatteryList,
+	getCueFleetHourRuns,
+	getCueFleetSummary,
+	type CueFleetSources,
+} from './cue-fleet-summary';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../shared/cue/fleet-summary';
 import {
 	summarizeCueRunStory,
@@ -175,7 +198,21 @@ import {
 	parseCueSubscriptionId,
 	pipelineKeyForSubscription,
 } from '../../shared/cue/subscription-id';
-import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
+import { isSameTriggerGroup } from '../../shared/cue/trigger-group-key';
+import {
+	cueGateConditionProblem,
+	writeCueGateFields,
+	type CueGateEvaluator,
+	type CueGateSetting,
+	type CueGateWriteResult,
+} from '../../shared/cue/gate';
+import {
+	cueInjectionThresholdProblem,
+	writeCueInjectionScreenFields,
+	type CueInjectionScorer,
+	type CueInjectionScreenSetting,
+	type CueInjectionScreenWriteResult,
+} from '../../shared/cue/injection-screen';
 import {
 	acquireCueEngineLock,
 	describeCueEngineLockHolder,
@@ -280,8 +317,50 @@ export interface CueEngineDeps {
 	 * an app restart. Omit (tests) to prune with the default window.
 	 */
 	getCueHistoryRetentionDays?: () => unknown;
+	/**
+	 * The user's `cueSaveBattery` setting: hold agent work that starts by itself
+	 * while this computer runs on battery. Read on every event, so a change takes
+	 * effect at once. Omitted means off; a subscription's own `on_battery: hold`
+	 * still applies.
+	 */
+	isSaveBatteryOn?: () => boolean;
+	/**
+	 * Whether an agent runs on another computer (an SSH remote, a Maestro host), so
+	 * that its work does not drain this one. Omitted means every agent runs here.
+	 */
+	isAgentElsewhere?: (sessionId: string) => boolean;
 	/** Forwarded to the recovery service: tokens and provider of the runs the prune rolls up. */
 	resolveRunAttribution?: ResolveCueRunAttribution;
+	/**
+	 * Answers a subscription's `gate` condition against an event (the `cue-gate`
+	 * Local Models task). Injected so the engine never imports the model stack:
+	 * the desktop passes `evaluateCueGate`, the standalone runner passes
+	 * nothing. Omitted means a gate cannot be checked in this process; the
+	 * subscription's `gate_on_unavailable` policy then decides, and the default
+	 * is to run with a warning.
+	 */
+	evaluateGate?: CueGateEvaluator;
+	/**
+	 * Scores one untrusted value for prompt injection (the `injection-screen`
+	 * Local Models task). Injected for the same reason as `evaluateGate`.
+	 * Omitted means this process has no screen, which reads as `off`: a
+	 * subscription that set `screen_injection: true` has its outside events
+	 * held, and one that only got the default runs unscreened (see
+	 * `resolveCueInjectionDecision`).
+	 */
+	scoreInjection?: CueInjectionScorer;
+	/**
+	 * Reviews a local classifier's hit before it stops a run (the user's
+	 * `cueInjectionSecondOpinion` setting). The desktop passes
+	 * `askCueSecondOpinion`. Omitted means every hit stands.
+	 */
+	secondOpinion?: CueDispatchServiceDeps['secondOpinion'];
+	/**
+	 * The login `gh` is signed in as on a GitHub host, so the injection screen
+	 * does not score what the user wrote. The desktop passes `lookupGhLogin`.
+	 * Omitted or null means all of an event is scored.
+	 */
+	lookupGitHubLogin?: (host: string) => Promise<string | null>;
 	/**
 	 * Which kind of process this engine instance runs in - `'desktop'`
 	 * (default, every existing caller) or `'standalone'` (the headless
@@ -394,6 +473,8 @@ function deriveCueTaskKind(
 const PAYLOAD_METRIC_MAP: Readonly<Record<string, CueMetricKey>> = {
 	runStarted: 'runsStarted',
 	runStopped: 'runsStopped',
+	runGated: 'runsGated',
+	injectionBlocked: 'runsBlocked',
 	fanInTimeout: 'fanInTimeouts',
 	fanInComplete: 'fanInCompletions',
 	rateLimitBackoff: 'rateLimitBackoffs',
@@ -460,6 +541,7 @@ export class CueEngine {
 	private runManager!: CueRunManager;
 	private heartbeat: CueHeartbeat;
 	private dispatchService: CueDispatchService;
+	private batteryHold: CueBatteryHold;
 	private completionService: CueCompletionService;
 	private queryService: CueQueryService;
 	private sessionRuntimeService: CueSessionRuntimeService;
@@ -543,6 +625,13 @@ export class CueEngine {
 			} satisfies CueLogPayload);
 		}
 	);
+
+	private reportQueueOverflow(payload: QueueOverflowReport): void {
+		this.overflowCoalescer.record(
+			`${payload.sessionId}\0${payload.subscriptionName}\0${payload.outcome ?? ''}`,
+			payload
+		);
+	}
 
 	private meteredOnLog: CueEngineDeps['onLog'] = (level, message, data) => {
 		this.recordMetricFromPayload(data);
@@ -825,12 +914,7 @@ export class CueEngine {
 			// A trigger storm can overflow hundreds of thousands of times; each
 			// report is a log line, an IPC send and a renderer toast, so bursts
 			// are coalesced per subscription and outcome.
-			onQueueOverflow: (payload) => {
-				this.overflowCoalescer.record(
-					`${payload.sessionId}\0${payload.subscriptionName}\0${payload.outcome ?? ''}`,
-					payload
-				);
-			},
+			onQueueOverflow: (payload) => this.reportQueueOverflow(payload),
 			// Phase 12A: queue rows survive app crash / quit.
 			queuePersistence: this.queuePersistence,
 			// Phase 01: gate cue_events stats lineage writes on the Encore flag.
@@ -855,7 +939,48 @@ export class CueEngine {
 			getSessions: deps.getSessions,
 			dispatchSubscription: (...args) => this.dispatchService.dispatchSubscription(...args),
 		});
+		this.batteryHold = createCueBatteryHold({
+			isSaveBatteryOn: () => deps.isSaveBatteryOn?.() === true,
+			getWiredSubscriptions: () => this.wiredSubscriptions(),
+			isSessionLoaded: (sessionId) => this.registry.has(sessionId),
+			getSessionName: (sessionId) => deps.getSessions().find((s) => s.id === sessionId)?.name,
+			hasQueueRoom: (sessionId, sub) => {
+				const queued = this.runManager.getQueueStatus();
+				return this.runTargets(sessionId, sub).every((id) => !queued.get(id));
+			},
+			runsElsewhere: (sessionId, sub) => {
+				const targets = this.runTargets(sessionId, sub);
+				return targets.length > 0 && targets.every((id) => this.isAgentElsewhere(id));
+			},
+			getQueueSize: (sessionId) =>
+				this.registry.get(sessionId)?.config.settings.queue_size ?? DEFAULT_CUE_SETTINGS.queue_size,
+			onOverflow: (dropped) =>
+				this.reportQueueOverflow({
+					sessionId: dropped.sessionId,
+					sessionName: dropped.sourceSessionName,
+					subscriptionName: dropped.subscriptionName,
+					queuedAt: dropped.heldSince,
+					outcome: 'oldest-evicted',
+				}),
+			agentExists: (sessionId) => deps.hasStoredSession?.(sessionId) !== false,
+			dispatch: (held, release) => {
+				this.dispatchService.dispatchSubscription(
+					held.sessionId,
+					held.subscription,
+					held.event,
+					held.sourceSessionName,
+					held.chainDepth,
+					held.promptOverride,
+					held.chainRootId,
+					held.parentEventId,
+					undefined, // approval
+					release
+				);
+			},
+			onLog: meteredOnLog,
+		});
 		this.dispatchService = createCueDispatchService({
+			holdOnBattery: (dispatch) => this.batteryHold.hold(dispatch),
 			getSessions: deps.getSessions,
 			getSessionSettings: (sessionId) => this.registry.get(sessionId)?.config.settings,
 			executeRun: (
@@ -899,6 +1024,73 @@ export class CueEngine {
 			},
 			onLog: meteredOnLog,
 			onTriggerFired: deps.onTriggerFired,
+			evaluateGate: deps.evaluateGate,
+			isActive: () => this.enabled,
+			onGated: (gated) => {
+				// The run manager owns `cue_events` writes and their stats
+				// lineage; the engine owns the activity log.
+				const result = this.runManager.recordSkippedRun({
+					sessionId: gated.ownerSessionId,
+					event: gated.event,
+					subscriptionName: gated.subscription.name,
+					pipelineName: gated.subscription.pipeline_name,
+					status: 'gated',
+					startedAt: gated.startedAt,
+					chainRootId: gated.chainRootId,
+					parentEventId: gated.parentEventId,
+				});
+				this.pushActivityLog(result);
+				// A typed payload, so the renderer refreshes the activity list.
+				// Not `runFinished`: nothing ran, and it must not count as a run.
+				meteredOnLog('cue', `[CUE] Run gated: ${gated.subscription.name}`, {
+					type: 'runGated',
+					runId: result.runId,
+					sessionId: result.sessionId,
+					subscriptionName: result.subscriptionName,
+					reason: gated.record.reason,
+				} satisfies CueLogPayload);
+				// No completion is raised: nothing ran, so no chain step may
+				// fire off it, and no Conductor time is credited. A one-shot is
+				// still consumed (see maybeSelfDestructOnce).
+				this.maybeSelfDestructOnce(gated.ownerSessionId, result, gated.subscription.name);
+			},
+			scoreInjection: deps.scoreInjection,
+			secondOpinion: deps.secondOpinion,
+			lookupGitHubLogin: deps.lookupGitHubLogin,
+			injectionQuarantine: createCueInjectionQuarantine(),
+			onInjectionBlocked: (blocked) => {
+				const result = this.runManager.recordSkippedRun({
+					sessionId: blocked.ownerSessionId,
+					event: blocked.event,
+					subscriptionName: blocked.subscription.name,
+					pipelineName: blocked.subscription.pipeline_name,
+					status: 'blocked-injection',
+					reason: blocked.record.reason,
+					startedAt: blocked.startedAt,
+					chainRootId: blocked.chainRootId,
+					parentEventId: blocked.parentEventId,
+				});
+				this.pushActivityLog(result);
+				// The typed payload refreshes the activity list and is what the
+				// desktop turns into the red notice. Not `runFinished`: nothing
+				// ran, so no chain step may fire off it and no time is credited.
+				meteredOnLog('warn', `[CUE] Run blocked: ${blocked.subscription.name}`, {
+					type: 'injectionBlocked',
+					runId: result.runId,
+					sessionId: result.sessionId,
+					sessionName: result.sessionName,
+					subscriptionName: result.subscriptionName,
+					...(result.pipelineName ? { pipelineName: result.pipelineName } : {}),
+					reason: blocked.record.reason,
+					held: blocked.record.outcome === 'held',
+					...(blocked.repeat ? { repeat: true } : {}),
+					...(blocked.record.variable ? { variable: blocked.record.variable } : {}),
+					...(blocked.record.score !== undefined ? { score: blocked.record.score } : {}),
+				} satisfies CueLogPayload);
+				// A blocked one-shot is a failed one: it is consumed unless the
+				// subscription asked to be kept on failure.
+				this.maybeSelfDestructOnce(blocked.ownerSessionId, result, blocked.subscription.name);
+			},
 		});
 		this.sessionRuntimeService = createCueSessionRuntimeService({
 			enabled: () => this.enabled,
@@ -924,6 +1116,11 @@ export class CueEngine {
 			// the waiver again instead of running once on the old lift.
 			onSessionConfigRegistered: (sessionId) =>
 				this.runtimeGuards.clearGuardLiftsForSession(sessionId),
+			// Also covers a cue.yaml deleted while Cue was off. A project folder
+			// that is not there at all is more likely a drive not mounted yet.
+			onConfigMissing: (sessionId, projectRoot) => {
+				if (fs.existsSync(projectRoot)) this.batteryHold.clearSession(sessionId);
+			},
 			selfDestruct: (projectRoot, subscriptionName) =>
 				this.selfDestructSubscription(projectRoot, subscriptionName),
 			isSelfEditSuppressed: (projectRoot, cooldownMs) =>
@@ -978,6 +1175,7 @@ export class CueEngine {
 			getSessionStates: () => this.registry.snapshot(),
 			getActiveRunCount: (sessionId) => this.runManager.getActiveRunCount(sessionId),
 			getFailureStreaks: (sessionId) => this.failureStreaks.list(sessionId),
+			getBatteryWaiting: () => this.batteryHold.getStatus().waiting,
 			// Use the partitioned/detailed loader so an inactive session's
 			// dashboard view matches what the runtime will see when the engine
 			// initializes that session. The legacy `loadCueConfig` skips
@@ -1128,6 +1326,8 @@ export class CueEngine {
 
 		this.startReason = reason === 'system-boot' ? 'system-boot' : null;
 		this.enabled = true;
+		// Before any session initializes: a heartbeat fires as its agent loads.
+		this.batteryHold.start();
 		const startGen = ++this.startGeneration;
 		setCueSusFactorDispatchHandler((block, policyService) =>
 			this.dispatchApprovedSusFactorBlock(block, policyService)
@@ -1559,7 +1759,10 @@ export class CueEngine {
 
 	private teardownEngine(mode: 'stop' | 'drain', preserveSharedQueue?: boolean): void {
 		this.overflowCoalescer.flush();
+		this.dispatchService.holdUnansweredScreens();
 		this.enabled = false;
+		// What waits for power stays in the database, whichever way Cue goes down.
+		this.batteryHold.stop();
 		setCueSusFactorDispatchHandler(null);
 		this.inFlightPendingWebhookReplayKeys.clear();
 		this.webhookScoreReplayQueued = false;
@@ -1687,7 +1890,7 @@ export class CueEngine {
 	}
 
 	/**
-	 * Dispatch a quarantined SusFactor block approved with `dispatch: true`.
+	 * Dispatch a quarantined event approved with `dispatch: true`.
 	 * Verifies and consumes the backing `cue.risk.susfactor-bypass` waiver receipt
 	 * when a policy service is active so a once-approval can never run twice.
 	 */
@@ -1747,8 +1950,9 @@ export class CueEngine {
 			...parsedEvent,
 			payload: {
 				...(parsedEvent.payload ?? {}),
-				susfactorApproved: true,
-				susfactorContentHash: block.contentHash,
+				...(block.detector === 'susfactor'
+					? { susfactorApproved: true, susfactorContentHash: block.contentHash }
+					: {}),
 				...(block.policyReceiptId ? { policyReceiptId: block.policyReceiptId } : {}),
 			},
 		};
@@ -1756,7 +1960,15 @@ export class CueEngine {
 			block.sessionId,
 			sub,
 			approvedEvent,
-			'susfactor-override'
+			block.detector === 'susfactor' ? 'susfactor-override' : 'quarantine-override',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			block.detector === 'injection-screen'
+				? { injectionContentHash: block.contentHash }
+				: undefined,
+			'person'
 		);
 		return dispatched > 0;
 	}
@@ -2056,6 +2268,7 @@ export class CueEngine {
 		if (this.deps.hasStoredSession?.(sessionId) === false) {
 			this.confirmedRemovedCueOwners.add(sessionId);
 			this.queuePersistence.clearSession(sessionId, { includeDurable: true });
+			this.batteryHold.clearSession(sessionId);
 		} else this.confirmedRemovedCueOwners.delete(sessionId);
 		this.retryPendingPluginEvents();
 		this.failureStreaks.clearSession(sessionId);
@@ -2067,6 +2280,39 @@ export class CueEngine {
 	 */
 	getFailureStreaks(): CueFailureStreak[] {
 		return this.failureStreaks.list();
+	}
+
+	/** The agents a subscription's work runs on, when `sessionId` runs its trigger. */
+	private runTargets(sessionId: string, sub: CueSubscription): string[] {
+		return sub.fan_out?.length ? fanOutTargetIds(sub, this.deps.getSessions()) : [sessionId];
+	}
+
+	private isAgentElsewhere(sessionId: string): boolean {
+		return this.deps.isAgentElsewhere?.(sessionId) === true;
+	}
+
+	/** Whether Cue holds work for power, and what is waiting. */
+	getBatteryStatus(): CueBatteryStatus {
+		return this.batteryHold.getStatus();
+	}
+
+	/**
+	 * Every enabled subscription, once per agent that runs its trigger, by the
+	 * rule the runtime arms sources with: the agent it names, or, when it names
+	 * none, the owner of its cue.yaml.
+	 */
+	private wiredSubscriptions(): CueWiredSubscription[] {
+		const wired: CueWiredSubscription[] = [];
+		for (const [sessionId, state] of this.registry.snapshot()) {
+			for (const subscription of state.config.subscriptions) {
+				if (subscription.enabled === false) continue;
+				if (subscription.agent_id ? subscription.agent_id !== sessionId : state.ownershipWarning) {
+					continue;
+				}
+				wired.push({ sessionId, subscription });
+			}
+		}
+		return wired;
 	}
 
 	/** Returns status of all sessions with Cue configs */
@@ -2186,40 +2432,75 @@ export class CueEngine {
 		subName: string,
 		enabled: boolean
 	): Promise<boolean> {
+		const changed = await this.patchSubscriptionRecords(
+			sessionId,
+			projectRoot,
+			'setSubscriptionEnabled',
+			new Set([subName]),
+			targetPipeline,
+			(record) => {
+				record.enabled = enabled;
+			}
+		);
+		return changed.length > 0;
+	}
+
+	/**
+	 * Read cue.yaml, apply `mutate` to every subscription record that is named
+	 * in `names` AND belongs to `targetPipeline`, write the file back, and
+	 * refresh the session so the change takes effect. Returns the names that
+	 * were changed; empty when nothing matched or the file could not be read
+	 * or written (the failure is reported to Sentry).
+	 *
+	 * Matching BOTH pipeline AND name is deliberate. Without the pipeline
+	 * discriminator, two same-named subs in different pipelines under one
+	 * session would have indistinguishable ids and a name-only match could
+	 * silently change the wrong row.
+	 *
+	 * Callers run this inside {@link updateCueYaml}: it is a read, a mutate and
+	 * a write, and a stale read throws `CueYamlConflictError` so the attempt
+	 * re-runs on the fresh text.
+	 */
+	private async patchSubscriptionRecords(
+		sessionId: string,
+		projectRoot: string,
+		operation: string,
+		names: ReadonlySet<string>,
+		targetPipeline: string,
+		mutate: (record: Record<string, unknown>) => void
+	): Promise<string[]> {
 		const file = readCueConfigFile(projectRoot);
-		if (!file) return false;
+		if (!file) return [];
 
 		let parsed: unknown;
 		try {
 			parsed = yaml.load(file.raw);
 		} catch (err) {
-			captureException(err, { operation: 'setSubscriptionEnabled:yamlLoad', sessionId });
-			return false;
+			captureException(err, { operation: `${operation}:yamlLoad`, sessionId });
+			return [];
 		}
-		if (!parsed || typeof parsed !== 'object') return false;
+		if (!parsed || typeof parsed !== 'object') return [];
 		const subs = (parsed as Record<string, unknown>).subscriptions;
-		if (!Array.isArray(subs)) return false;
+		if (!Array.isArray(subs)) return [];
 
-		// Match BOTH pipeline AND name. Without the pipeline discriminator,
-		// two same-named subs in different pipelines under one session would
-		// have indistinguishable ids and the first-match heuristic could
-		// silently toggle the wrong row.
-		let found = false;
+		const changed: string[] = [];
 		for (const sub of subs) {
 			if (!sub || typeof sub !== 'object') continue;
 			const subRecord = sub as Record<string, unknown>;
-			if (subRecord.name !== subName) continue;
+			if (typeof subRecord.name !== 'string' || !names.has(subRecord.name)) continue;
+			// One row per name: names are unique within a pipeline, and a
+			// hand-edited duplicate must not be changed twice.
+			if (changed.includes(subRecord.name)) continue;
 			const subPipeline = pipelineKeyForSubscription({
-				name: subRecord.name as string,
+				name: subRecord.name,
 				pipeline_name:
 					typeof subRecord.pipeline_name === 'string' ? subRecord.pipeline_name : undefined,
 			});
 			if (subPipeline !== targetPipeline) continue;
-			subRecord.enabled = enabled;
-			found = true;
-			break;
+			mutate(subRecord);
+			changed.push(subRecord.name);
 		}
-		if (!found) return false;
+		if (changed.length === 0) return [];
 
 		// Throws CueYamlConflictError on a stale read: updateCueYaml re-runs us.
 		try {
@@ -2230,12 +2511,205 @@ export class CueEngine {
 		} catch (err) {
 			// A stale read is retried by updateCueYaml, not reported as a write failure.
 			if (err instanceof CueYamlConflictError) throw err;
-			captureException(err, { operation: 'setSubscriptionEnabled:yamlWrite', sessionId });
-			return false;
+			captureException(err, { operation: `${operation}:yamlWrite`, sessionId });
+			return [];
 		}
 
 		await this.refreshSession(sessionId, projectRoot);
-		return true;
+		return changed;
+	}
+
+	/**
+	 * Set or remove the `gate` on a subscription in its owning session's
+	 * cue.yaml (`gate: null` removes it), then refresh that session.
+	 *
+	 * This is the `maestro-cli cue gate` half of the Gate field on a trigger
+	 * node in the pipeline editor, and it lands where that field does: on
+	 * EVERY subscription that is the same visual trigger as the one named
+	 * (see `isSameTriggerGroup`). A trigger that fans out is several
+	 * subscriptions in the file; gating one of them would leave the other
+	 * branches firing on every event, and would split one trigger node in two
+	 * the next time the editor loads the file.
+	 *
+	 * Identity and concurrency are {@link setSubscriptionEnabled}'s: the id is
+	 * `${sessionId}::${pipeline}::${name}` and the write is serialised per
+	 * project root.
+	 */
+	async setSubscriptionGate(
+		subscriptionId: string,
+		gate: CueGateSetting | null
+	): Promise<CueGateWriteResult> {
+		const parsedId = parseCueSubscriptionId(subscriptionId);
+		if (!parsedId) return { ok: false, error: `"${subscriptionId}" is not a subscription id.` };
+		const { sessionId, pipeline: targetPipeline, name: subName } = parsedId;
+
+		if (gate) {
+			const problem = cueGateConditionProblem(gate.condition);
+			if (problem) return { ok: false, error: problem };
+		}
+
+		const session = this.deps.getSessions().find((s) => s.id === sessionId);
+		const projectRoot = session?.projectRoot;
+		if (!projectRoot) return { ok: false, error: `No agent owns subscription "${subName}".` };
+
+		return await this.patchTriggerGroup(
+			sessionId,
+			projectRoot,
+			'setSubscriptionGate',
+			subName,
+			targetPipeline,
+			'gate',
+			(record) => writeCueGateFields(record, gate)
+		);
+	}
+
+	/**
+	 * Set the prompt-injection screen on a subscription in its owning
+	 * session's cue.yaml (`screen_injection` / `injection_threshold`), then
+	 * refresh that session.
+	 *
+	 * The `maestro-cli cue screen` half of the screen field on a trigger node
+	 * in the pipeline editor. Like {@link setSubscriptionGate} it lands on
+	 * every subscription of the named trigger, for the same reason: the editor
+	 * stores the setting on the trigger node, and screening one branch of a
+	 * fan-out would split that node in two on the next load.
+	 */
+	async setSubscriptionInjectionScreen(
+		subscriptionId: string,
+		setting: CueInjectionScreenSetting
+	): Promise<CueInjectionScreenWriteResult> {
+		const parsedId = parseCueSubscriptionId(subscriptionId);
+		if (!parsedId) return { ok: false, error: `"${subscriptionId}" is not a subscription id.` };
+		const { sessionId, pipeline: targetPipeline, name: subName } = parsedId;
+
+		if (setting.threshold !== undefined) {
+			const problem = cueInjectionThresholdProblem(setting.threshold);
+			if (problem) return { ok: false, error: problem };
+		}
+
+		const session = this.deps.getSessions().find((s) => s.id === sessionId);
+		const projectRoot = session?.projectRoot;
+		if (!projectRoot) return { ok: false, error: `No agent owns subscription "${subName}".` };
+
+		return await this.patchTriggerGroup(
+			sessionId,
+			projectRoot,
+			'setSubscriptionInjectionScreen',
+			subName,
+			targetPipeline,
+			'screen',
+			(record) => writeCueInjectionScreenFields(record, setting)
+		);
+	}
+
+	/**
+	 * Set or remove `on_battery` on a subscription in its owning session's
+	 * cue.yaml (`null` removes it: follow the Save battery setting), then refresh
+	 * that session. The `maestro-cli cue battery` half of the On battery field on
+	 * a trigger node; like {@link setSubscriptionGate} it lands on every
+	 * subscription of the named trigger.
+	 */
+	async setSubscriptionOnBattery(
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	): Promise<CueOnBatteryWriteResult> {
+		const parsedId = parseCueSubscriptionId(subscriptionId);
+		if (!parsedId) return { ok: false, error: `"${subscriptionId}" is not a subscription id.` };
+		const { sessionId, pipeline: targetPipeline, name: subName } = parsedId;
+
+		const session = this.deps.getSessions().find((s) => s.id === sessionId);
+		const projectRoot = session?.projectRoot;
+		if (!projectRoot) return { ok: false, error: `No agent owns subscription "${subName}".` };
+
+		const sub = this.registry
+			.get(sessionId)
+			?.config.subscriptions.find(
+				(s) => s.name === subName && pipelineKeyForSubscription(s) === targetPipeline
+			);
+		// The validator refuses the key on these events, so writing it would make
+		// the subscription stop loading.
+		if (onBattery && sub && !cueEventCanHoldOnBattery(sub.event)) {
+			return { ok: false, error: `"${subName}" never waits for power: ${sub.event} always runs.` };
+		}
+
+		return await this.patchTriggerGroup(
+			sessionId,
+			projectRoot,
+			'setSubscriptionOnBattery',
+			subName,
+			targetPipeline,
+			'battery choice',
+			(record) => writeCueOnBatteryField(record, onBattery)
+		);
+	}
+
+	/**
+	 * Apply `mutate` to every subscription of the named trigger (see
+	 * {@link triggerGroupNames}) under the shared cue.yaml lock, re-running on
+	 * a stale read like {@link setSubscriptionEnabled}. The gate, the
+	 * injection screen and the battery choice are all trigger-node settings, so
+	 * all three land here.
+	 */
+	private async patchTriggerGroup(
+		sessionId: string,
+		projectRoot: string,
+		operation: string,
+		subName: string,
+		targetPipeline: string,
+		what: 'gate' | 'screen' | 'battery choice',
+		mutate: (record: Record<string, unknown>) => void
+	): Promise<{ ok: true; updated: string[] } | { ok: false; error: string }> {
+		let updated: string[];
+		try {
+			updated = await updateCueYaml(projectRoot, () =>
+				this.patchSubscriptionRecords(
+					sessionId,
+					projectRoot,
+					operation,
+					this.triggerGroupNames(sessionId, subName, targetPipeline),
+					targetPipeline,
+					mutate
+				)
+			);
+		} catch (err) {
+			if (!(err instanceof CueYamlConflictError)) throw err;
+			return {
+				ok: false,
+				error: `Could not write the ${what}: cue.yaml kept changing while it was being written. Try again.`,
+			};
+		}
+		if (updated.length === 0) {
+			return {
+				ok: false,
+				error: `Could not write the ${what}: subscription "${subName}" was not found in cue.yaml, or the file could not be read or written.`,
+			};
+		}
+		return { ok: true, updated };
+	}
+
+	/**
+	 * The names of every subscription that is the same visual trigger as the
+	 * one named (see `isSameTriggerGroup`), the named one included. Call it
+	 * inside the per-root write chain: siblings are read from the config the
+	 * engine has loaded, so a write queued ahead is already reflected. When the
+	 * session is not loaded, only the named subscription is returned.
+	 */
+	private triggerGroupNames(
+		sessionId: string,
+		subName: string,
+		targetPipeline: string
+	): Set<string> {
+		const loaded = this.registry.get(sessionId)?.config.subscriptions ?? [];
+		const anchor = loaded.find(
+			(sub) => sub.name === subName && pipelineKeyForSubscription(sub) === targetPipeline
+		);
+		const names = new Set([subName]);
+		if (anchor) {
+			for (const sub of loaded) {
+				if (isSameTriggerGroup(anchor, sub)) names.add(sub.name);
+			}
+		}
+		return names;
 	}
 
 	/**
@@ -2244,6 +2718,11 @@ export class CueEngine {
 	 */
 	getFleetSummary(nowMs: number = Date.now()): CueFleetSummary {
 		return getCueFleetSummary(this.fleetSources(), nowMs);
+	}
+
+	/** What every subscription does on battery, and why: the Battery tab and `cue battery`. */
+	getBatteryList(): CueBatteryList {
+		return getCueBatteryList(this.fleetSources());
 	}
 
 	/** What ran in one window of the fleet chart, per agent and subscription. */
@@ -2272,6 +2751,8 @@ export class CueEngine {
 					.get(sessionId)
 					?.sourcesBySubscription?.get(subscriptionName)
 					?.nextTriggerAt() ?? null,
+			getBatteryStatus: () => this.getBatteryStatus(),
+			isAgentElsewhere: (sessionId) => this.isAgentElsewhere(sessionId),
 			isHistoryAvailable: () => isCueHistoryReadable(),
 		};
 	}
@@ -2517,6 +2998,11 @@ export class CueEngine {
 	/** Returns the merged Cue settings from the first available session config */
 	getSettings() {
 		return this.queryService.getSettings();
+	}
+
+	/** Agents whose cue.yaml turns the optional SusFactor check on. */
+	countSusFactorAgents(): number {
+		return this.queryService.countSusFactorAgents();
 	}
 
 	/**
@@ -2858,7 +3344,13 @@ export class CueEngine {
 		subscriptionName: string,
 		promptOverride?: string,
 		sourceAgentId?: string,
-		options?: { allowDisabled?: boolean }
+		options?: {
+			allowDisabled?: boolean;
+			/** Set when a Cue run fired this trigger, not a person: it can wait for power. */
+			origin?: CueTriggerOrigin;
+			/** Called when a run it started waits for power. The trigger still counts as accepted. */
+			onWaiting?: () => void;
+		}
 	): boolean {
 		// A draining engine accepts no new work.
 		if (this.drainInProgress) return false;
@@ -2894,27 +3386,18 @@ export class CueEngine {
 		}
 		if (!anchor) return false;
 
-		// Decide whether to fire the sibling group or just the anchor.
-		// See method docstring for the rationale on each condition.
-		const shouldFireGroup =
-			anchor.sub.event !== 'agent.completed' && !!anchor.sub.pipeline_name && !promptOverride;
+		// Fire the whole visual trigger, or just the anchor when a prompt
+		// override targets it. See the method docstring; which subscriptions
+		// are the same trigger is `isSameTriggerGroup`'s answer.
+		const anchorRow = anchor;
+		const group = promptOverride
+			? [anchorRow]
+			: ownedSubs.filter((x) => isSameTriggerGroup(anchorRow.sub, x.sub));
+		const toDispatch = group.some(isEnabled)
+			? group.filter((x) => x === anchorRow || isEnabled(x))
+			: group;
 
-		let toDispatch: OwnedSub[];
-		if (shouldFireGroup) {
-			const anchorKey = triggerGroupKey(anchor.sub);
-			const group = ownedSubs.filter(
-				(x) =>
-					x.sub.pipeline_name === anchor!.sub.pipeline_name &&
-					x.sub.event !== 'agent.completed' &&
-					triggerGroupKey(x.sub) === anchorKey
-			);
-			toDispatch = group.some(isEnabled)
-				? group.filter((x) => x === anchor || isEnabled(x))
-				: group;
-		} else {
-			toDispatch = [anchor];
-		}
-
+		const startedByCue = options?.origin && this.triggerStartedBy(options.origin);
 		let totalDispatched = 0;
 		for (const { ownerSessionId, state, sub } of toDispatch) {
 			// task.pending template variables ({{CUE_TASK_LIST}}, {{CUE_TASK_COUNT}},
@@ -2933,11 +3416,12 @@ export class CueEngine {
 				...taskPayload,
 				...(sourceAgentId ? { sourceAgentId } : {}),
 				...(promptOverride ? { cliPrompt: promptOverride } : {}),
+				...(startedByCue ? { startedByCue } : {}),
 			});
 
 			this.deps.onLog(
 				'cue',
-				`[CUE] "${sub.name}" manually triggered${promptOverride ? ' (with prompt override)' : ''}`
+				`[CUE] "${sub.name}" ${startedByCue ? `triggered by ${startedByCue.subscriptionName ? `"${startedByCue.subscriptionName}"` : 'a Cue run'}` : 'manually triggered'}${promptOverride ? ' (with prompt override)' : ''}`
 			);
 			state.lastTriggered = event.timestamp;
 			const dispatched = this.dispatchService.dispatchSubscription(
@@ -2949,8 +3433,20 @@ export class CueEngine {
 				promptOverride
 			);
 			if (dispatched > 0) totalDispatched++;
+			if (startedByCue && this.batteryHold.isWaiting(event.id)) options?.onWaiting?.();
 		}
 		return totalDispatched > 0;
+	}
+
+	/** The run behind a trigger, with the subscription it belongs to while it is still running. */
+	private triggerStartedBy(origin: CueTriggerOrigin): CueTriggerStartedBy {
+		const run = origin.runId
+			? this.getActiveRuns().find((active) => active.runId === origin.runId)
+			: undefined;
+		return {
+			...origin,
+			...(run ? { sessionId: run.sessionId, subscriptionName: run.subscriptionName } : {}),
+		};
 	}
 
 	/**
@@ -3097,9 +3593,14 @@ export class CueEngine {
 	 * it so the one-shot task does not fire again on a future engine cycle.
 	 *
 	 *  - `completed`  → always self-destruct.
-	 *  - `failed` / `timeout` → self-destruct unless the sub set
-	 *                  `self_destruct_on_failure: false` (default true).
+	 *  - `failed` / `timeout` / `blocked-injection` → self-destruct unless
+	 *                  the sub set `self_destruct_on_failure: false` (default
+	 *                  true). A block is a failure: the one-shot did not run.
 	 *  - `stopped`    → never; the manual-stop callback never reaches here.
+	 *  - `gated`      → always self-destruct. The one-shot's gate was asked at
+	 *                  its instant and said no, so the task is consumed. Left
+	 *                  in place it would fire again on every reload inside its
+	 *                  grace window and ask a model the same question each time.
 	 *
 	 * No-op for non-`time.once` runs and when the sub is already absent from
 	 * the in-memory config (e.g. removed by a hot-reload between fire and
@@ -3117,11 +3618,15 @@ export class CueEngine {
 		const sub = state?.config.subscriptions.find((s) => s.name === subscriptionName);
 		if (!sub) return;
 
-		let reason: 'completed' | 'failed';
+		let reason: 'completed' | 'failed' | 'gated';
 		if (result.status === 'completed') {
 			reason = 'completed';
+		} else if (result.status === 'gated') {
+			reason = 'gated';
 		} else if (
-			(result.status === 'failed' || result.status === 'timeout') &&
+			(result.status === 'failed' ||
+				result.status === 'timeout' ||
+				result.status === 'blocked-injection') &&
 			sub.self_destruct_on_failure !== false
 		) {
 			reason = 'failed';

@@ -26,6 +26,9 @@ import type { CueEngineDeps } from './cue-engine';
 import type {
 	executeCuePrompt as ExecuteCuePrompt,
 	stopCueRun as StopCueRun,
+	CueExecutionConfig,
+	CueProviderLaunch,
+	CueSideStepDeps,
 	CueRunTranscript,
 } from './cue-executor';
 import type { executeCueShell as ExecuteCueShell } from './cue-shell-executor';
@@ -39,10 +42,24 @@ import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { CueAutoRunConfig, CueEvent, CueSubscription } from './cue-types';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
+import {
+	cueAutoMarker,
+	cueRunIsAutoRouted,
+	cueTurnLaunch,
+	resolveCueTurnSettings,
+} from '../../shared/cue/turn-settings';
+import type { ProviderOverridesHolder } from '../../shared/maestro-lib/agents/providerOverrides';
+import type { ProjectKnowledge } from '../../shared/maestro-lib/translation/types';
+import { projectTabProvider } from '../../shared/maestro-lib/agents/providerSwap';
 import { resolveAgentBinary } from '../../shared/maestro-lib/launch/agent-binary';
-import { resolveCueTurnSettings } from '../../shared/cue/turn-settings';
-import { tierNeedsOfferedModels } from '../../shared/modelTiers';
-import { describeTurnSettings } from '../../shared/autorunTurnSettings';
+import { describeTurnSettings, type ResolvedTurnSettings } from '../../shared/autorunTurnSettings';
+import {
+	tierNeedsOfferedModels,
+	type HarnessTierDefaults,
+	type TierTargets,
+} from '../../shared/modelTiers';
+import type { RunOnTarget } from '../../shared/local-models/run-on';
+import type { ModelHint } from '../../shared/autorunModelHints';
 import { projectCueEventPaths } from './cue-template-context-builder';
 
 /** What `CueEngine` hands its `onCueRun` dependency for one run. */
@@ -67,6 +84,9 @@ export interface CueRunSessionRecord {
 	customEnvVars?: Record<string, string>;
 	/** Secret names this agent needs; resolved per launch (see `SessionInfo.requiredSecrets`). */
 	requiredSecrets?: string[];
+	gatewayUrl?: string;
+	runOn?: RunOnTarget;
+	tierTargets?: TierTargets;
 	customModel?: string;
 	customEffort?: string;
 	/** Codex Cyber Access Program; appended as `--cyber-access-program` (Codex only). */
@@ -74,6 +94,9 @@ export interface CueRunSessionRecord {
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
+	/** The agent's settings for the providers it is not on, for a refusal asked again there. */
+	providerOverrides?: ProviderOverridesHolder['providerOverrides'];
+	projectKnowledge?: ProjectKnowledge;
 	/** Prefixed to every Cue prompt run, since each one starts a new provider session. */
 	newSessionMessage?: string;
 }
@@ -109,6 +132,12 @@ export interface CueRunActionDeps {
 	sshStore: SshRemoteSettingsStore;
 	getAgentConfigValues: (toolType: string) => Record<string, unknown>;
 	onLog: (level: string, message: string) => void;
+	getHarnessTierDefaults?: () => HarnessTierDefaults;
+	resolveAutoTurn?: (options: {
+		agent: CueRunSessionRecord;
+		prompt: string;
+		marker: ModelHint | null;
+	}) => Promise<ResolvedTurnSettings>;
 	/** Read on EVERY run, never cached at boot, so a profile edit applies to the next run. */
 	getConductorProfile?: () => string | undefined;
 	onNotify: (params: CueNotifyParams) => Promise<CueRunResult>;
@@ -132,6 +161,10 @@ export interface CueRunActionDeps {
 	}) => Promise<CueRunResult>;
 	getAppendSystemPrompt?: (sessionId: string) => Promise<string | undefined>;
 	getOnRunTranscript?: (sessionId: string) => ((run: CueRunTranscript) => void) | undefined;
+	/** Record that the model refused in a run (see `CueExecutionConfig`). */
+	onTurnRefusal?: CueExecutionConfig['onTurnRefusal'];
+	/** The settings and records behind side-stepping a refusal. Absent: never side-stepped. */
+	sideStep?: Omit<CueSideStepDeps, 'providerLaunch'>;
 	/**
 	 * Hand prompt and shell runs only the server-mode env allowlist. Omit to
 	 * leave it to `MAESTRO_SERVER_MODE` (see `isServerModeActive`).
@@ -142,6 +175,51 @@ export interface CueRunActionDeps {
 		toolType: string,
 		sshRemoteId?: string
 	) => Promise<void>;
+}
+
+/**
+ * The executable a run starts. SSH paths belong to the remote host: only the agent's
+ * own override goes there, never the provider-level path or one detected on this
+ * host, which are local files.
+ */
+async function resolveCueAgentPath(
+	deps: Pick<CueRunActionDeps, 'resolveAgentBinary' | 'resolveAgentPath'>,
+	session: CueRunSessionRecord,
+	agentConfigValues: Record<string, unknown>
+): Promise<string | undefined> {
+	if (session.sessionSshRemoteConfig?.enabled) {
+		return resolveAgentBinary({
+			sessionCustomPath: session.customPath,
+			sshEnabled: true,
+			getDetectedPath: async () => undefined,
+		});
+	}
+	if (deps.resolveAgentBinary) return deps.resolveAgentBinary({ session, agentConfigValues });
+	const customPath = agentConfigValues.customPath;
+	if (typeof customPath === 'string' && customPath) return customPath;
+	return (await deps.resolveAgentPath?.(session.toolType)) || undefined;
+}
+
+/** What `session` launches with on another provider: that provider's own parked settings. */
+async function cueLaunchOnProvider(
+	deps: CueRunActionDeps,
+	session: CueRunSessionRecord,
+	provider: ToolType
+): Promise<CueProviderLaunch> {
+	const { agent } = projectTabProvider(session, undefined, provider);
+	const agentConfigValues = deps.getAgentConfigValues(provider);
+	return {
+		customPath: await resolveCueAgentPath(deps, agent, agentConfigValues),
+		customArgs: agent.customArgs,
+		customEnvVars: agent.customEnvVars,
+		gatewayUrl: agent.gatewayUrl,
+		cyberAccessProgram: agent.cyberAccessProgram,
+		enableMaestroP: agent.enableMaestroP,
+		maestroPMode: agent.maestroPMode,
+		maestroPPath: agent.maestroPPath,
+		agentConfigValues,
+		projectKnowledge: agent.projectKnowledge,
+	};
 }
 
 export async function executeCueRunAction(
@@ -407,33 +485,8 @@ export async function executeCueRunAction(
 
 	const agentConfigValues = deps.getAgentConfigValues(storedSession.toolType);
 
-	// SSH paths belong to the remote host. Select only the agent's own override
-	// before either injected callback can return an executable detected on this
-	// host; the provider-level path is a local file and never goes remote.
-	let resolvedAgentPath: string | undefined;
-	if (storedSession.sessionSshRemoteConfig?.enabled) {
-		resolvedAgentPath = await resolveAgentBinary({
-			sessionCustomPath: storedSession.customPath,
-			sshEnabled: true,
-			getDetectedPath: async () => undefined,
-		});
-		if (isLaunchCancelled(signal)) return stoppedResult();
-	} else if (deps.resolveAgentBinary) {
-		resolvedAgentPath = await deps.resolveAgentBinary({
-			session: storedSession,
-			agentConfigValues,
-		});
-		if (isLaunchCancelled(signal)) return stoppedResult();
-	} else {
-		resolvedAgentPath =
-			typeof agentConfigValues.customPath === 'string' && agentConfigValues.customPath
-				? agentConfigValues.customPath
-				: undefined;
-		if (!resolvedAgentPath && deps.resolveAgentPath) {
-			resolvedAgentPath = (await deps.resolveAgentPath(storedSession.toolType)) || undefined;
-			if (isLaunchCancelled(signal)) return stoppedResult();
-		}
-	}
+	const resolvedAgentPath = await resolveCueAgentPath(deps, storedSession, agentConfigValues);
+	if (isLaunchCancelled(signal)) return stoppedResult();
 
 	const appendSystemPrompt = deps.getAppendSystemPrompt
 		? await deps.getAppendSystemPrompt(storedSession.id)
@@ -463,14 +516,23 @@ export async function executeCueRunAction(
 		turnSettings,
 		storedSession.customModel,
 		storedSession.customEffort,
-		offeredModels
+		{
+			tierTargets: storedSession.tierTargets,
+			runOn: storedSession.runOn,
+			harnessDefaults: deps.getHarnessTierDefaults?.(),
+			offeredModels,
+		}
 	);
-	const turnNote = describeTurnSettings(turn);
-	if (turnNote) {
-		const line = `[CUE] "${subscriptionName}" model: ${turnNote}`;
-		if (turn.warnings.length > 0) deps.onLog('warn', line);
-		else deps.onLog('cue', line);
-	}
+	const logCueTurn = (resolved: ResolvedTurnSettings) => {
+		const note = describeTurnSettings(resolved);
+		if (note)
+			deps.onLog(
+				resolved.warnings.length > 0 ? 'warn' : 'cue',
+				`[CUE] "${subscriptionName}" model: ${note}`
+			);
+	};
+	const routed = cueRunIsAutoRouted(turnSettings);
+	if (!routed || !deps.resolveAutoTurn) logCueTurn(turn);
 
 	const result = await deps.executeCuePrompt({
 		runId,
@@ -497,9 +559,22 @@ export async function executeCueRunAction(
 		customArgs: storedSession.customArgs,
 		customEnvVars: storedSession.customEnvVars,
 		requiredSecrets: storedSession.requiredSecrets,
-		customModel: turn.model,
-		customEffort: turn.effort,
+		gatewayUrl: storedSession.gatewayUrl,
 		cyberAccessProgram: storedSession.cyberAccessProgram,
+		...cueTurnLaunch(turn, storedSession.runOn),
+		...(routed && deps.resolveAutoTurn
+			? {
+					resolveLateTurn: async (routedPrompt: string) => {
+						const resolved = await deps.resolveAutoTurn!({
+							agent: storedSession,
+							prompt: routedPrompt,
+							marker: cueAutoMarker(turnSettings),
+						});
+						logCueTurn(resolved);
+						return cueTurnLaunch(resolved, storedSession.runOn);
+					},
+				}
+			: {}),
 		// Claude token-source selection (TUI / API / dynamic), read from
 		// the same persisted session record that supplies customModel
 		// above, so Cue runs honor the triggering agent's choice.
@@ -510,6 +585,15 @@ export async function executeCueRunAction(
 		sshStore: deps.sshStore,
 		agentConfigValues,
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
+		onTurnRefusal: deps.onTurnRefusal,
+		...(deps.sideStep
+			? {
+					sideStep: {
+						...deps.sideStep,
+						providerLaunch: (provider) => cueLaunchOnProvider(deps, storedSession, provider),
+					},
+				}
+			: {}),
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
 		permissionMode,

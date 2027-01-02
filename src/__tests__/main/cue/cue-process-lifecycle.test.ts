@@ -2184,4 +2184,51 @@ describe('cue-process-lifecycle', () => {
 			).toBe(true);
 		});
 	});
+
+	describe('a refused run', () => {
+		const refused = {
+			type: 'assistant',
+			message: {
+				id: 'msg_1',
+				model: 'claude-opus-5-5',
+				stop_reason: 'refusal',
+				stop_details: { category: 'cyber' },
+			},
+		};
+		const answer = {
+			type: 'assistant',
+			message: { id: 'msg_2', model: 'claude-sonnet-5-5', stop_reason: 'end_turn', content: [] },
+		};
+		const run = async (events: unknown[], exitCode: number) => {
+			mockGetOutputParser.mockReturnValue(new ClaudeOutputParser());
+			const pending = runProcess('run-refused', createSpec(), createOptions());
+			await vi.advanceTimersByTimeAsync(0);
+			mockChild.stdout.emit('data', events.map((event) => `${JSON.stringify(event)}\n`).join(''));
+			mockChild.emit('close', exitCode);
+			return pending;
+		};
+
+		it('ended by the refusal it reports, with the error the turn also ended on', async () => {
+			const result = await run(
+				[refused, { type: 'result', is_error: true, result: 'API Error' }],
+				1
+			);
+			expect(result.endedByRefusal).toBe(true);
+			expect(result.turnRefusal).toMatchObject({ recovered: false });
+		});
+
+		it('completed when the fallback model answered', async () => {
+			const result = await run([refused, answer, { type: 'result', result: 'Done.' }], 0);
+			expect(result.status).toBe('completed');
+			expect(result.endedByRefusal).toBe(false);
+			expect(result.turnRefusal).toMatchObject({ recovered: true });
+		});
+
+		it('failed, not refused, when it crashed before the turn ended', async () => {
+			const result = await run([refused], 1);
+			expect(result.status).toBe('failed');
+			expect(result.endedByRefusal).toBe(false);
+			expect(result.turnRefusal).toMatchObject({ recovered: false });
+		});
+	});
 });

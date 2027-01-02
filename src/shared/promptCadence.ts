@@ -2,10 +2,10 @@
  * Prompt cadence - how often the user prompts an agent through Maestro.
  *
  * A PROMPT is an interactive turn: a `query_events` row whose source is not
- * `'auto'` (the same split `delegation.ts` draws). Auto Run tasks are excluded
- * because nobody typed them, and Cue runs never land in `query_events` at all.
+ * `'auto'` (the same split `delegation.ts` draws). Auto Run tasks and the turns
+ * Auto Drive started are excluded because nobody typed them, and Cue runs never land in `query_events` at all.
  * That is the difference from the dashboard's "Queries", which counts every
- * agent turn including Auto Run.
+ * agent turn including those.
  *
  * The per-day figures are CALENDAR-true: the window is the dashboard's
  * calendar-aligned range (`getTimeRangeStart`), so "Last 7 days" is the last

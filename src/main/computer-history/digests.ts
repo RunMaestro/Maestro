@@ -1,12 +1,20 @@
 /**
  * Computer History - opt-in digests (D11, phase A6).
  *
- * OFF by default. When the user turns digests on AND picks an agent:
+ * OFF by default. When the user turns digests on, ONE writer does the work,
+ * chosen by `digests.source`:
+ *
+ *   - `local` (offered first): the model assigned to the `history-digests`
+ *     Local Models task (`src/main/local-models/history-digests.ts`).
+ *   - `agent`: the agent in `digests.agentId`.
+ *
+ * Nothing runs until the source has its writer: a model assigned, or an agent
+ * picked.
  *
  * - 15-minute digest: every closed, non-empty 15-minute segment is
- *   summarized by that agent into `digests/<day>/<HHMM>Z.md`.
+ *   summarized by that writer into `digests/<day>/<HHMM>Z.md`.
  * - 6-hour roll-up (on unless `digests.rollup` is false): when a UTC block
- *   (00:00, 06:00, 12:00, 18:00) ends, the same agent writes
+ *   (00:00, 06:00, 12:00, 18:00) ends, the same writer writes
  *   `digests/<day>/6h-<HHMM>Z.md` from that block's 15-minute digest FILES.
  *   A block with no 15-minute digests gets no roll-up.
  * - Daily digest (follows the roll-up setting): when a LOCAL calendar day
@@ -31,21 +39,29 @@
  * after it ends: by its close when it records more events, else by `tick()`,
  * because a window with no events after a restart never closes again.
  *
- * Dispatch reuses the cross-agent CONSULT path (`maestro-cli ask`, the same
- * route a typed @mention takes): a background ask into a hidden tab on the
- * chosen agent that returns the answer text. The prompt hands the agent file
- * PATHS rather than contents, and repeats the untrusted-content rule.
+ * The agent writer reuses the cross-agent CONSULT path (`maestro-cli ask`, the
+ * same route a typed @mention takes): a background ask into a hidden tab on
+ * the chosen agent that returns the answer text. The prompt hands the agent
+ * file PATHS rather than contents, and repeats the untrusted-content rule. The
+ * local writer is handed the same paths and reads them itself, because a
+ * local model has no tools.
+ *
+ * There is no fallback between the two: a local model that cannot run is
+ * never swapped for the agent (that would send screen text to a provider the
+ * user did not choose), and the failure is the digest status's `lastError`.
  *
  * Safety (security review): nothing runs after stop(); clear() cancels
  * queued and in-flight jobs for the cleared range; right before writing, a
  * job re-checks that its window was not cleared and its inputs still exist;
- * the agent's answer goes through redactSecrets; files are written 0600.
+ * the writer's answer goes through redactSecrets with SCREEN_REDACTION_OPTIONS,
+ * the same rules captured screen text gets; files are written 0600.
  *
  * Continuity: a window gets the previous digest only when it has
  * MIN_EVENTS_FOR_PREVIOUS_DIGEST events, and an answer that restates the
- * previous digest (digestRepeatsPrevious) is asked for again without it. A
- * small writer otherwise copies the fuller digest into a quiet window, and
- * the roll-up built from those copies reports work that did not happen. A
+ * previous digest (digestRepeatsPrevious) is asked for again without it. Both
+ * writers go through this one guard: a small writer (the local model above
+ * all) otherwise copies the fuller digest into a quiet window, and the
+ * roll-up built from those copies reports work that did not happen. A
  * thread kept alive under the previous digest's name with nothing in this
  * window behind it is dropped (pruneCarriedThreads); when that leaves no
  * thread, the digest is asked for again without the previous one.
@@ -102,6 +118,7 @@ import {
 } from '../../shared/computer-history/digestBody';
 import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
+import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
 import {
 	addLocalDays,
 	parseLocalYmd,
@@ -124,6 +141,8 @@ export interface DigestSchedulerDeps {
 	getConfig: () => ComputerHistoryConfig;
 	/** Null until the app has a window to route the consult through. */
 	getConsult: () => DigestConsult | null;
+	/** The `local` source's writer. Null where Local Models is not wired (tests). */
+	getLocalWriter: () => HistoryDigestWriter | null;
 	/** Run while no history is being deleted: a deletion holds the same turn. */
 	exclusive: <T>(fn: () => Promise<T>) => Promise<T>;
 	/** Index closed segment files a crash left without an index line. */
@@ -133,6 +152,18 @@ export interface DigestSchedulerDeps {
 }
 
 export type { DigestStatus };
+
+/** A writer's answer and who wrote it, for the digest's header line. */
+/** One digest to write: the question an agent gets, and the same request for the local model. */
+interface DigestRequest {
+	question: string;
+	local: HistoryDigestRequest;
+}
+
+interface DigestAnswer {
+	answer: string;
+	writtenBy: string;
+}
 
 type DigestJob =
 	| { kind: '15m'; entry: SegmentIndexEntry; startMs: number }
@@ -152,7 +183,7 @@ function jobSpan(job: DigestJob): { startMs: number; endMs: number } {
 }
 
 const DIGEST_TIMEOUT_MS = 10 * 60_000;
-/** A slow digest agent must not queue up a day of work behind it. */
+/** A slow digest writer must not queue up a day of work behind it. */
 export const MAX_PENDING_15M = 24;
 /** Catch-up looks this far back for missing 15-minute digests. */
 const CATCH_UP_15M_MS = 6 * 3_600_000;
@@ -254,6 +285,9 @@ async function exists(abs: string): Promise<boolean> {
 	}
 }
 
+/** The writer put the digest off until there is power. The job goes back to the queue. */
+class DigestHeldError extends Error {}
+
 export class DigestScheduler {
 	private readonly deps: DigestSchedulerDeps;
 	private readonly now: () => number;
@@ -273,6 +307,7 @@ export class DigestScheduler {
 	private lastDailyFile: string | null = null;
 	private lastDailyAt: string | null = null;
 	private lastError: string | null = null;
+	private heldOnBattery = false;
 	private cancelSeq = 0;
 	private cancellations: Array<{ seq: number; sinceMs: number }> = [];
 
@@ -295,12 +330,17 @@ export class DigestScheduler {
 	private enabled(): ComputerHistoryConfig['digests'] | null {
 		if (this.stopped) return null;
 		const { digests } = this.deps.getConfig();
-		return digests.enabled && digests.agentId ? digests : null;
+		if (!digests.enabled) return null;
+		// A source with no writer chosen does nothing: no agent picked, or no
+		// model assigned to the `history-digests` task.
+		if (digests.source === 'agent' && !digests.agentId) return null;
+		if (digests.source === 'local' && !this.deps.getLocalWriter()?.hasModel()) return null;
+		return digests;
 	}
 
 	/**
 	 * Called when a segment closes. Ignored after stop(): a close produced BY
-	 * shutting down (or a late close racing a disable) must not ask an agent
+	 * shutting down (or a late close racing a disable) must not ask a writer
 	 * about history. Queues the 15-minute digest, then (for a block's last
 	 * window) the block's roll-up behind it.
 	 */
@@ -453,6 +493,7 @@ export class DigestScheduler {
 	status(): DigestStatus {
 		return {
 			pending: this.queue.length,
+			heldOnBattery: this.heldOnBattery && this.queue.length > 0,
 			last15mFile: this.last15mFile,
 			last15mAt: this.last15mAt,
 			lastRollupFile: this.lastRollupFile,
@@ -559,17 +600,36 @@ export class DigestScheduler {
 		return null;
 	}
 
+	/** The writer that may have to wait for power. A digest agent runs elsewhere, so it never does. */
+	private localWriter() {
+		return this.deps.getConfig().digests.source === 'local' ? this.deps.getLocalWriter() : null;
+	}
+
 	private async drain(): Promise<void> {
 		if (this.running) return;
 		this.running = true;
 		try {
 			while (!this.stopped && this.queue.length > 0) {
-				const job = this.queue.shift()!;
+				// The jobs stay queued; the next tick asks again.
+				const local = this.localWriter();
+				this.heldOnBattery = local ? await local.isHeld() : false;
+				if (this.heldOnBattery) return;
+				const job = this.queue.shift();
+				// History was cleared, or the scheduler stopped, during the check.
+				if (!job || this.stopped) return;
+				const startedAtSeq = this.cancelSeq;
 				try {
 					if (job.kind === '15m') await this.digest15m(job.entry, job.startMs);
 					else if (job.kind === '6h') await this.rollup(job.blockStartMs);
 					else await this.daily(job.dayStartMs);
 				} catch (error) {
+					if (error instanceof DigestHeldError) {
+						// The power went, or the machine that offered to write it did not.
+						if (this.stopped || this.cancelledSince(startedAtSeq, jobSpan(job).endMs)) continue;
+						this.queue.unshift(job);
+						this.heldOnBattery = true;
+						return;
+					}
 					this.lastError = error instanceof Error ? error.message : String(error);
 					this.deps.log?.('warn', `Computer History digest failed: ${this.lastError}`);
 				}
@@ -579,41 +639,62 @@ export class DigestScheduler {
 		}
 	}
 
-	private async ask(agentId: string, question: string): Promise<string | null> {
-		const consult = this.deps.getConsult();
-		if (!consult) {
-			this.lastError = 'No Maestro window is available to route the digest';
+	/**
+	 * Ask the configured writer for one digest. Null when it produced none;
+	 * `lastError` then says why.
+	 */
+	private async ask(
+		digests: ComputerHistoryConfig['digests'],
+		job: DigestRequest
+	): Promise<DigestAnswer | null> {
+		const fail = (error: string): null => {
+			this.lastError = error;
+			this.deps.log?.('warn', `Computer History digest failed: ${error}`);
 			return null;
+		};
+		if (digests.source === 'local') {
+			const writer = this.deps.getLocalWriter();
+			if (!writer) return fail('Local Models is not available to write the digest');
+			// An unclassified engine failure throws; drain() records it.
+			const result = await writer.write(job.local);
+			if (!result.success && result.held) throw new DigestHeldError(result.error);
+			return result.success
+				? { answer: result.answer, writtenBy: result.writtenBy }
+				: fail(result.error);
 		}
+		const consult = this.deps.getConsult();
+		if (!consult) return fail('No Maestro window is available to route the digest');
 		let result: Awaited<ReturnType<DigestConsult>>;
 		try {
-			result = await consult({ targetSessionId: agentId, question, timeoutMs: DIGEST_TIMEOUT_MS });
+			result = await consult({
+				targetSessionId: digests.agentId!,
+				question: job.question,
+				timeoutMs: DIGEST_TIMEOUT_MS,
+			});
 		} catch (error) {
 			result = { success: false, error: error instanceof Error ? error.message : String(error) };
 		}
 		if (!result.success || !result.answer?.trim()) {
-			this.lastError = result.error ?? 'The digest agent returned no answer';
-			this.deps.log?.('warn', `Computer History digest failed: ${this.lastError}`);
-			return null;
+			return fail(result.error ?? 'The digest agent returned no answer');
 		}
-		return result.answer;
+		return { answer: result.answer, writtenBy: `agent \`${digests.agentId}\`` };
 	}
 
 	/**
 	 * Ask for a digest and cut a pasted template off the answer. When nothing
-	 * else came back, ask once more with `retryQuestion`: a local model answers
+	 * else came back, ask once more with `retryJob`: a local model answers
 	 * the same question the same way, so callers pass a different one if they can.
 	 */
 	private async askForDigest(
-		agentId: string,
-		question: string,
-		retryQuestion = question
-	): Promise<string | null> {
-		for (const attempt of [question, retryQuestion]) {
-			const answer = await this.ask(agentId, attempt);
-			if (answer === null) return null;
-			const digest = stripEchoedDigestFormat(answer);
-			if (digest !== null) return digest;
+		digests: ComputerHistoryConfig['digests'],
+		job: DigestRequest,
+		retryJob = job
+	): Promise<DigestAnswer | null> {
+		for (const attempt of [job, retryJob]) {
+			const written = await this.ask(digests, attempt);
+			if (written === null) return null;
+			const digest = stripEchoedDigestFormat(written.answer);
+			if (digest !== null) return { ...written, answer: digest };
 			this.deps.log?.('info', 'Computer History digest answer repeated the prompt, with no digest');
 		}
 		this.lastError = 'The digest writer repeated its instructions instead of writing a digest';
@@ -633,7 +714,7 @@ export class DigestScheduler {
 		footer = ''
 	): Promise<boolean> {
 		const abs = resolveStorePath(this.deps.storeDir, rel);
-		// The agent read untrusted, possibly secret-bearing text: scrub its answer.
+		// The writer read untrusted, possibly secret-bearing text: scrub its answer.
 		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
 		if (footer) parts.push('', footer);
 		const body = [...parts, ''].join('\n');
@@ -653,71 +734,78 @@ export class DigestScheduler {
 		const startedAtSeq = this.cancelSeq;
 		const windowStartIso = new Date(startMs).toISOString();
 		const windowEndIso = new Date(startMs + SEGMENT_MS).toISOString();
-		const prompt = (previousDigestPath: string | null) =>
-			buildDigestPrompt({
-				segmentPath: resolveStorePath(this.deps.storeDir, entry.file),
+		const segmentPath = resolveStorePath(this.deps.storeDir, entry.file);
+		// One request shape for both writers, so the retry below asks the
+		// local model and the agent the same way.
+		const request = (previousDigestPath: string | null): DigestRequest => ({
+			question: buildDigestPrompt({
+				segmentPath,
 				schemaPath: resolveStorePath(this.deps.storeDir, SCHEMA_FILE),
 				entry,
 				windowStartIso,
 				windowEndIso,
 				previousDigestPath,
-			});
+			}),
+			local: {
+				kind: '15m',
+				segmentPath,
+				windowStartIso,
+				windowEndIso,
+				previousDigestPath,
+			},
+		});
 		const previousDigestPath =
 			entry.events >= MIN_EVENTS_FOR_PREVIOUS_DIGEST
 				? await this.previousDigestPath(startMs)
 				: null;
-		let answer = await this.askForDigest(
-			digests.agentId!,
-			prompt(previousDigestPath),
-			prompt(null)
-		);
+		let written = await this.askForDigest(digests, request(previousDigestPath), request(null));
 		const previous =
-			answer !== null && previousDigestPath ? await readDigestSummary(previousDigestPath) : null;
-		if (answer !== null && previous !== null) {
+			written !== null && previousDigestPath ? await readDigestSummary(previousDigestPath) : null;
+		if (written !== null && previous !== null) {
 			const events = await readSegment(this.deps.storeDir, entry.file);
 			const pruned = pruneCarriedThreads(
 				previous,
-				answer,
+				written.answer,
 				events.flatMap(eventSearchFields).join('\n')
 			);
 			if (
-				digestRepeatsPrevious(previous, answer) ||
+				digestRepeatsPrevious(previous, written.answer) ||
 				(pruned.dropped.length > 0 && pruned.threadsLeft === 0)
 			) {
 				this.deps.log?.(
 					'info',
 					`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
 				);
-				answer = await this.askForDigest(digests.agentId!, prompt(null));
+				written = await this.askForDigest(digests, request(null));
 			} else if (pruned.dropped.length > 0) {
 				this.deps.log?.(
 					'info',
 					`Computer History digest for ${windowStartIso} carried ${pruned.dropped.length} thread(s) over from the previous digest with nothing in this window; dropped them`
 				);
-				answer = pruned.summary;
+				written = { ...written, answer: pruned.summary };
 			}
 		}
-		if (answer === null) return;
-		answer = capDigestBullets(answer, MAX_DIGEST_BULLETS).summary;
-		// The consult can take minutes. Re-check right before writing: the user
+		if (written === null) return;
+		const answer = capDigestBullets(written.answer, MAX_DIGEST_BULLETS).summary;
+		// The writer can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may
 		// be gone (retention, clear --all). A digest must never outlive it.
 		const wanted = async () =>
 			!this.stopped &&
 			!this.cancelledSince(startedAtSeq, startMs + SEGMENT_MS) &&
-			(await exists(resolveStorePath(this.deps.storeDir, entry.file)));
+			(await exists(segmentPath));
 		const rel = digestRelativePath(startMs);
-		const written = await this.writeDigest(
+		const saved = await this.writeDigest(
 			rel,
 			wanted,
 			[
 				`# ${SEGMENT_MINUTES}-minute digest ${windowStartIso} - ${windowEndIso}`,
 				'',
-				`Segment: \`${entry.file}\` (${entry.events} events). Written by agent \`${digests.agentId}\`.`,
+				`Segment: \`${entry.file}\` (${entry.events} events). Written by ${written.writtenBy}.`,
 			],
 			answer
 		);
-		if (!written) return;
+		if (!saved) return;
 		this.last15mFile = rel;
 		this.last15mAt = new Date(this.now()).toISOString();
 		this.lastError = null;
@@ -734,7 +822,10 @@ export class DigestScheduler {
 			inputs: (await this.blockDigestPaths(blockStartMs)).map((abs) =>
 				path.relative(this.deps.storeDir, abs).split(path.sep).join('/')
 			),
-			prompt: (digestPaths) => buildRollupPrompt({ digestPaths, blockStartIso, blockEndIso }),
+			request: (digestPaths) => ({
+				question: buildRollupPrompt({ digestPaths, blockStartIso, blockEndIso }),
+				local: { kind: '6h', digestPaths, blockStartIso, blockEndIso },
+			}),
 			heading: `# ${ROLLUP_HOURS}-hour roll-up ${blockStartIso} - ${blockEndIso}`,
 			inputLabel: `${SEGMENT_MINUTES}-minute digest(s)`,
 		});
@@ -753,8 +844,15 @@ export class DigestScheduler {
 			rel,
 			endMs,
 			inputs: await this.dailyInputs(dayStartMs),
-			prompt: (digestPaths) =>
-				buildDailyPrompt({ digestPaths, day: toLocalYmd(dayStartMs), dayStartIso, dayEndIso }),
+			request: (digestPaths) => ({
+				question: buildDailyPrompt({
+					digestPaths,
+					day: toLocalYmd(dayStartMs),
+					dayStartIso,
+					dayEndIso,
+				}),
+				local: { kind: 'day', digestPaths, dayStartIso, dayEndIso },
+			}),
 			heading: `# Daily digest ${dayStartIso} - ${dayEndIso}`,
 			inputLabel: 'digest(s)',
 		});
@@ -766,7 +864,7 @@ export class DigestScheduler {
 	/**
 	 * Write a digest whose inputs are other digests (a roll-up, a daily digest).
 	 * Nothing is written when one exists already, when there is nothing to read,
-	 * or when the span was cleared or an input deleted while the agent worked.
+	 * or when the span was cleared or an input deleted while the writer worked.
 	 */
 	private async digestFromDigests(opts: {
 		rel: string;
@@ -774,7 +872,7 @@ export class DigestScheduler {
 		endMs: number;
 		/** Store-relative paths, in time order. */
 		inputs: string[];
-		prompt: (absolutePaths: string[]) => string;
+		request: (absolutePaths: string[]) => DigestRequest;
 		heading: string;
 		/** What the inputs are called in the provenance line. */
 		inputLabel: string;
@@ -784,25 +882,25 @@ export class DigestScheduler {
 		if (await exists(resolveStorePath(this.deps.storeDir, opts.rel))) return false;
 		const startedAtSeq = this.cancelSeq;
 		const inputPaths = opts.inputs.map((rel) => resolveStorePath(this.deps.storeDir, rel));
-		const answer = await this.askForDigest(digests.agentId!, opts.prompt(inputPaths));
-		if (answer === null) return false;
+		const written = await this.askForDigest(digests, opts.request(inputPaths));
+		if (written === null) return false;
 		const wanted = async () => {
 			if (this.stopped || this.cancelledSince(startedAtSeq, opts.endMs)) return false;
 			for (const input of inputPaths) if (!(await exists(input))) return false;
 			return true;
 		};
-		const written = await this.writeDigest(
+		const saved = await this.writeDigest(
 			opts.rel,
 			wanted,
 			[
 				opts.heading,
 				'',
-				`From ${opts.inputs.length} ${opts.inputLabel}. Written by agent \`${digests.agentId}\`.`,
+				`From ${opts.inputs.length} ${opts.inputLabel}. Written by ${written.writtenBy}.`,
 			],
-			capDigestBullets(answer, MAX_ROLLUP_BULLETS).summary,
+			capDigestBullets(written.answer, MAX_ROLLUP_BULLETS).summary,
 			formatDigestSources(opts.inputs)
 		);
-		if (written) this.lastError = null;
-		return written;
+		if (saved) this.lastError = null;
+		return saved;
 	}
 }

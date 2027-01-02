@@ -1,7 +1,7 @@
 /**
  * Context Ops domain WebSocket message handlers.
  *
- * Handles: merge_context, transfer_context, summarize_context, create_gist.
+ * Handles: merge_context, transfer_context, summarize_context, continuity_preview, create_gist.
  */
 
 import { invokeCallbackReply, type MessageHandlerFn } from './shared';
@@ -54,6 +54,14 @@ export const handleTransferContext: MessageHandlerFn = (ctx, client, message) =>
 export const handleSummarizeContext: MessageHandlerFn = (ctx, client, message) =>
 	handleTabContextOp(ctx, client, message, 'compact');
 
+/**
+ * Handle continuity_preview - the read-only digest of one tab. Its own message,
+ * not a flag on summarize_context: a desktop that predates it must refuse the
+ * message instead of ignoring a flag and starting a compaction.
+ */
+export const handleContinuityPreview: MessageHandlerFn = (ctx, client, message) =>
+	handleTabContextOp(ctx, client, message, 'continuity');
+
 export function handleCreateGist(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -89,8 +97,15 @@ export function handleCreateGist(
 		}
 		agentSessionId = rawAgentSessionId;
 	}
+	// Only a literal `true` publishes past the secret screen. Anything else,
+	// including a string, is a refusal rather than a quiet opt-in.
+	if (message.allowSecrets !== undefined && typeof message.allowSecrets !== 'boolean') {
+		fail('allowSecrets must be a boolean when provided');
+		return;
+	}
 	const description = message.description ?? '';
 	const isPublic = message.isPublic ?? false;
+	const allowSecrets = message.allowSecrets === true;
 
 	invokeCallbackReply({
 		ctx,
@@ -99,7 +114,7 @@ export function handleCreateGist(
 		callbackKey: 'createGist',
 		notConfigured: 'Gist creation not configured',
 		replyType: 'create_gist_result',
-		invoke: (cb) => cb(sessionId, description, isPublic, agentSessionId),
+		invoke: (cb) => cb(sessionId, description, isPublic, agentSessionId, allowSecrets),
 		formatReply: (result) => ({ ...result }),
 		errorMode: 'typed',
 		errorPrefix: 'Failed to create gist',
@@ -110,5 +125,6 @@ export const CONTEXT_OPS_HANDLERS: Record<string, MessageHandlerFn> = {
 	merge_context: handleMergeContext,
 	transfer_context: handleTransferContext,
 	summarize_context: handleSummarizeContext,
+	continuity_preview: handleContinuityPreview,
 	create_gist: handleCreateGist,
 };

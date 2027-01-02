@@ -461,7 +461,8 @@ describe('ssh-command-builder', () => {
 			const remoteCommand = result.args.at(-1)!;
 
 			expect(remoteCommand).not.toContain('/cfg/work');
-			expect(remoteCommand).not.toContain('CLAUDE_CONFIG_DIR');
+			// Never set. The token line may still read the host's own value.
+			expect(remoteCommand).not.toContain('CLAUDE_CONFIG_DIR=');
 			expect(remoteCommand).toContain('CODEX_HOME=');
 			expect(remoteCommand).toContain('/mine');
 			expect(remoteCommand).not.toContain('/srv/codex');
@@ -469,6 +470,25 @@ describe('ssh-command-builder', () => {
 			// The remote record itself is untouched.
 			expect(remote.remoteEnv.CLAUDE_CONFIG_DIR).toBe('/cfg/work');
 		});
+	});
+
+	it('lets a host give a Claude agent its own token, on both launch paths', async () => {
+		const claude = {
+			command: 'claude',
+			args: ['-p'],
+			env: { CLAUDE_CONFIG_DIR: '/h/.claude-work' },
+		};
+		const direct = await buildSshCommand(baseConfig, claude);
+		const script = await buildSshCommandWithStdin(baseConfig, claude);
+		expect(direct.args[direct.args.length - 1]).toContain('.maestro/claude-tokens');
+		// After the exports, and before the agent replaces the shell.
+		const lines = script.stdinScript!.split('\n');
+		const at = lines.findIndex((line) => line.includes('.maestro/claude-tokens'));
+		expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes('CLAUDE_CONFIG_DIR=')));
+		expect(at).toBeLessThan(lines.findIndex((line) => line.startsWith('exec ')));
+
+		const git = await buildSshCommand(baseConfig, { command: 'git', args: ['status'] });
+		expect(git.args.join(' ')).not.toContain('claude-tokens');
 	});
 
 	describe('buildSshCommand', () => {
@@ -1813,9 +1833,9 @@ describe('ssh-command-builder', () => {
 		});
 
 		it('is the wrapper buildSshCommand uses, so an agent spawn and a one-shot probe share one PATH', async () => {
-			const result = await buildSshCommand(baseConfig, { command: 'claude', args: ['--version'] });
+			const result = await buildSshCommand(baseConfig, { command: 'codex', args: ['--version'] });
 			expect(result.args[result.args.length - 1]).toBe(
-				wrapRemoteCommandWithPath(buildRemoteCommand({ command: 'claude', args: ['--version'] }))
+				wrapRemoteCommandWithPath(buildRemoteCommand({ command: 'codex', args: ['--version'] }))
 			);
 		});
 

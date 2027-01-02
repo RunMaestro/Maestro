@@ -7,6 +7,7 @@ import {
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { getCueBoundaryPresetConfig } from '../../../../shared/cue/policy-registry';
 import type { CuePolicyAuditEvent, CueWaiverRecord } from '../../../../shared/cue/policy-contracts';
+import type { CueScreenStatus } from '../../../../shared/cue/screen-status';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 const NOW = 1_760_000_000_000;
@@ -56,6 +57,11 @@ function makeAuditEvent(
 	};
 }
 
+const SCREEN_READY: CueScreenStatus = {
+	injection: { state: 'ready', detail: 'Runs on every installed classifier.' },
+	susFactor: { enabledAgents: 0, required: false, failMode: 'open' },
+};
+
 function makeProps(overrides: Partial<CueSafetyTabProps> = {}): CueSafetyTabProps {
 	const balancedConfig = getCueBoundaryPresetConfig('balanced');
 	return {
@@ -68,6 +74,7 @@ function makeProps(overrides: Partial<CueSafetyTabProps> = {}): CueSafetyTabProp
 			config: balancedConfig,
 			managedPolicyRevision: null,
 		},
+		screenStatus: SCREEN_READY,
 		waivers: [],
 		auditEvents: [],
 		auditNextCursor: null,
@@ -110,6 +117,22 @@ describe('CueSafetyTab', () => {
 	it('shows an override with no expiry as having no time limit', () => {
 		renderTab({ waivers: [makeWaiver({ scope: 'subscription', expiresAt: null })] });
 		expect(screen.getByTestId('waiver-ttl-waiv-1')).toHaveTextContent('No time limit');
+	});
+
+	it('says whether outside events are screened', () => {
+		const { unmount } = renderTab();
+		expect(screen.getByTestId('cue-safety-limit-cards')).toHaveTextContent('Screened');
+		unmount();
+
+		renderTab({
+			screenStatus: {
+				...SCREEN_READY,
+				injection: { state: 'unavailable', detail: 'Prompt Guard 2 is not installed.' },
+			},
+		});
+		const cards = screen.getByTestId('cue-safety-limit-cards');
+		expect(cards).toHaveTextContent('Held for you');
+		expect(cards).toHaveTextContent('Prompt Guard 2 is not installed.');
 	});
 
 	it('renders loading skeleton without faking empty counts', () => {

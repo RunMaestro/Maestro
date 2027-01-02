@@ -78,8 +78,10 @@ export async function duplicateAgent(
 		toolType: input.toolType,
 		cwd: input.cwd,
 		groupId: input.groupId,
+		seedFromGroup: false,
 		background,
 		nudgeMessage: input.nudgeMessage,
+		autoDrive: input.autoDrive,
 		newSessionMessage: input.newSessionMessage,
 		customPath: input.customPath,
 		customArgs: input.customArgs,
@@ -99,6 +101,7 @@ export async function duplicateAgent(
 		retryOnAvailabilityErrors: input.retryOnAvailabilityErrors,
 		retryOnTokenExhaustion: input.retryOnTokenExhaustion,
 		codexAutoResetOnExhaustion: input.codexAutoResetOnExhaustion,
+		codexKeepAlive: input.codexKeepAlive,
 		codexTransport: input.codexTransport,
 		// Duplicate in the New Agent dialog keeps the source's Control Mode.
 		harnessControlMode: input.harnessControlMode,

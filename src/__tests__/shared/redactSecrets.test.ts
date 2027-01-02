@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SCREEN_REDACTION_OPTIONS, passesLuhn, redactSecrets } from '../../shared/redactSecrets';
+import {
+	OUTBOUND_REDACTION_OPTIONS,
+	SCREEN_REDACTION_OPTIONS,
+	passesLuhn,
+	redactSecrets,
+} from '../../shared/redactSecrets';
 
 describe('redactSecrets - typed placeholders', () => {
 	it.each([
@@ -235,6 +240,41 @@ describe('redactSecrets - passwords in prose (prosePasswords)', () => {
 	it('is off by default, so prompts and logs keep their prose', () => {
 		const input = 'The password for all three files is: juniper-meadow-amber59';
 		expect(redactSecrets(input).text).toBe(input);
+	});
+});
+
+describe('redactSecrets - text leaving for another model (OUTBOUND_REDACTION_OPTIONS)', () => {
+	it.each([
+		['a security code', 'CVV: 123', 'CVV: [REDACTED_CARD_DETAIL]'],
+		['an amex code', 'security code is 1234', 'security code is [REDACTED_CARD_DETAIL]'],
+		['an expiry', 'expires 04/2029.', 'expires [REDACTED_CARD_DETAIL].'],
+		['a PIN', 'the PIN is 4821', 'the PIN is [REDACTED_CARD_DETAIL]'],
+		[
+			'a 1Password share link',
+			'card: https://share.1password.com/s#aB3dE6 ok',
+			'card: [REDACTED_SHARE_LINK] ok',
+		],
+		['a Bitwarden Send', '(https://vault.bitwarden.com/#/send/abc/def)', '([REDACTED_SHARE_LINK])'],
+		['a one-time secret', 'https://eu.onetimesecret.com/secret/abc', '[REDACTED_SHARE_LINK]'],
+	])('replaces %s', (_name, input, expected) => {
+		expect(redactSecrets(input, OUTBOUND_REDACTION_OPTIONS)).toEqual({
+			text: expected,
+			redacted: true,
+		});
+	});
+
+	it.each([
+		'The build expires in 30 days',
+		'We pinned version 1234',
+		'See https://1password.com/pricing',
+		'Meeting on 04/29',
+	])('leaves ordinary text alone: %s', (text) => {
+		expect(redactSecrets(text, OUTBOUND_REDACTION_OPTIONS).text).toBe(text);
+	});
+
+	it('changes nothing for a caller that did not ask', () => {
+		const text = 'CVV: 123 https://share.1password.com/s#x';
+		expect(redactSecrets(text, SCREEN_REDACTION_OPTIONS).text).toBe(text);
 	});
 });
 

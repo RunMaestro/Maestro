@@ -228,6 +228,7 @@ describe('Leaderboard IPC Handlers', () => {
 			const delegationTotals = {
 				interactive: { count: 10, durationMs: 300_000 },
 				autoRun: { count: 2, durationMs: 600_000 },
+				autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 				cue: { count: 4, durationMs: 20_000 },
 			};
 
@@ -265,6 +266,7 @@ describe('Leaderboard IPC Handlers', () => {
 				mockGetDelegationTotals.mockReturnValue({
 					interactive: { count: 0, durationMs: 0 },
 					autoRun: { count: 0, durationMs: 0 },
+					autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 					cue: { count: 0, durationMs: 0 },
 				});
 
@@ -329,6 +331,7 @@ describe('Leaderboard IPC Handlers', () => {
 				date: '2026-12-16',
 				interactive: { count: 9, durationMs: 9_000 },
 				autoRun: { count: 2, durationMs: 50_000 },
+				autoDrive: { count: 0, durationMs: 0 },
 				cue: { count: 3, durationMs: 10_000 },
 			};
 
@@ -427,6 +430,39 @@ describe('Leaderboard IPC Handlers', () => {
 					maxSimultaneousQueries: 0,
 					maxQueueDepth: 12,
 				});
+			});
+
+			it('reads the activity weeks once for an hour of submissions', async () => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					mockStatsDb.getTokenTotalsByAgentType.mockReturnValue(tokenRows);
+					mockGetAgentActivityWeeks.mockReturnValue(weeks);
+					mockStatsDb.getActivityCounts.mockReturnValue(counts);
+
+					await submitAndReadBody();
+					await submitAndReadBody();
+					expect(mockGetAgentActivityWeeks).toHaveBeenCalledTimes(1);
+					expect(JSON.parse(mockFetch.mock.calls[1][1].body).activityWeeks).toEqual(weeks);
+
+					vi.setSystemTime(Date.now() + 61 * 60_000);
+					await submitAndReadBody();
+					expect(mockGetAgentActivityWeeks).toHaveBeenCalledTimes(2);
+				} finally {
+					vi.useRealTimers();
+				}
+			});
+
+			it('reads the activity weeks again after a failed read', async () => {
+				mockStatsDb.getTokenTotalsByAgentType.mockReturnValue([]);
+				mockStatsDb.getActivityCounts.mockReturnValue(counts);
+				mockGetAgentActivityWeeks.mockImplementationOnce(() => {
+					throw new Error('stats DB not initialized');
+				});
+				mockGetAgentActivityWeeks.mockReturnValue(weeks);
+
+				await submitAndReadBody();
+				await submitAndReadBody();
+				expect(JSON.parse(mockFetch.mock.calls[1][1].body).activityWeeks).toEqual(weeks);
 			});
 
 			it('omits a group that holds nothing and keeps the rest', async () => {

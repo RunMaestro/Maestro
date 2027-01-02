@@ -97,4 +97,21 @@ describe('remarkStripHtmlComments', () => {
 		expect(pill).toHaveTextContent('Pauses here');
 		expect(container.textContent).not.toContain('reminders:edit-boundary');
 	});
+
+	it('fills the row with a standalone gate, and keeps task gates and model hints compact', () => {
+		renderMarkdown(
+			[
+				'<!-- MAESTRO:HITL reason="Watch the clip" -->',
+				'',
+				'<!-- MAESTRO:MODEL tier="high" -->',
+				'',
+				'- [ ] Publish it <!-- MAESTRO:HITL reason="Use your login" -->',
+			].join('\n'),
+			[...REMARK_GFM_PLUGINS, remarkMaestroMarkers, remarkStripHtmlComments]
+		);
+		const [standalone, inTask] = screen.getAllByTestId('maestro-marker-hitl');
+		expect(standalone.style.display).toBe('flex');
+		expect(inTask.style.display).toBe('inline-flex');
+		expect(screen.getByTestId('maestro-marker-model').style.display).toBe('inline-flex');
+	});
 });

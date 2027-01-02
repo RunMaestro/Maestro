@@ -1,5 +1,6 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { Wand2 } from 'lucide-react';
+import { useMotionClock } from '../../hooks/ui/useMotionClock';
 
 interface WizardIndicatorProps {
 	/** True when the inline wizard is active on at least one tab of this agent. */
@@ -26,6 +27,9 @@ export const WizardIndicator = memo(function WizardIndicator({
 	active,
 	generatingDocs,
 }: WizardIndicatorProps) {
+	const wrapperRef = useRef<HTMLSpanElement>(null);
+	useMotionClock(wrapperRef, active && generatingDocs);
+
 	if (!active) return null;
 
 	const tooltip = generatingDocs
@@ -33,7 +37,7 @@ export const WizardIndicator = memo(function WizardIndicator({
 		: 'Wizard active (dialog mode)';
 
 	return (
-		<span className="shrink-0 flex items-center" title={tooltip}>
+		<span ref={wrapperRef} className="shrink-0 flex items-center" title={tooltip}>
 			<Wand2
 				className={`w-3 h-3${generatingDocs ? ' wand-sparkle-active' : ''}`}
 				style={WAND_STYLE}

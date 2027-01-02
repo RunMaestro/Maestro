@@ -110,6 +110,48 @@ const VALID_SEVERITIES: ReadonlySet<string> = new Set<NarrativeItemSeverity>([
 	'critical',
 ]);
 
+/**
+ * The narrative as a JSON Schema, for a source that can be held to one (a
+ * local model's grammar, an endpoint's structured output). It is the shape
+ * {@link parseDirectorNotesNarrative} accepts, with `agent` required because
+ * the prompt asks for it on every item. The parser still runs on the reply: a
+ * schema keeps the shape, not the content.
+ */
+export const DIRECTOR_NOTES_NARRATIVE_JSON_SCHEMA: Readonly<Record<string, unknown>> =
+	Object.freeze({
+		type: 'object',
+		properties: {
+			version: { type: 'integer', enum: [1] },
+			sections: {
+				type: 'array',
+				items: {
+					type: 'object',
+					properties: {
+						kind: { type: 'string', enum: [...VALID_KINDS] },
+						title: { type: 'string' },
+						items: {
+							type: 'array',
+							items: {
+								type: 'object',
+								properties: {
+									text: { type: 'string' },
+									severity: { type: 'string', enum: [...VALID_SEVERITIES] },
+									agent: { type: 'string' },
+								},
+								required: ['text', 'agent'],
+								additionalProperties: false,
+							},
+						},
+					},
+					required: ['kind', 'title', 'items'],
+					additionalProperties: false,
+				},
+			},
+		},
+		required: ['version', 'sections'],
+		additionalProperties: false,
+	});
+
 /** Narrow an unknown value to a plain (non-array, non-null) object. */
 /**
  * Validate a single item object. Returns the typed item on success, or an error

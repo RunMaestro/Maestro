@@ -33,6 +33,8 @@ export const DEFAULT_TRIGGER_LABELS: Record<CueEventType, string> = {
 	'cli.trigger': 'CLI Trigger',
 	'presence.return': 'User Returns',
 	'presence.leave': 'User Leaves',
+	'power.battery': 'On Battery',
+	'power.ac': 'Plugged In',
 	'system.wake': 'Computer Wakes',
 	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',

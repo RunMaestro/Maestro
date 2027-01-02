@@ -413,7 +413,7 @@ function refreshFirstUse(): Promise<number | undefined> {
 // ============================================================================
 
 /** One transcript file, fingerprinted for the incremental scan. */
-interface SessionFileInfo {
+export interface SessionFileInfo {
 	filePath: string;
 	sessionKey: string;
 	mtimeMs: number;
@@ -535,6 +535,11 @@ async function discoverClaudeSessionFiles(roots: readonly string[]): Promise<Ses
 		candidates.push(...listings.flat());
 	}
 	return statSessionFiles(candidates);
+}
+
+/** Every Claude Code transcript on this machine, all accounts, without subagents' own files. */
+export async function listClaudeTranscripts(): Promise<SessionFileInfo[]> {
+	return discoverClaudeSessionFiles(await transcriptRoots('claude-code'));
 }
 
 /**

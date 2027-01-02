@@ -50,6 +50,10 @@ import {
 import { startRuntimeHost, type RunningHost } from '../services/runtime-host';
 import { writeSettingValueIn } from '../services/storage';
 import {
+	HOST_AUTO_DRIVE_SETTING_KEY,
+	readHostAutoDrive,
+} from '../../shared/maestro-lib/runtime/auto-drive';
+import {
 	HOST_PIANOLA_SETTING_KEY,
 	readHostPianola,
 } from '../../shared/maestro-lib/runtime/pianola';
@@ -531,6 +535,9 @@ export function formatHostStatus(report: HostStatusReport): string {
 		`Clients: ${report.clients}`,
 		`Work: ${describeWork(report.work)}`,
 		`Cue: ${describeCue(report.cue)}`,
+		...(report.autoDrive !== undefined
+			? [`Auto Drive: ${report.autoDrive ? 'on (this host answers)' : 'off'}`]
+			: []),
 		...(report.preventingSleep ? ['Sleep: prevented while work is in flight (caffeinate)'] : []),
 	].join('\n');
 }
@@ -583,6 +590,42 @@ export async function hostStatus(
 		warnLinger(options, linger);
 		process.exitCode = ExitCode.NotRunning;
 	}
+}
+
+// ---------------------------------------------------------------------------
+// auto-drive
+// ---------------------------------------------------------------------------
+
+/**
+ * Read or set whether the host on this data directory answers the finished turns of its agents that
+ * have Auto Drive on. A running host follows the change at once; one that is not running reads it
+ * when it starts.
+ */
+export async function hostAutoDrive(
+	state: string | undefined,
+	options: HostCommandOptions
+): Promise<void> {
+	if (state !== undefined && state !== 'on' && state !== 'off') {
+		fail(options, `"${state}" is not a state. Use on or off.`, ExitCode.InvalidUsage);
+		return;
+	}
+	const { settingsFile } = resolveHostPaths(options);
+	if (state !== undefined) {
+		try {
+			writeSettingValueIn(path.dirname(settingsFile), HOST_AUTO_DRIVE_SETTING_KEY, state === 'on');
+		} catch (error) {
+			fail(options, `The setting was not written: ${errorText(error)}`);
+			return;
+		}
+	}
+	const enabled = readHostAutoDrive(settingsFile);
+	say(
+		options,
+		{ enabled },
+		enabled
+			? 'Auto Drive on this host is on: it answers the finished turns of agents that have Auto Drive on.'
+			: 'Auto Drive on this host is off: finished turns wait for a connected desktop, or for you.'
+	);
 }
 
 // ---------------------------------------------------------------------------

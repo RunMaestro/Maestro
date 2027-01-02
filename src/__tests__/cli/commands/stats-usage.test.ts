@@ -114,6 +114,7 @@ describe('stats usage verbs', () => {
 					totals: {
 						interactive: slice(10, 60_000),
 						autoRun: slice(2, 120_000),
+						autoDrive: { ...slice(3, 30_000), tokens: 0 },
 						cue: slice(1, 0),
 					},
 					percent: 66.6,
@@ -122,12 +123,14 @@ describe('stats usage verbs', () => {
 							date: '2026-11-08',
 							interactive: slice(0, 0),
 							autoRun: slice(0, 0),
+							autoDrive: slice(0, 0),
 							cue: slice(0, 0),
 						},
 						{
 							date: '2026-11-13',
 							interactive: slice(10, 60_000),
 							autoRun: slice(2, 120_000),
+							autoDrive: slice(3, 30_000),
 							cue: slice(1, 0),
 						},
 					],
@@ -141,7 +144,7 @@ describe('stats usage verbs', () => {
 			);
 			const text = output();
 			expect(text).toContain('Delegated:       67% of tracked time');
-			expect(text).toContain('Nov 13, 2026: 10 interactive / 2 Auto Run / 1 Cue');
+			expect(text).toContain('Nov 13, 2026: 10 interactive, 2 Auto Run, 3 Auto Drive, 1 Cue');
 			expect(text).not.toContain('Nov 8, 2026:');
 		});
 
@@ -149,13 +152,18 @@ describe('stats usage verbs', () => {
 			const send = replyWith({});
 			await expect(statsDelegation({ range: 'fortnight', json: true })).rejects.toThrow('exit');
 			expect(send).not.toHaveBeenCalled();
-			expect(String(spies.consoleErrorSpy.mock.calls[0][0])).toContain('Invalid range');
+			// failCommand: a --json failure is one JSON line on stdout.
+			expect(JSON.parse(output())).toMatchObject({
+				success: false,
+				error: expect.stringContaining('Invalid range'),
+			});
 		});
 
 		it('fails on an error frame instead of printing an empty result', async () => {
 			replyWith({ type: 'error', message: 'Database not initialized' });
 			await expect(statsDelegation({ json: true })).rejects.toThrow('exit');
-			expect(JSON.parse(String(spies.consoleErrorSpy.mock.calls[0][0]))).toEqual({
+			expect(JSON.parse(output())).toEqual({
+				success: false,
 				error: 'Database not initialized',
 			});
 		});
@@ -164,9 +172,10 @@ describe('stats usage verbs', () => {
 	describe('stats-cue', () => {
 		it('forwards trigger exclusions and prints totals and breakdowns', async () => {
 			const totals = {
-				occurrences: 5,
+				occurrences: 7,
 				successCount: 4,
 				failureCount: 1,
+				refusedCount: 2,
 				totalDurationMs: 300_000,
 				totalInputTokens: 1000,
 				totalOutputTokens: 2000,
@@ -204,9 +213,9 @@ describe('stats usage verbs', () => {
 				120_000
 			);
 			const text = output();
-			expect(text).toContain('Runs:            5 (4 ok / 1 failed)');
+			expect(text).toContain('Runs:            7 (4 ok / 1 failed / 2 refused)');
 			expect(text).toContain('Cost:            $1.50');
-			expect(text).toContain('Nightly: 5 runs');
+			expect(text).toContain('Nightly: 7 runs');
 			expect(text).toContain('Excluded:        time.heartbeat');
 			expect(text).toContain('Note: Codex sessions report partial token coverage');
 			expect(text).toContain('Note: Cue stats start Dec 10, 2026');
@@ -319,6 +328,18 @@ describe('stats usage verbs', () => {
 						resilienceEvents: 1,
 						resilienceRecovered: 1,
 						resilienceRetries: 4,
+						autoDrive: {
+							turns: 40,
+							sent: 12,
+							agentsAnswered: 3,
+							noQuestion: 10,
+							leftForUser: 17,
+							held: 2,
+							limited: 0,
+							unavailable: 1,
+							needed: 30,
+							answerRate: 40,
+						},
 						shortcutPresses: 42,
 					},
 					byShortcut: [{ shortcutId: 'toggleSidebar', count: 9 }],
@@ -330,6 +351,7 @@ describe('stats usage verbs', () => {
 							autoRunTasksCompleted: 8,
 							wizardRuns: 0,
 							resilienceEvents: 0,
+							autoDriveSent: 12,
 							shortcutPresses: 0,
 						},
 					],
@@ -343,6 +365,9 @@ describe('stats usage verbs', () => {
 			expect(text).toContain('Most used shortcuts: toggleSidebar 9');
 			expect(text).toContain('Agent turns by hour: 9 AM 5');
 			expect(text).toContain('Resilience:      1 outages (1 recovered), 4 retries');
+			expect(text).toContain(
+				'Auto Drive:      12 messages sent, 40% of 30 turns that may need an answer (17 left for you, 1 not checked)'
+			);
 			expect(text).toContain('Shortcuts:       42 presses');
 			expect(text).toContain('Nov 12, 2026: 3 Auto Runs');
 		});

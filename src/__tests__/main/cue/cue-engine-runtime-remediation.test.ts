@@ -44,11 +44,11 @@ import {
 	buildCueTemplateContext,
 	buildCueEnvVars,
 } from '../../../main/cue/cue-template-context-builder';
+import { alignWebhookPayloadToSusFactorBudget } from '../../../main/cue/cue-susfactor';
 import {
 	extractWebhookScorableText,
-	alignWebhookPayloadToSusFactorBudget,
 	renderWebhookBodyText,
-} from '../../../main/cue/cue-susfactor';
+} from '../../../shared/cue/outside-text';
 import {
 	createCueNotifyWebhook,
 	parseNotifyWebhookUrl,

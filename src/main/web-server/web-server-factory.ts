@@ -4,6 +4,8 @@ import type { ConfirmQueueItem, ReleaseQueueItem } from '../stores/queue-item-re
  * Extracted from main/index.ts for better modularity.
  */
 
+import type { CueBatteryList } from '../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../shared/cue/trigger-origin';
 import { randomUUID } from 'crypto';
 import { BrowserWindow } from 'electron';
 import { WebServer, type WebServerOptions } from './WebServer';
@@ -17,6 +19,16 @@ import type { ProcessManager } from '../process-manager';
 import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
 import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
+import type { CueGateSetting, CueGateWriteResult } from '../../shared/cue/gate';
+import type {
+	CueBatteryStatus,
+	CueOnBattery,
+	CueOnBatteryWriteResult,
+} from '../../shared/cue/battery-hold';
+import type {
+	CueInjectionScreenSetting,
+	CueInjectionScreenWriteResult,
+} from '../../shared/cue/injection-screen';
 import type { CueEngine } from '../cue/cue-engine';
 import type { CueSubscriptionTriggerStat } from '../cue/cue-db';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
@@ -39,6 +51,7 @@ import { registerSessionCrudCallbacks } from './callbacks/sessionCrudCallbacks';
 import { registerGroupCrudCallbacks } from './callbacks/groupCrudCallbacks';
 import { registerWindowCommandCallbacks } from './callbacks/windowCommandCallbacks';
 import { registerThroughputGaugeCallbacks } from './callbacks/throughputGaugeCallbacks';
+import { registerNavigateCallbacks } from './callbacks/navigateCallbacks';
 import { registerGitCallbacks } from './callbacks/gitCallbacks';
 import { registerGroupChatCallbacks } from './callbacks/groupChatCallbacks';
 import { registerDirectorNotesCallbacks } from './callbacks/directorNotesCallbacks';
@@ -95,10 +108,17 @@ export interface WebServerFactoryDependencies {
 	triggerCueSubscription?: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => boolean;
-	/** Direct CUE engine status (enabled + leaseBlockedReason) - bypasses renderer IPC round-trip. */
-	getCueStatus?: () => { enabled: boolean; leaseBlockedReason: string | null };
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => CueTriggerOutcome;
+	/** What every subscription does on battery, for `maestro-cli cue battery`. Null when the engine is off. */
+	getCueBattery?: () => CueBatteryList | null;
+	/** Direct CUE engine status (enabled, leaseBlockedReason, battery hold) - bypasses renderer IPC round-trip. */
+	getCueStatus?: () => {
+		enabled: boolean;
+		leaseBlockedReason: string | null;
+		battery: CueBatteryStatus | null;
+	};
 	/** Direct CUE graph-data snapshot - bypasses renderer IPC round-trip.
 	 *  Required by `setGetCueSubscriptionsCallback` to answer the CLI's
 	 *  `get_cue_subscriptions` message in-process instead of forwarding it
@@ -114,6 +134,21 @@ export interface WebServerFactoryDependencies {
 	 *  per-`projectRoot` writes via a promise chain to keep concurrent
 	 *  toggles from clobbering each other. */
 	setCueSubscriptionEnabled?: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
+	/** Set (`gate` present) or remove (`null`) a Cue subscription's gate. */
+	setCueSubscriptionGate?: (
+		subscriptionId: string,
+		gate: CueGateSetting | null
+	) => Promise<CueGateWriteResult>;
+	/** Set a Cue subscription's prompt-injection screen (mode and threshold). */
+	setCueSubscriptionInjectionScreen?: (
+		subscriptionId: string,
+		setting: CueInjectionScreenSetting
+	) => Promise<CueInjectionScreenWriteResult>;
+	/** Set or remove whether a Cue subscription waits for power. */
+	setCueSubscriptionOnBattery?: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	/** Direct CUE activity-log snapshot - bypasses renderer IPC round-trip.
 	 *  Used by `setGetCueActivityCallback` (web UI's activity dashboard).
 	 *  Same dead-bridge fix as `getCueGraphData`. */
@@ -203,7 +238,7 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 		// that is needed is telling every window to redraw the new address -
 		// no restart, no token rotation, and any phone already connected over
 		// the old address just reconnects. Broadcast rather than main-window
-		// only: each window draws its own Left Bar with its own LIVE panel.
+		// only: each window draws its own Left Bar with its own Remote Control modal.
 		server.setOnLocalAddressChanged((url) => {
 			logger.info(`Local network address changed, new web URL: ${url}`, 'WebServerFactory');
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -235,6 +270,7 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 		registerGroupCrudCallbacks(server, deps);
 		registerWindowCommandCallbacks(server, deps);
 		registerThroughputGaugeCallbacks(server, deps);
+		registerNavigateCallbacks(server, deps);
 
 		registerGitCallbacks(server, deps);
 

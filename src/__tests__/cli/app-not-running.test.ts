@@ -167,6 +167,13 @@ import {
 	dataviewUntrust,
 } from '../../cli/commands/dataview';
 import {
+	sketchExport,
+	sketchList,
+	sketchNew,
+	sketchOpen,
+	sketchRead,
+} from '../../cli/commands/sketch';
+import {
 	sqliteCount,
 	sqliteInfo,
 	sqliteQuery,
@@ -391,6 +398,14 @@ const rows: Row[] = [
 	{ name: 'dataview trust', run: (json) => dataviewTrust('/vault', j(json)) },
 	{ name: 'dataview untrust', run: (json) => dataviewUntrust('/vault', j(json)) },
 	{ name: 'dataview trusted', run: (json) => dataviewTrusted(j(json)) },
+	{ name: 'sketch new', run: (json) => sketchNew({ agent: 'agent-1', json }) },
+	{ name: 'sketch list', run: (json) => sketchList(j(json)) },
+	{ name: 'sketch open', run: (json) => sketchOpen('sketch-1', j(json)) },
+	{ name: 'sketch read', run: (json) => sketchRead('sketch-1', j(json)) },
+	{
+		name: 'sketch export',
+		run: (json) => sketchExport('sketch-1', { format: 'json', output: 'board.json', json }),
+	},
 	{ name: 'sqlite info', run: (json) => sqliteInfo('/data/app.db', j(json)) },
 	{ name: 'sqlite tables', run: (json) => sqliteTables('/data/app.db', j(json)) },
 	{ name: 'sqlite schema', run: (json) => sqliteSchema('/data/app.db', 'users', j(json)) },
@@ -403,7 +418,7 @@ const rows: Row[] = [
 		run: (json) => goalRun('agent-1', 'Ship it', { visible: true, json }),
 		jsonlMessage: true,
 	},
-	{ name: 'status', run: () => status(), humanOnly: true, humanOnStdout: true },
+	{ name: 'status', run: () => status(), humanOnly: true },
 	{
 		name: 'pianola supervise scope',
 		run: () =>

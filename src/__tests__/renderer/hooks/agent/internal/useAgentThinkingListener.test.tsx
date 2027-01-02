@@ -16,7 +16,9 @@ vi.mock('../../../../../renderer/stores/retryStore', async (importOriginal) => (
 	noteRetryProgress: vi.fn(),
 }));
 
-let handler: ((sessionId: string, content: string) => void) | undefined;
+let handler:
+	| ((sessionId: string, content: string, answer?: boolean, retryNotice?: boolean) => void)
+	| undefined;
 const mockUnsubscribe = vi.fn();
 
 const mockProcess = {
@@ -59,6 +61,23 @@ describe('useAgentThinkingListener', () => {
 		handler!('sess-1-ai-tab-1', 'Working on it');
 
 		expect(noteRetryProgress).toHaveBeenCalledWith('sess-1', 'tab-1');
+	});
+
+	// Each failed resend printed "Reconnecting..." first, so every outage read as recovered and the
+	// retry delay never grew past its first step.
+	it('shows a reconnect notice without reporting it as model output', () => {
+		const tab = createMockAITab({ id: 'tab-1', showThinking: 'on' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab] });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		handler!('sess-1-ai-tab-1', 'Reconnecting... 2/5', false, true);
+		flushThinkingTimer();
+
+		expect(noteRetryProgress).not.toHaveBeenCalled();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].logs[0].text).toBe(
+			'Reconnecting... 2/5'
+		);
 	});
 
 	it('subscribes once and unsubscribes on unmount', () => {

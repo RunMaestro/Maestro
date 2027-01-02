@@ -15,13 +15,23 @@ import type { SessionMessagesResult, SessionReadOptions } from '../../main/agent
 import { canonicalJson } from '../../shared/canonicalJson';
 import { redactSecrets } from '../../shared/redactSecrets';
 import { matchesNativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
+import { GROK_CONTEXT_PROVENANCE_ID } from '../../shared/injectedContext';
 import { countTokens, estimateTokens } from './tokenCounter';
 import { calculateContextTokens } from './contextUsage';
 import { logger } from './logger';
+import { projectTabProvider, resolveTabNativeProvider } from './providerTabSessions';
 
-// Marks a text projection so shared formatters keep its provenance and tool
-// evidence. It conveys no native ownership or permission to resume/migrate.
-const GROK_CONTEXT_PROVENANCE_ID = 'grok-context-provenance';
+// The plain-text builders both hosts use; re-exported for the renderer's context tools.
+export {
+	buildInjectedContext,
+	describeOmissions,
+	formatLogsForContextInjection,
+	MAX_CONTEXT_TOKENS_WARNING,
+	resolveInjectionBudget,
+	type ContextInjectionOptions,
+	type ContextInjectionResult,
+	type InjectionBudget,
+} from '../../shared/injectedContext';
 
 /**
  * Extract context from an AI tab's conversation logs.
@@ -43,20 +53,21 @@ export function extractTabContext(
 	sessionName: string,
 	session: Session
 ): ContextSource {
+	const native = projectTabProvider(session, tab, resolveTabNativeProvider(tab, session));
 	// Build a display name that includes both session and tab info
-	const tabDisplayName = tab.name || (tab.agentSessionId?.slice(0, 8) ?? 'New Tab');
+	const tabDisplayName = tab.name || (native.tab?.agentSessionId?.slice(0, 8) ?? 'New Tab');
 	const displayName = `${sessionName} / ${tabDisplayName}`;
 
 	return {
 		type: 'tab',
 		sessionId: session.id,
 		tabId: tab.id,
-		agentSessionId: tab.agentSessionId ?? undefined,
+		agentSessionId: native.tab?.agentSessionId ?? undefined,
 		projectRoot: session.projectRoot,
 		name: displayName,
 		logs: [...tab.logs], // Shallow copy to prevent mutations
-		usageStats: tab.usageStats ? { ...tab.usageStats } : undefined,
-		agentType: session.toolType,
+		usageStats: native.tab?.usageStats ? { ...native.tab.usageStats } : undefined,
+		agentType: native.agent.toolType,
 	};
 }
 
@@ -214,6 +225,7 @@ export async function extractStoredSessionContext(
 			timestamp: new Date(msg.timestamp).getTime(),
 			source: mapRoleToSource(msg.role || msg.type),
 			text: msg.content,
+			turnProvider: agentId,
 		}));
 
 		// Build display name from first user message or session ID
@@ -776,156 +788,6 @@ function findPartialDuplicates(contexts: ContextSource[]): {
  */
 export function calculateTotalTokens(contexts: ContextSource[]): number {
 	return contexts.reduce((total, context) => total + estimateTokenCount(context), 0);
-}
-
-/** Options for {@link formatLogsForContextInjection}. */
-export interface ContextInjectionOptions {
-	/** Provider that produced the logs; Grok text is redacted like its export. */
-	sourceAgentType?: ToolType;
-	/** Include visible reasoning entries (default false: the visibility policy omits them). */
-	includeThinking?: boolean;
-	/**
-	 * Token budget for the formatted context. 0 or absent means unbounded.
-	 * Oldest whole entries are dropped first so the newest turns survive.
-	 */
-	maxTokens?: number;
-}
-
-/** Result of {@link formatLogsForContextInjection}. */
-export interface ContextInjectionResult {
-	/** Formatted conversation, or '' when nothing survives. */
-	text: string;
-	/** Entries carried, in source order. */
-	includedEntries: number;
-	/** Maestro notices, agent errors and stderr left out of the conversation. */
-	omittedNotices: number;
-	/** Reasoning entries left out by the visibility policy. */
-	omittedThinking: number;
-	/** Oldest entries dropped to fit `maxTokens`. */
-	omittedForBudget: number;
-	/** Image attachments named but not carried (images are not text). */
-	omittedImages: number;
-	/** Estimated tokens of `text`, from its characters (never from usage totals). */
-	estimatedTokens: number;
-}
-
-const INJECTED_TOOL_OUTPUT_MAX_CHARS = 2000;
-
-function describeInjectedTool(log: LogEntry): string {
-	const state = log.metadata?.toolState;
-	const status = state?.status ? `, ${state.status}` : '';
-	const lines = [`Tool call${status} (historical; it does not run again): ${log.text.trim()}`];
-	const output = state?.output;
-	if (typeof output === 'string' && output.trim()) {
-		const trimmed = output.trim();
-		lines.push(
-			trimmed.length > INJECTED_TOOL_OUTPUT_MAX_CHARS
-				? `Result (truncated): ${trimmed.slice(0, INJECTED_TOOL_OUTPUT_MAX_CHARS)}...`
-				: `Result: ${trimmed}`
-		);
-	}
-	return lines.join('\n');
-}
-
-/**
- * Format a tab's logs as conversation context for ANOTHER agent's prompt (the
- * merge-into-tab path).
- *
- * - Keeps source order; never re-sorts by timestamp (unknown timestamps are NaN).
- * - Keeps user prose, assistant prose and tool calls distinct instead of
- *   labelling everything that is not the user "Assistant".
- * - Leaves Maestro notices (`system`, `error`, `stderr`) out of the
- *   conversation, except a stored Grok export's provenance disclosure.
- * - Omits reasoning unless `includeThinking` is set.
- * - Names attached images by count; their bytes are not carried in text.
- * - Bounds the result to `maxTokens`, dropping the oldest entries first and
- *   saying so, so a long conversation cannot overflow the target's window.
- */
-export function formatLogsForContextInjection(
-	logs: LogEntry[],
-	options: ContextInjectionOptions = {}
-): ContextInjectionResult {
-	const { includeThinking = false, maxTokens = 0, sourceAgentType } = options;
-	let omittedNotices = 0;
-	let omittedThinking = 0;
-	let omittedImages = 0;
-	const blocks: string[] = [];
-
-	for (const log of logs) {
-		if (!log.text || !log.text.trim()) continue;
-		let block: string | null = null;
-		switch (log.source) {
-			case 'user':
-				block = `User: ${log.text}`;
-				break;
-			case 'ai':
-			case 'stdout':
-				block = `Assistant: ${log.text}`;
-				break;
-			case 'tool':
-				block = describeInjectedTool(log);
-				break;
-			case 'thinking':
-				if (includeThinking) block = `Assistant reasoning (visible text): ${log.text}`;
-				else omittedThinking++;
-				break;
-			case 'system':
-				if (log.id === GROK_CONTEXT_PROVENANCE_ID) block = `Provenance: ${log.text}`;
-				else omittedNotices++;
-				break;
-			default:
-				// error, stderr and any future notice kind: Maestro's, not the conversation's.
-				omittedNotices++;
-		}
-		if (block === null) continue;
-		const imageCount = log.images?.length ?? 0;
-		if (imageCount > 0) {
-			omittedImages += imageCount;
-			block += `\n[${imageCount} attached image(s) not carried over; re-attach them to share their content]`;
-		}
-		blocks.push(block);
-	}
-
-	let kept = blocks;
-	let omittedForBudget = 0;
-	if (maxTokens > 0) {
-		let used = 0;
-		let start = blocks.length;
-		while (start > 0) {
-			const cost = estimateTokens(blocks[start - 1]) + 1;
-			if (used + cost > maxTokens) break;
-			used += cost;
-			start--;
-		}
-		if (start === blocks.length && blocks.length > 0) {
-			// The newest entry alone exceeds the budget: keep its head, marked.
-			const newest = blocks[blocks.length - 1];
-			const chars = Math.max(0, maxTokens * 4 - 64);
-			kept = [`${newest.slice(0, chars)}\n[Entry truncated to fit the target's context budget]`];
-			omittedForBudget = blocks.length - 1;
-		} else {
-			kept = blocks.slice(start);
-			omittedForBudget = start;
-		}
-		if (omittedForBudget > 0) {
-			kept = [
-				`[${omittedForBudget} earlier entr${omittedForBudget === 1 ? 'y' : 'ies'} omitted to fit the target's context budget]`,
-				...kept,
-			];
-		}
-	}
-
-	let text = kept.join('\n\n');
-	if (sourceAgentType === 'grok') text = redactSecrets(text).text;
-	return {
-		text,
-		includedEntries: blocks.length - omittedForBudget,
-		omittedNotices,
-		omittedThinking,
-		omittedForBudget,
-		omittedImages,
-		estimatedTokens: estimateTokens(text),
-	};
 }
 
 export interface FormatLogsOptions {

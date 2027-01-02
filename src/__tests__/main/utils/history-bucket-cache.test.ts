@@ -119,8 +119,22 @@ describe('buildBucketAggregate', () => {
 		expect(result.buckets.reduce((acc, b) => acc + b.auto, 0)).toBe(1);
 	});
 
+	it('counts RELAY entries inside the window, and none outside it', () => {
+		const end = 2_000_000;
+		const entries: HistoryEntry[] = [
+			makeEntry({ id: '1', type: 'RELAY', timestamp: end - 1_000 }),
+			makeEntry({ id: '2', type: 'RELAY', timestamp: end - 50_000 }),
+			makeEntry({ id: '3', type: 'USER', timestamp: end - 500 }),
+		];
+		expect(buildBucketAggregate(entries, 4).relayCount).toBe(2);
+		const windowed = buildBucketAggregate(entries, 4, { lookbackMs: 10_000, endTime: end });
+		expect(windowed.relayCount).toBe(1);
+		expect(windowed.userCount).toBe(1);
+	});
+
 	it('zero-fills the agent series when there are no entries', () => {
 		const result = buildBucketAggregate([], 3);
+		expect(result.relayCount).toBe(0);
 		expect(result.agentCount).toBe(0);
 		expect(result.buckets.every((b) => b.agent === 0)).toBe(true);
 	});
@@ -387,6 +401,7 @@ describe('HistoryBucketCache', () => {
 		userCount: 2,
 		cueCount: 3,
 		agentCount: 4,
+		relayCount: 5,
 		hostCounts: { [LOCAL_HOST_AGG_KEY]: 6 },
 		computedAt: Date.now(),
 	});
@@ -403,6 +418,7 @@ describe('HistoryBucketCache', () => {
 		expect(hit?.buckets[2].cue).toBe(3);
 		// The AGENT series must survive the disk round-trip, not just the in-memory copy.
 		expect(hit?.agentCount).toBe(4);
+		expect(hit?.relayCount).toBe(5);
 		expect(hit?.buckets[2].agent).toBe(4);
 		expect(hit?.hostCounts).toEqual({ [LOCAL_HOST_AGG_KEY]: 6 });
 	});
@@ -499,6 +515,7 @@ describe('aggregateToGraphData', () => {
 			userCount: 1,
 			cueCount: agg.cueCount,
 			agentCount: agg.agentCount,
+			relayCount: agg.relayCount,
 			hostCounts: { laptop: 1, [LOCAL_HOST_AGG_KEY]: 1 },
 			cached: true,
 		});

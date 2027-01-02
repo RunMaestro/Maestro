@@ -42,6 +42,8 @@ import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { ThroughputGaugeDockedPill } from '../ThroughputGauge/ThroughputGaugeDockedPill';
 import { isImeComposing } from '../../utils/ime';
 import { NotificationCenter } from '../NotificationCenter';
+import { CueDecisionIndicator } from './CueDecisionIndicator';
+import { useCueDecisionCount } from '../../hooks/cue/useCueDecisionCount';
 import {
 	subscribeSidebarReveal,
 	getSidebarRevealToken,
@@ -49,7 +51,12 @@ import {
 	clearLeftBarPointerInput,
 	takeLeftBarPointerInput,
 } from '../../utils/sidebarReveal';
-import { useMediaPlaybackStore, selectNowPlayingVisible } from '../../stores/mediaPlaybackStore';
+import {
+	selectActiveMediaItem,
+	selectNowPlayingVisible,
+	useMediaPlaybackStore,
+} from '../../stores/mediaPlaybackStore';
+import { VoiceDock } from '../ACappella/VoiceDock';
 import {
 	selectThroughputGaugeDocked,
 	useThroughputGaugeStore,
@@ -66,7 +73,6 @@ import { getConnectingColor } from '../../utils/theme';
 import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
-import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
@@ -89,7 +95,7 @@ import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
-import { modalOpener, useModalStore } from '../../stores/modalStore';
+import { getModalActions, modalOpener, useModalStore } from '../../stores/modalStore';
 import { openCommandPalette } from '../../services/commandPalette';
 import { SessionContextMenu } from './SessionContextMenu';
 import { StudioSessionMenu, type StudioSessionMenuProps } from './StudioSessionMenu';
@@ -157,9 +163,6 @@ import {
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
-const LiveOverlayPanel = lazy(() =>
-	import('./LiveOverlayPanel').then((m) => ({ default: m.LiveOverlayPanel }))
-);
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
@@ -182,8 +185,8 @@ import type { MirroredPeer } from '../../../shared/maestro-lib/client/peer-mirro
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
-import { useHeaderTextDelta } from '../../hooks/ui/useHeaderTextDelta';
 import { Wordmark } from '../ui/Wordmark';
+import { useSidebarHeaderForm } from './useSidebarHeaderForm';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import { usePluginGroupings } from '../../hooks/usePluginGroupings';
 import { buildVirtualGrouping } from '../../utils/pluginGroupings';
@@ -212,83 +215,22 @@ import {
 	starredSectionPassesUnreadFilter,
 } from '../../utils/sidebarMembership';
 
-/**
- * Sidebar widths at which the header's two pills can afford their text labels.
- *
- * The header row neither wraps nor scrolls, so every element in it earns its
- * width or drops its text. Both pills shed their label the same way; the
- * now-playing one needs more room because it sits further right and carries
- * more chrome (two buttons and a divider, none of which are ever dropped -
- * they are the whole transport a minimized player has). Its tooltip names the
- * file at any width.
- */
-/**
- * All of these are measured against the BASELINE font - Roboto Mono at a 14px
- * root, which is what Maestro always rendered in before the interface font
- * became a setting. They are corrected for the font actually in use by
- * `useHeaderTextDelta`, which adds however much wider each label got. Do not
- * re-measure them against whatever font you happen to be running: the delta
- * would then be applied on top of a correction already baked in.
- */
-const NOW_PLAYING_LABEL_MIN_WIDTH = 401;
-/**
- * Room the achievements badge takes when the conductor has one, in Studio's
- * header. The agent modal button is about the same box and is charged the same.
- */
-const HEADER_BADGE_WIDTH = 39;
-/**
- * Room one plain icon button takes: the icon, its padding, and the band's gap.
- * Achievements, the web interface, agent modals, and the Notification Center
- * bell each cost one. Charged like the badge, against the wordmark first.
- */
-const HEADER_ICON_WIDTH = 30;
-/**
- * What the header holds besides the indicator band once the wordmark is gone:
- * the wand, the hamburger, and the row's own padding.
- */
-const HEADER_CHROME_WIDTH = 80;
-/**
- * Room the docked Throughput Gauge pill takes: a bordered icon button plus the
- * band's gap. Charged like the bell, against the wordmark first.
- */
-const HEADER_GAUGE_WIDTH = 32;
-/**
- * Width the header's left cluster needs before the MAESTRO wordmark is drawn:
- * the wand, the wordmark itself, the hamburger, and the row's own padding.
- * Excludes Studio's LIVE pill and the now-playing pill, which are added below.
- *
- * The wordmark is drawn IN FULL or not at all. It used to `truncate`, which is
- * how a narrow sidebar rendered the brand as "MAE...", and a clipped brand
- * reads as a rendering bug rather than as a deliberate space saving. The wand
- * stays at every width, so the header never loses its identity or its
- * switch-agent affordance.
- */
-const WORDMARK_MIN_WIDTH = 232;
-/**
- * Studio's LIVE toggle, which carries a label. Everywhere else the toggle is an
- * icon and costs HEADER_ICON_WIDTH.
- */
-const LIVE_PILL_RESERVE = 48;
-/**
- * What the now-playing pill costs, by the form it is currently drawn in. It
- * sheds its filename below NOW_PLAYING_LABEL_MIN_WIDTH, so reserving the wide
- * figure at every width would hide the wordmark for a pill that is no longer
- * that wide.
- */
-const NOW_PLAYING_COMPACT_RESERVE = 59;
-const NOW_PLAYING_LABEL_RESERVE = 181;
+// Lucide art fills its box unevenly: a trophy is as tall as the box, the radio
+// waves two thirds of it. So each status icon has its own box size and stroke
+// width, which draw all of them about 12px tall with one line weight.
+
 /** One status icon in the open Left Bar's header, the same box as the bell. */
 const HEADER_ICON_CLASS =
 	'flex shrink-0 items-center rounded p-1 transition-colors hover:bg-white/10';
-/** One status icon in the collapsed rail's strip. The cells share the width. */
-const STATUS_CELL_CLASS =
-	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10';
 /**
- * Three status icons and the strip's padding, against the room the 64px rail has
- * for them. The rail does not grow with the root size, but the icons do.
+ * One status icon in the collapsed rail's strip. The cells share the width, and an
+ * icon never outgrows its cell: the rail does not widen with the root size.
  */
-const STATUS_STRIP_ICONS_WIDTH = 49;
-const STATUS_STRIP_ROOM = 60;
+const STATUS_CELL_CLASS =
+	'flex min-w-0 flex-1 items-center justify-center rounded transition-colors hover:bg-white/10 [&_svg]:max-w-full';
+/** One status icon in Studio's header, open or collapsed. */
+const STUDIO_ICON_CLASS =
+	'flex shrink-0 items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10';
 
 // ============================================================================
 // SessionContextMenu - Right-click context menu for session items
@@ -301,7 +243,6 @@ interface SessionListProps {
 	sortedSessions?: Session[];
 	navIndexMap?: Map<string, number>;
 	isLiveMode: boolean;
-	webInterfaceUrl: string | null;
 	showSessionJumpNumbers?: boolean;
 	visibleSessions?: Session[];
 
@@ -309,8 +250,6 @@ interface SessionListProps {
 	sidebarContainerRef?: React.RefObject<HTMLDivElement>;
 
 	// Domain handlers
-	toggleGlobalLive: () => Promise<void>;
-	restartWebServer: () => Promise<string | null>;
 	toggleGroup: (groupId: string) => void;
 	/** Park a group out of this list, or bring it back. */
 	toggleGroupHidden: (groupId: string) => void;
@@ -408,7 +347,11 @@ const AchievementBadgeButton = memo(function AchievementBadgeButton({
 			aria-label={label}
 			style={{ color: level > 0 ? levelColor : theme.colors.textDim }}
 		>
-			<Trophy className={iconOnly ? 'w-4 h-4' : 'w-3 h-3'} />
+			{iconOnly ? (
+				<Trophy className="w-3.5 h-3.5" strokeWidth={2.3} />
+			) : (
+				<Trophy className="w-3 h-3" />
+			)}
 			{!iconOnly && <span>{level}</span>}
 		</button>
 	);
@@ -519,9 +462,6 @@ function SessionListInner(props: SessionListProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const leftSidebarWidthState = useSettingsStore((s) => s.leftSidebarWidth);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
-	const persistentWebLink = useSettingsStore((s) => s.persistentWebLink);
-	const webInterfaceUseCustomPort = useSettingsStore((s) => s.webInterfaceUseCustomPort);
-	const webInterfaceCustomPort = useSettingsStore((s) => s.webInterfaceCustomPort);
 	const ungroupedCollapsed = useSettingsStore((s) => s.ungroupedCollapsed);
 	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
 	// The first settings load applies its whole snapshot in one write, so a
@@ -546,49 +486,9 @@ function SessionListInner(props: SessionListProps) {
 	const showLeftPanelGroupMemberCount = useSettingsStore((s) => s.showLeftPanelGroupMemberCount);
 	const showLeftPanelCollapsedInitials = useSettingsStore((s) => s.showLeftPanelCollapsedInitials);
 	const leftPanelCollapsedPillsPerRow = useSettingsStore((s) => s.leftPanelCollapsedPillsPerRow);
-	// Only subscribe to whether the badge slot is occupied (boolean) so periodic
-	// Auto Run cumulativeTimeMs updates never re-render SessionList.
-	const hasAchievementBadge = useSettingsStore((s) => (s.autoRunStats?.currentBadgeLevel ?? 0) > 0);
-	// How much wider the header's own labels render in the current interface font
-	// than in the one the thresholds below were measured against. Zero when the
-	// user is on the original monospace face.
-	const headerTextDelta = useHeaderTextDelta();
-	// Whatever the indicator band draws pushes both label thresholds below out by
-	// the same amount. Their boxes are rem-built, so they grow with the root size.
-	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
-	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
-	const agentModalWaiting = useAgentModalStore((s) => selectWaitingAgentModals(s).length > 0);
-	const statusIconsWidth = studio
-		? (hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) + (agentModalWaiting ? HEADER_BADGE_WIDTH : 0)
-		: (isWebDesktop() ? 2 : 3) * HEADER_ICON_WIDTH;
-	const headerBadgeWidth =
-		(statusIconsWidth +
-			(notificationCenterEnabled ? HEADER_ICON_WIDTH : 0) +
-			(gaugeEnabled && gaugeDocked ? HEADER_GAUGE_WIDTH : 0)) *
-		headerTextDelta.remScale;
-	// Whether the now-playing pill is on screen, and in which form. Read from the
-	// store's own selector rather than re-derived here, so the reserve below
-	// cannot end up describing a header nobody is looking at.
-	const nowPlayingVisible = useMediaPlaybackStore(selectNowPlayingVisible);
-	const nowPlayingCompact = leftSidebarWidthState < NOW_PLAYING_LABEL_MIN_WIDTH + headerBadgeWidth;
-	const nowPlayingReserve = !nowPlayingVisible
-		? 0
-		: (nowPlayingCompact ? NOW_PLAYING_COMPACT_RESERVE : NOW_PLAYING_LABEL_RESERVE) *
-			headerTextDelta.remScale;
-	const livePillReserve = studio ? LIVE_PILL_RESERVE + headerTextDelta.liveLabel : 0;
-	const showWordmark =
-		leftSidebarWidthState >=
-		WORDMARK_MIN_WIDTH +
-			headerTextDelta.wordmark +
-			livePillReserve +
-			headerBadgeWidth +
-			nowPlayingReserve;
-	// When the status icons still do not fit without the wordmark, the trophy goes
-	// first: About stays one click away in the hamburger menu.
-	const showTrophy = leftSidebarOpen
-		? leftSidebarWidthState >=
-			HEADER_CHROME_WIDTH * headerTextDelta.remScale + headerBadgeWidth + nowPlayingReserve
-		: isWebDesktop() || STATUS_STRIP_ICONS_WIDTH * headerTextDelta.remScale <= STATUS_STRIP_ROOM;
+	const cueDecisionCount = useCueDecisionCount(
+		useSettingsStore((s) => s.encoreFeatures?.maestroCue === true)
+	);
 	const contextWarningYellowThreshold = useSettingsStore(
 		(s) => s.contextManagementSettings.contextWarningYellowThreshold
 	);
@@ -864,9 +764,6 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const setSessions = useSessionStore.getState().setSessions;
 	const setGroups = useSessionStore.getState().setGroups;
-	const setPersistentWebLink = useSettingsStore.getState().setPersistentWebLink;
-	const setWebInterfaceUseCustomPort = useSettingsStore.getState().setWebInterfaceUseCustomPort;
-	const setWebInterfaceCustomPort = useSettingsStore.getState().setWebInterfaceCustomPort;
 	const setUngroupedCollapsed = useSettingsStore.getState().setUngroupedCollapsed;
 	const setShowHiddenGroups = useSettingsStore.getState().setShowHiddenGroups;
 	const setLeftSidebarWidthState = useSettingsStore.getState().setLeftSidebarWidth;
@@ -880,9 +777,6 @@ function SessionListInner(props: SessionListProps) {
 		sortedSessions: sortedSessionsProp,
 		navIndexMap: navIndexMapProp,
 		isLiveMode,
-		webInterfaceUrl,
-		toggleGlobalLive,
-		restartWebServer,
 		toggleGroup,
 		toggleGroupHidden,
 		handleDragStart,
@@ -990,30 +884,6 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const [menuOpen, setMenuOpen] = useState(false);
 
-	// Live overlay state (extracted hook)
-	const {
-		liveOverlayOpen,
-		setLiveOverlayOpen,
-		liveOverlayRef,
-		cloudflaredInstalled,
-		cloudflaredChecked: _cloudflaredChecked,
-		tunnelStatus,
-		tunnelUrl,
-		tunnelError,
-		activeUrlTab,
-		setActiveUrlTab,
-		namedTunnel,
-		saveNamedTunnel,
-		stableLink,
-		changeStableLink,
-		https,
-		changeHttps,
-		copyFlash,
-		setCopyFlash,
-		handleTunnelToggle,
-		restartTunnel,
-	} = useLiveOverlay(isLiveMode);
-
 	const SessionMenu: React.ComponentType<StudioSessionMenuProps> = studio
 		? StudioSessionMenu
 		: SessionContextMenu;
@@ -1050,6 +920,32 @@ function SessionListInner(props: SessionListProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
 	// Phones swap the anchored hamburger dropdown for a full-screen sheet.
 	const { isXs, isPhone } = useViewportBreakpoint();
+	// Everything that changes the width of the header row. The badge is read as
+	// its level, so Auto Run's cumulativeTimeMs ticks never re-render SessionList.
+	const headerBadgeLevel = useSettingsStore((s) => s.autoRunStats?.currentBadgeLevel ?? 0);
+	const headerFontFamily = useSettingsStore((s) => s.fontFamily);
+	const gaugeEnabled = useSettingsStore((s) => s.encoreFeatures?.throughputGauge === true);
+	const gaugeDocked = useThroughputGaugeStore(selectThroughputGaugeDocked);
+	const nowPlayingName = useMediaPlaybackStore((s) =>
+		selectNowPlayingVisible(s) ? selectActiveMediaItem(s)?.name : undefined
+	);
+	const agentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
+	const headerRowRef = useRef<HTMLDivElement>(null);
+	const headerForm = useSidebarHeaderForm(
+		headerRowRef,
+		JSON.stringify([
+			leftSidebarOpen,
+			studio,
+			studio && isLiveMode,
+			studio && headerBadgeLevel,
+			agentModalCount,
+			cueDecisionCount,
+			notificationCenterEnabled,
+			gaugeEnabled && gaugeDocked,
+			nowPlayingName,
+			headerFontFamily,
+		])
+	);
 	const ignoreNextBlurRef = useRef(false);
 	// Scrollable list viewport - used to keep the keyboard-selected row in view.
 	const listScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1215,21 +1111,16 @@ function SessionListInner(props: SessionListProps) {
 		{ target: document, enabled: menuOpen && !isPhone }
 	);
 
-	// Close overlays/menus with Escape key
+	// Close the menu with Escape key
 	useEventListener(
 		'keydown',
 		(e: Event) => {
 			const ke = e as KeyboardEvent;
 			if (ke.key !== 'Escape') return;
-			if (liveOverlayOpen) {
-				setLiveOverlayOpen(false);
-				ke.stopPropagation();
-			} else if (menuOpen) {
-				setMenuOpen(false);
-				ke.stopPropagation();
-			}
+			setMenuOpen(false);
+			ke.stopPropagation();
 		},
-		{ target: document, enabled: liveOverlayOpen || menuOpen }
+		{ target: document, enabled: menuOpen }
 	);
 
 	// Listen for tour UI actions to control hamburger menu state
@@ -2511,9 +2402,10 @@ function SessionListInner(props: SessionListProps) {
 
 	const statusIconClass = leftSidebarOpen ? HEADER_ICON_CLASS : STATUS_CELL_CLASS;
 
-	// The LIVE toggle and its overlay, drawn in the header or in the collapsed
-	// rail's status strip. Hidden in the web-desktop bundle, where toggling it would kill the
-	// webserver the user's browser is currently connected to.
+	// Opens the Remote Control modal, from the header or the collapsed rail's
+	// status strip. It never switches the web interface by itself. Hidden in the
+	// web-desktop bundle, where switching it off would kill the webserver the
+	// user's browser is currently connected to.
 	const liveToggle = !isWebDesktop() && (
 		<div
 			className={
@@ -2521,19 +2413,11 @@ function SessionListInner(props: SessionListProps) {
 					? 'ml-2 relative z-10'
 					: `relative flex ${leftSidebarOpen ? 'shrink-0' : 'min-w-0 flex-1'}`
 			}
-			ref={liveOverlayRef}
 			data-tour="remote-control"
 			data-live={isLiveMode || undefined}
 		>
 			<button
-				onClick={() => {
-					if (!isLiveMode) {
-						void toggleGlobalLive();
-						setLiveOverlayOpen(true);
-					} else {
-						setLiveOverlayOpen(!liveOverlayOpen);
-					}
-				}}
+				onClick={() => useModalStore.getState().openModal('remoteControl')}
 				className={
 					studio
 						? `flex items-center gap-1.5 px-2 py-0.5 rounded text-2xs font-bold transition-colors ${
@@ -2544,63 +2428,36 @@ function SessionListInner(props: SessionListProps) {
 						: `${statusIconClass} ${isLiveMode ? 'text-green-500' : 'text-gray-500'}`
 				}
 				aria-label={studio ? undefined : isLiveMode ? 'Web interface on' : 'Web interface off'}
-				title={
-					isLiveMode ? 'Web interface active - Click to show URL' : 'Click to enable web interface'
-				}
+				title={`Remote Control (web interface ${isLiveMode ? 'on' : 'off'})`}
 			>
 				{/* Static on purpose. Live mode is a standing state that can stay on
 				    for days, so a pulse here never stops and keeps the window
 				    producing frames for as long as it is on (a Nov 2026 field trace
 				    logged ~75 animation invalidations a second on this one icon).
 				    The green icon already says "live". */}
-				<Radio className={studio ? 'w-3 h-3' : 'w-4 h-4'} />
-				{studio && (isLiveMode ? 'Live' : 'Web')}
+				{studio ? (
+					<Radio className="w-3 h-3" />
+				) : (
+					<Radio className="w-[1.125rem] h-[1.125rem]" strokeWidth={1.8} />
+				)}
+				{studio && headerForm.liveLabel && (isLiveMode ? 'Live' : 'Web')}
 			</button>
-
-			{/* LIVE Overlay with URL and QR Code */}
-			{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-				<Suspense fallback={null}>
-					<LiveOverlayPanel
-						theme={theme}
-						webInterfaceUrl={webInterfaceUrl}
-						tunnelStatus={tunnelStatus}
-						tunnelUrl={tunnelUrl}
-						tunnelError={tunnelError}
-						cloudflaredInstalled={cloudflaredInstalled}
-						activeUrlTab={activeUrlTab}
-						setActiveUrlTab={setActiveUrlTab}
-						copyFlash={copyFlash}
-						setCopyFlash={setCopyFlash}
-						handleTunnelToggle={handleTunnelToggle}
-						persistentWebLink={persistentWebLink}
-						setPersistentWebLink={setPersistentWebLink}
-						webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-						webInterfaceCustomPort={webInterfaceCustomPort}
-						setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-						setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-						isLiveMode={isLiveMode}
-						toggleGlobalLive={toggleGlobalLive}
-						setLiveOverlayOpen={setLiveOverlayOpen}
-						restartWebServer={restartWebServer}
-						restartTunnel={restartTunnel}
-						namedTunnel={namedTunnel}
-						saveNamedTunnel={saveNamedTunnel}
-						stableLink={stableLink}
-						changeStableLink={changeStableLink}
-						https={https}
-						changeHttps={changeHttps}
-					/>
-				</Suspense>
-			)}
 		</div>
 	);
+
+	// The rail has room for three icons. The trophy yields to the two that wait
+	// for the user, as it does in a narrow header.
+	const railTrophy = !(liveToggle && agentModalCount > 0 && cueDecisionCount > 0);
 
 	// The same icons in the same order in the open header and the collapsed rail.
 	const statusIcons = !studio && (
 		<>
-			{showTrophy && <AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />}
+			{(leftSidebarOpen ? headerForm.trophy : railTrophy) && (
+				<AchievementBadgeButton theme={theme} iconClassName={statusIconClass} />
+			)}
 			{liveToggle}
 			<AgentModalButton theme={theme} className={statusIconClass} />
+			<CueDecisionIndicator theme={theme} count={cueDecisionCount} className={statusIconClass} />
 		</>
 	);
 
@@ -2690,72 +2547,73 @@ function SessionListInner(props: SessionListProps) {
 						    whatever the other two leave behind and reads as its own group
 						    rather than as a tail on the wordmark.
 
-						    This row neither wraps nor scrolls, so it needs a legitimate
-						    shrink target or any added indicator pushes the hamburger menu
-						    off the edge on a narrow sidebar. That role belongs to the
-						    now-playing pill's filename, which can be clipped without looking
-						    broken. The wordmark is drawn in full or dropped entirely - see
-						    `showWordmark`. */}
-						<div className="flex items-center gap-2 shrink-0">
-							<button
-								type="button"
-								onClick={() => {
-									if (sessions.length > 0) {
-										openCommandPalette('agents');
-									}
-								}}
-								className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
-								title="Switch agent"
-								aria-label="Switch agent"
-							>
-								<BusyWand
-									busy={isAnyBusy}
-									profiling={profilingActive}
-									sizeClass="w-5 h-5"
-									color={studio ? theme.colors.textMain : theme.colors.accent}
-								/>
-							</button>
-							{showWordmark && (
-								<Wordmark
-									as="h1"
-									className="text-lg shrink-0 whitespace-nowrap"
-									style={{ color: theme.colors.textMain }}
-								/>
-							)}
-						</div>
-
-						{/* Indicator band. `flex-1` is what centers it: it takes the space
-						    the identity and menu zones do not, and centers its contents in
-						    that. Anything status-shaped added to the header belongs here,
-						    not beside the wordmark. `min-w-0` so the now-playing filename
-						    stays the row's shrink target. */}
-						<div
-							data-testid="sidebar-header-indicators"
-							className="flex flex-1 items-center justify-center gap-2 min-w-0"
-						>
-							{statusIcons}
-							{studio && (
-								<>
-									<AchievementBadgeButton theme={theme} />
-									<AgentModalButton
-										theme={theme}
-										className="flex items-center rounded px-1.5 py-0.5 transition-colors hover:bg-white/10"
-										hideWhenIdle
+						    This row neither wraps nor scrolls, and nothing in it shrinks,
+						    so too much content overflows the measured element and
+						    `useSidebarHeaderForm` drops the next label. The menu stays
+						    outside that element: its open dropdown would count as overflow. */}
+						<div ref={headerRowRef} className="flex flex-1 items-center gap-2 min-w-0">
+							<div className="flex items-center gap-2 shrink-0">
+								<button
+									type="button"
+									onClick={() => {
+										if (sessions.length > 0) {
+											openCommandPalette('agents');
+										}
+									}}
+									className="flex items-center justify-center rounded hover:bg-white/10 transition-colors p-0.5 -m-0.5"
+									title="Switch agent"
+									aria-label="Switch agent"
+								>
+									<BusyWand
+										busy={isAnyBusy}
+										profiling={profilingActive}
+										sizeClass="w-5 h-5"
+										color={studio ? theme.colors.textMain : theme.colors.accent}
 									/>
-								</>
-							)}
-							{/* Now playing - only while the floating player is hidden, so the
-							    user can always see that audio is coming from Maestro and get
-							    the widget back with one click. Sheds its label on a narrow
-							    sidebar. */}
-							<NowPlayingIndicator theme={theme} compact={nowPlayingCompact} />
-							{/* Docked Throughput Gauge - self-gating (Encore flag on and
-							    docked). Hover peeks at the reading, click floats the card. */}
-							<ThroughputGaugeDockedPill theme={theme} />
-							{studio && liveToggle}
-							{/* Notification Center bell (Encore Feature). App-wide history, so it
-							    lives with the other global indicators, not in an agent's header. */}
-							{notificationCenterEnabled && <NotificationCenter theme={theme} />}
+								</button>
+								{headerForm.wordmark && (
+									<Wordmark
+										as="h1"
+										className="text-lg shrink-0 whitespace-nowrap"
+										style={{ color: theme.colors.textMain }}
+									/>
+								)}
+							</div>
+
+							{/* Indicator band. `flex-1` is what centers it: it takes the space
+							    the identity and menu zones do not, and centers its contents in
+							    that. Anything status-shaped added to the header belongs here,
+							    not beside the wordmark. No `min-w-0`: the band must overflow the row,
+							    not its own box, for the row to be measured. */}
+							<div
+								data-testid="sidebar-header-indicators"
+								className="flex flex-1 items-center justify-center gap-2"
+							>
+								{statusIcons}
+								{studio && (
+									<>
+										{headerForm.trophy && <AchievementBadgeButton theme={theme} />}
+										<AgentModalButton theme={theme} className={STUDIO_ICON_CLASS} />
+										<CueDecisionIndicator
+											theme={theme}
+											count={cueDecisionCount}
+											className={STUDIO_ICON_CLASS}
+										/>
+									</>
+								)}
+								{/* Now playing - only while the floating player is hidden, so the
+								    user can always see that audio is coming from Maestro and get
+								    the widget back with one click. Sheds its label on a narrow
+								    sidebar. */}
+								<NowPlayingIndicator theme={theme} compact={!headerForm.nowPlayingLabel} />
+								{/* Docked Throughput Gauge - self-gating (Encore flag on and
+								    docked). Hover peeks at the reading, click floats the card. */}
+								<ThroughputGaugeDockedPill theme={theme} />
+								{studio && liveToggle}
+								{/* Notification Center bell (Encore Feature). App-wide history, so it
+								    lives with the other global indicators, not in an agent's header. */}
+								{notificationCenterEnabled && <NotificationCenter theme={theme} />}
+							</div>
 						</div>
 						<div className="flex items-center shrink-0">
 							{/* Hamburger Menu */}
@@ -2820,7 +2678,9 @@ function SessionListInner(props: SessionListProps) {
 				) : (
 					// The collapsed rail carries no media pill and no docked gauge. The
 					// rail is an icon strip for agents; both are restored by expanding
-					// the Left Bar, where their pills live.
+					// the Left Bar, where their pills live. The voice glyph is not here
+					// either: it is the `VoiceDock` at the foot of the rail, which never
+					// hides.
 					<div className="w-full flex flex-col items-center gap-2 relative z-30" ref={menuRef}>
 						<GhostIconButton onClick={() => setMenuOpen(!menuOpen)} padding="p-2" title="Menu">
 							<BusyWand
@@ -2830,6 +2690,14 @@ function SessionListInner(props: SessionListProps) {
 								color={studio ? theme.colors.textMain : theme.colors.accent}
 							/>
 						</GhostIconButton>
+						{/* Everywhere else the status strip below has it. */}
+						{studio && (
+							<CueDecisionIndicator
+								theme={theme}
+								count={cueDecisionCount}
+								className={STUDIO_ICON_CLASS}
+							/>
+						)}
 						{notificationCenterEnabled && <NotificationCenter theme={theme} />}
 						{/* Menu Overlay for Collapsed Sidebar */}
 						{menuOpen && (
@@ -3932,6 +3800,10 @@ function SessionListInner(props: SessionListProps) {
 			</div>
 
 			<div data-sidebar-bottom className="contents">
+				{/* A Cappella's status row (expanded, live sessions only) and the rail's
+				    voice toggle. Its on/off switch in the expanded Left Bar is the
+				    footer microphone in `SidebarActions`. */}
+				<VoiceDock theme={theme} collapsed={!leftSidebarOpen} shortcuts={shortcuts} />
 				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
 					<Suspense fallback={null}>
 						<OmpStudioSidebarDock theme={theme} />
@@ -4105,6 +3977,10 @@ function SessionListInner(props: SessionListProps) {
 							color: groupContextMenuGroup.color,
 						});
 					}}
+					onGroupSettings={() => getModalActions().openGroupSettings(groupContextMenuGroup.id)}
+					onOpenDelegationGraph={() =>
+						getModalActions().openDelegationGraph(groupContextMenuGroup.id)
+					}
 					onNewAgent={() => {
 						// Expand the group so the new agent is visible when it lands here.
 						if (groupContextMenuGroup.collapsed) {

@@ -58,6 +58,7 @@ export type CueFlowGroupKind =
 	| 'task'
 	| 'webhook'
 	| 'presence'
+	| 'power'
 	| 'wake'
 	| 'idle'
 	| 'startup'
@@ -77,6 +78,7 @@ export const CUE_FLOW_GROUP_ORDER: readonly CueFlowGroupKind[] = [
 	'task',
 	'webhook',
 	'presence',
+	'power',
 	'wake',
 	'idle',
 	'startup',
@@ -96,6 +98,7 @@ export const CUE_FLOW_GROUP_LABELS: Record<CueFlowGroupKind, string> = {
 	task: 'When a task is pending',
 	webhook: 'When a webhook is called',
 	presence: 'When you leave or come back',
+	power: 'When the power source changes',
 	wake: 'When the computer wakes',
 	idle: 'When an agent goes idle',
 	startup: 'At app start',
@@ -118,6 +121,8 @@ const GROUP_OF_EVENT: Record<Exclude<CueEventType, 'agent.completed'>, CueFlowGr
 	'webhook.received': 'webhook',
 	'presence.return': 'presence',
 	'presence.leave': 'presence',
+	'power.battery': 'power',
+	'power.ac': 'power',
 	'system.wake': 'wake',
 	'agent.idle': 'idle',
 	'app.startup': 'startup',
@@ -297,6 +302,10 @@ export function describeCueFlowTrigger(fleetSub: CueFleetSubscription): {
 				trigger: 'You step away',
 				...(sub.away_minutes ? { detail: `for ${sub.away_minutes}m` } : {}),
 			};
+		case 'power.battery':
+			return { trigger: 'Switched to battery' };
+		case 'power.ac':
+			return { trigger: 'Plugged in' };
 		case 'system.wake':
 			return {
 				trigger: 'Computer wakes',

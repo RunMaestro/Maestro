@@ -179,7 +179,7 @@ describe('useAgentErrorRecovery', () => {
 	it.each([
 		['codex', 'Run "codex login" here'],
 		['opencode', 'Run "opencode auth login" here'],
-		['antigravity', 'Run "agy" here'],
+		['antigravity', 'Run "agy login" here'],
 	] as const)('preserves known login guidance for %s', (agentId, description) => {
 		const onAuthenticate = vi.fn();
 		const { result } = renderHook(() =>

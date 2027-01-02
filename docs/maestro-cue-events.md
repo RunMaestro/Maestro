@@ -840,6 +840,45 @@ subscriptions:
 
 ---
 
+## power.battery and power.ac
+
+Fire on **this computer's power source**: `power.battery` when it switches to battery, `power.ac` when it is back on mains power. Use them to stop a dev server when you unplug, or to start a heavy job when you plug in.
+
+To make work you already have wait for power, use [Save battery](./maestro-cue-advanced#saving-battery) instead: it keeps what was missed and starts it on its own.
+
+**Fields:** None beyond the universal ones.
+
+**Behavior:**
+
+- **A change must last 2 minutes**, so a bumped cable fires nothing. A change that happened while the computer slept counts when it wakes.
+- **Each change fires once.** The power source that Maestro starts with is not a change, and neither is saving `cue.yaml`.
+- **`power.battery` never waits for power**, also with Save battery on. `on_battery` on it is refused: a run that waited for power could never run on battery.
+- **`power.ac` follows the usual battery rules.** They matter only when another Cue run starts the subscription by name while on battery.
+- The power source is always that of the computer running Maestro, even for agents that run on an SSH remote.
+- Linux reports no power change, so Maestro looks once a minute there and the event can come up to a minute later.
+- `maestro-cli cue engine` cannot read the power source. There these subscriptions log a warning and never fire.
+
+**Payload fields:**
+
+| Variable                   | Description                                                                  | Example                    |
+| -------------------------- | ---------------------------------------------------------------------------- | -------------------------- |
+| `{{CUE_POWER_SOURCE}}`     | The new power source: `battery` or `ac`                                      | `battery`                  |
+| `{{CUE_POWER_CHANGED_AT}}` | When it changed, ISO-8601. For a change during sleep, when the computer woke | `2026-12-27T15:04:05.000Z` |
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: unplugged
+    event: power.battery
+    prompt: This computer is on battery since {{CUE_POWER_CHANGED_AT}}. Stop the dev server.
+  - name: plugged-in
+    event: power.ac
+    prompt: Run the full test suite and report what fails.
+```
+
+---
+
 ## system.wake
 
 Fires when the computer that runs Maestro wakes from sleep. Use it to pull repositories, refresh credentials, or catch up on what arrived while the lid was closed.
@@ -957,7 +996,7 @@ A secret is mandatory. A webhook path with no authentication is a remote trigger
 - To take deliveries from the public internet, point a tunnel (ngrok, cloudflared) or a reverse proxy at the loopback port ([configurations](./maestro-cue-server#webhooks-behind-a-proxy)). Binding the listener itself to `0.0.0.0` is possible but puts an agent trigger directly on your network.
 - Only `POST` is accepted. Bodies over 1 MiB are rejected with `413`.
 - Multiple subscriptions may share a `path`. Each authenticates independently, and every one that passes receives the delivery.
-- A delivery is answered `202` only once Maestro has handled it: its run has started or is queued (the queue survives a restart), or it was dropped on purpose (a `filter` that does not match, a SusFactor block). The SusFactor check therefore runs before the answer.
+- A delivery is answered `202` only once Maestro has handled it: its run has started or is queued (the queue survives a restart), or it was dropped on purpose (a `filter` that does not match, a SusFactor block). If you turned SusFactor on, its check runs before the answer. The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-injection) runs after it, just before the run starts.
 - A delivery whose id (`X-GitHub-Delivery`, `X-Request-Id`, or `X-Maestro-Delivery`) a subscription already handled in the last 24 hours is not fired for it again; when every subscription on the path has it, the answer is `200`. Two copies arriving together fire once. If a subscription fails on a delivery, the answer is `500` and a retry reaches only the subscriptions that did not get it. A delivery with no id header is never treated as a repeat.
 - While Cue is off or stopping, a delivery is answered `503` with `Retry-After: 30` and is not recorded, so the sender's retry fires once Cue runs.
 

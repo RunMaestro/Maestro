@@ -48,6 +48,7 @@ import type {
 	AgentSessionOrigin,
 	SessionOriginInfo,
 	SessionMessage,
+	DeleteMessagePairOptions,
 	DeleteMessagePairResult,
 } from '../agents';
 import { MESSAGE_NOT_IN_TRANSCRIPT } from '../agents/session-storage';
@@ -949,7 +950,8 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		userMessageUuid: string,
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig,
-		accountDir?: string
+		accountDir?: string,
+		options?: DeleteMessagePairOptions
 	): Promise<DeleteMessagePairResult> {
 		try {
 			const sessionFile = sshConfig
@@ -967,7 +969,7 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 				content = await fs.readFile(sessionFile, 'utf-8');
 			}
 
-			const removal = removeClaudeMessagePair(content, userMessageUuid, fallbackContent);
+			const removal = removeClaudeMessagePair(content, userMessageUuid, fallbackContent, options);
 			if (!removal.found) {
 				logger.warn('User message not found for deletion', LOG_CONTEXT, {
 					sessionId,
@@ -997,7 +999,11 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 				deletedToolUseIds: removal.deletedToolUseIds,
 				remote: !!sshConfig,
 			});
-			return { success: true, linesRemoved: removal.linesRemoved };
+			return {
+				success: true,
+				linesRemoved: removal.linesRemoved,
+				...(removal.emptied && { emptied: true }),
+			};
 		} catch (error) {
 			logger.error(`Error deleting message pair: ${sessionId}`, LOG_CONTEXT, error);
 			captureException(error, { operation: 'claudeStorage:deleteMessagePair', sessionId });

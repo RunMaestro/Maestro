@@ -11,7 +11,7 @@ export { cueModel } from '../cue-model';
 export * as cuePipelineCmd from '../cue-pipeline';
 export * as cueEngineCmd from '../cue-engine';
 export * as cuePolicyCmd from '../cue-policy';
-export * as cueSusCmd from '../cue-susfactor';
+export * as cueQuarantineCmd from '../cue-quarantine';
 export { cueSettingsGet, cueSettingsSet } from '../cue-settings';
 export * as cueRunCmd from '../cue-run';
 export * as cueBackupCmd from '../cue-backup';

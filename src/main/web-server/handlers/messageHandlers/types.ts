@@ -1,11 +1,13 @@
 import type { OpenSurfaceResult } from '../../../../shared/uiSurfaces';
+import type { CueBatteryList } from '../../../../shared/cue/battery-list';
+import type { CueTriggerOrigin, CueTriggerOutcome } from '../../../../shared/cue/trigger-origin';
 import type { PairedDevice } from '../../../lite/pairing/paired-devices';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
 } from '../../../../shared/group-chat-workflow-types';
 import type { QueuedTurnEdit } from '../../../../shared/maestro-lib/client/types';
-import type { TranslationReport } from '../../../../shared/maestro-lib/translation/types';
+import type { TabConfigResult } from '../../../../shared/desktopTabs';
 import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
@@ -68,6 +70,8 @@ import type {
 	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	DeclinedStepCommandCallback,
+	AutoDriveFilterCommandCallback,
 	MessageDeleteCallback,
 	SessionRefreshCallback,
 	AgentErrorClearCallback,
@@ -85,6 +89,7 @@ import type {
 	DesignPickCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
+	NavigateCommandCallback,
 	OpenFileTabOptions,
 	InterruptSessionCallback,
 } from '../../types';
@@ -97,9 +102,23 @@ import type {
 } from '../../../cue-bundle-service';
 import type { CueFleetRequest, CueFleetResponse } from '../../../../shared/cue/fleet-summary';
 import type { MediaOpenMode } from '../../../../shared/mediaTypes';
+import type { GroupSeededCreateReport } from '../../../../shared/groupAgentDefaults';
+import type { OpenUiSurfaceRequest } from '../../../../shared/uiSurfaces';
+import type { CreateGistResult } from '../../../../shared/gitUtils';
+import type { CueGateSetting, CueGateWriteResult } from '../../../../shared/cue/gate';
+import type { CueOnBattery, CueOnBatteryWriteResult } from '../../../../shared/cue/battery-hold';
+import type {
+	CueInjectionScreenSetting,
+	CueInjectionScreenWriteResult,
+} from '../../../../shared/cue/injection-screen';
 import type { AgentDelegationNotice } from '../../../../shared/agentDelegation';
+import type { ConsultChain } from '../../../../shared/consultBudget';
 import type { MentionRouting } from '../../../../shared/crossAgentContext';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../../shared/groupAppearance';
+import type {
+	GroupSettingsUpdateRequest,
+	GroupSettingsUpdateResult,
+} from '../../../../shared/groupSettingsUpdate';
 import type { CadenzaPayload } from '../../../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../../../shared/movement-types';
 import type {
@@ -128,6 +147,8 @@ export interface WebClientMessage {
 	mediaMode?: MediaOpenMode;
 	/** open_file_tab only: the markdown heading to land on, as text or slug. */
 	heading?: string;
+	/** open_file_tab only: open the preview's Document Chat panel too. */
+	documentChat?: boolean;
 	[key: string]: unknown;
 }
 
@@ -178,6 +199,7 @@ export interface MessageHandlerCallbacks {
 		force?: boolean,
 		images?: string[],
 		background?: boolean,
+		consultChain?: ConsultChain,
 		mentionRouting?: MentionRouting,
 		requireDeliveryReceipt?: boolean,
 		pianolaDispatchId?: string,
@@ -210,6 +232,10 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** `maestro-cli auto-drive filter` - read an agent's reply filter, or have it written again. */
+	autoDriveFilterCommand: AutoDriveFilterCommandCallback;
+	/** `maestro-cli tab refusals` - list, preview, ask for, and dismiss a tab's declined steps. */
+	declinedStepCommand: DeclinedStepCommandCallback;
 	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
 	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli tab refresh` - reload a tab from its provider session on disk. */
@@ -234,6 +260,8 @@ export interface MessageHandlerCallbacks {
 	windowCommand: WindowCommandCallback;
 	/** `maestro-cli throughput-gauge` - show, hide, toggle, set, reset-peak, status. */
 	throughputGaugeCommand: ThroughputGaugeCommandCallback;
+	/** `maestro-cli nav` - unread, agent, and tab walks, unread filters, where. */
+	navigateCommand: NavigateCommandCallback;
 	reorderTab: ReorderTabCallback;
 	toggleBookmark: (sessionId: string) => Promise<boolean>;
 	openFileTab: (
@@ -254,13 +282,9 @@ export interface MessageHandlerCallbacks {
 	browserViewport?: BrowserViewportCallback;
 	/** `maestro-cli browser-picks` - list the Design Mode chips in a composer, or remove one. */
 	designPickCommand?: DesignPickCommandCallback;
-	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab id. */
 	notificationInbox?: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>;
-	openModal: (payload: {
-		surface: string;
-		tab?: string;
-		params?: Record<string, string>;
-	}) => Promise<OpenSurfaceResult>;
+	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab and sub-tab id. */
+	openModal: (params: OpenUiSurfaceRequest) => Promise<OpenSurfaceResult>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
 		sessionId: string;
@@ -293,6 +317,7 @@ export interface MessageHandlerCallbacks {
 		prompt: string,
 		background?: boolean,
 		hidden?: boolean,
+		consultChain?: ConsultChain,
 		mentionRouting?: MentionRouting,
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
 		quietCompletion?: boolean,
@@ -312,6 +337,7 @@ export interface MessageHandlerCallbacks {
 		images?: string[],
 		background?: boolean,
 		held?: boolean,
+		consultChain?: ConsultChain,
 		mentionRouting?: MentionRouting,
 		dispatchCallback?: boolean,
 		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
@@ -322,7 +348,9 @@ export interface MessageHandlerCallbacks {
 		/** The computer the person sent it from (`TurnInput.originHost`). */
 		originHost?: string,
 		/** No person typed it (`TurnInput.automated`). Said only beside `originHost`. */
-		automated?: boolean
+		automated?: boolean,
+		/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
+		hostedTurn?: boolean
 	) => Promise<EnqueueCommandResult>;
 	confirmQueueItem?: import('../../../stores/queue-item-receipt').ConfirmQueueItem;
 	releaseQueueItem?: import('../../../stores/queue-item-receipt').ReleaseQueueItem;
@@ -435,6 +463,10 @@ export interface MessageHandlerCallbacks {
 	) => Promise<{ id: string } | null>;
 	renameGroup: (groupId: string, name: string) => Promise<boolean>;
 	updateGroup: (groupId: string, update: GroupUpdateRequest) => Promise<boolean>;
+	updateGroupSettings: (
+		groupId: string,
+		request: GroupSettingsUpdateRequest
+	) => Promise<GroupSettingsUpdateResult>;
 	deleteGroup: (groupId: string) => Promise<boolean>;
 	moveSessionToGroup: (sessionId: string, groupId: string | null) => Promise<boolean>;
 	createSession: (
@@ -444,7 +476,7 @@ export interface MessageHandlerCallbacks {
 		groupId?: string,
 		config?: CreateSessionConfig,
 		background?: boolean
-	) => Promise<{ sessionId: string } | null>;
+	) => Promise<({ sessionId: string } & Partial<GroupSeededCreateReport>) | null>;
 	createWorktreeSession: (
 		parentSessionId: string,
 		config: {
@@ -466,7 +498,7 @@ export interface MessageHandlerCallbacks {
 	updateSessionConfig: (
 		sessionId: string,
 		configPatch: Record<string, unknown>
-	) => Promise<TranslationReport>;
+	) => Promise<TabConfigResult>;
 	getGitStatus: (sessionId: string) => Promise<GitStatusResult>;
 	getGitDiff: (sessionId: string, filePath?: string) => Promise<GitDiffResult>;
 	getGitBranchesForSession: (sessionId: string) => Promise<GitBranchesResult>;
@@ -505,18 +537,33 @@ export interface MessageHandlerCallbacks {
 		sessionId: string,
 		description: string,
 		isPublic: boolean,
-		agentSessionId?: string
-	) => Promise<{ success: boolean; gistUrl?: string; error?: string }>;
+		agentSessionId?: string,
+		allowSecrets?: boolean
+	) => Promise<CreateGistResult>;
 	getCueStatus?: () => Promise<CueEngineStatusInfo>;
 	getCueSubscriptions: (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 	toggleCueSubscription: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
+	setCueSubscriptionGate: (
+		subscriptionId: string,
+		gate: CueGateSetting | null
+	) => Promise<CueGateWriteResult>;
+	setCueSubscriptionInjectionScreen: (
+		subscriptionId: string,
+		setting: CueInjectionScreenSetting
+	) => Promise<CueInjectionScreenWriteResult>;
+	setCueSubscriptionOnBattery: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	) => Promise<CueOnBatteryWriteResult>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;
 	getCueFleet?: (request: CueFleetRequest) => Promise<CueFleetResponse | null>;
 	triggerCueSubscription: (
 		subscriptionName: string,
 		prompt?: string,
-		sourceAgentId?: string
-	) => Promise<boolean>;
+		sourceAgentId?: string,
+		origin?: CueTriggerOrigin
+	) => Promise<CueTriggerOutcome>;
+	getCueBattery?: () => Promise<CueBatteryList | null>;
 	listCuePipelines: () => Promise<{ pipelines: unknown[] }>;
 	getCuePipeline: (identifier: string) => Promise<unknown | null>;
 	setCuePipeline: (
@@ -584,7 +631,9 @@ export interface MessageHandlerCallbacks {
 	/** External-pickup primitive used by `maestro-cli session list`. Surfaces every
 	 *  open AI tab across all desktop agents so consumers (Maestro-Discord, Cue)
 	 *  can address tabs by id without owning a persistent channel. */
-	listDesktopSessions: () => ReturnType<import('../../types').ListDesktopSessionsCallback> | null;
+	listDesktopSessions: (
+		options?: import('../../types').ListDesktopSessionsOptions
+	) => ReturnType<import('../../types').ListDesktopSessionsCallback> | null;
 	/** Read-only conversation history fetch used by `maestro-cli session show
 	 *  <tabId>`. Filters (`sinceMs`, `tail`) live alongside the read so we don't
 	 *  ship the full transcript over the wire on every poll. */

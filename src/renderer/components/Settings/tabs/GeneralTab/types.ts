@@ -1,5 +1,5 @@
 import type { UseSettingsReturn } from '../../../../hooks/settings/useSettings';
-import type { ShellInfo, Theme } from '../../../../types';
+import type { Theme } from '../../../../types';
 import type { MaestroCliStatus } from '../../../../../shared/maestro-cli';
 
 export interface GeneralTabProps {
@@ -8,16 +8,6 @@ export interface GeneralTabProps {
 }
 
 export type GeneralTabSettings = UseSettingsReturn;
-
-export interface ShellSettingsState {
-	shells: ShellInfo[];
-	shellsLoading: boolean;
-	shellsLoaded: boolean;
-	shellConfigExpanded: boolean;
-	setShellConfigExpanded: (expanded: boolean) => void;
-	handleShellInteraction: () => void;
-	selectShell: (shell: ShellInfo) => void;
-}
 
 export interface MaestroCliState {
 	status: MaestroCliStatus | null;
@@ -39,11 +29,4 @@ export interface SyncStorageState {
 	chooseSyncFolder: () => Promise<void>;
 	resetToDefault: () => Promise<void>;
 	openStorageFolder: () => void;
-}
-
-export interface ForcedParallelWarningState {
-	showWarning: boolean;
-	handleToggle: () => void;
-	handleConfirm: () => void;
-	handleCancel: () => void;
 }

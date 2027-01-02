@@ -14,6 +14,8 @@ import type {
 	BrowserOp,
 	BrowserOpResult,
 	CoworkingBrowserInput,
+	CoworkingBrowserCaller,
+	CoworkingBrowserPolicies,
 } from '../../shared/coworkingBrowser';
 import type { CoworkingInstallStatus } from '../../shared/ipcContractTypes';
 
@@ -64,7 +66,8 @@ export interface CoworkingApi {
 		inputs: CoworkingBrowserInput[],
 		interactionEnabled: boolean,
 		agentType?: string,
-		confirmPolicy?: BrowserConfirmPolicy
+		confirmPolicy?: BrowserConfirmPolicy,
+		providerPolicies?: CoworkingBrowserPolicies
 	): Promise<void>;
 
 	/** The Coworking `browser:N` id of a browser tab, or null when Coworking does
@@ -85,7 +88,8 @@ export interface CoworkingApi {
 			sessionId: string,
 			op: BrowserOp,
 			responseChannel: string,
-			needsConfirm?: boolean
+			needsConfirm?: boolean,
+			caller?: CoworkingBrowserCaller
 		) => void
 	): () => void;
 	sendBrowserOpResponse(responseChannel: string, result: BrowserOpResult): void;

@@ -169,6 +169,67 @@ describe('runtime/pianola', () => {
 		pianola.dispose();
 	});
 
+	it('leaves an agent with Auto Drive on to Auto Drive, also when it is switched on mid-read', async () => {
+		const tab: AITabRecord = {
+			id: 'tab-1',
+			name: 'Work',
+			createdAt: 1000,
+			logs: [
+				{ id: 'u1', timestamp: 1000, source: 'user', text: 'Fix the tests' },
+				{ id: 'a1', timestamp: 1500, source: 'stdout', text: 'Should I run npm test now?' },
+			],
+		};
+		const autoDrive = { enabled: true, instructions: 'Say yes to tests.' };
+		const manual: AgentRecord = {
+			id: 'agent-1',
+			name: 'Worker',
+			toolType: 'claude-code',
+			cwd: tmpDir,
+			aiTabs: [tab],
+		};
+		let agent: AgentRecord = { ...manual, autoDrive };
+		const bus = createEventBus('[test]');
+		const send = vi.fn().mockResolvedValue({ ok: true, value: { status: 'started' } });
+		const readTurn = vi.fn(async () => {
+			agent = { ...manual, autoDrive };
+			return makeReading();
+		});
+		const pianola = createRuntimePianola({
+			paths,
+			repository: {
+				getAgent: () => agent,
+				getTab: () => tab,
+				listAgents: () => [agent],
+			},
+			bus,
+			turns: { send },
+			isTabBusy: () => false,
+			deps: { readTurn },
+		});
+		const finishTurn = async () => {
+			bus.emit({
+				type: 'turn',
+				agentId: 'agent-1',
+				tabId: 'tab-1',
+				event: { kind: 'outcome', outcome: 'completed', exitCode: 0, at: 2000 },
+			});
+			for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+		};
+
+		expect(pianola.drivesAgent('agent-1')).toBe(false);
+		await finishTurn();
+		expect(readTurn).not.toHaveBeenCalled();
+
+		agent = manual;
+		expect(pianola.drivesAgent('agent-1')).toBe(true);
+		await finishTurn();
+		await vi.waitFor(() => expect(readTurn).toHaveBeenCalledTimes(1), { interval: 5 });
+		await finishTurn();
+		expect(send).not.toHaveBeenCalled();
+
+		pianola.dispose();
+	});
+
 	it('aborts without sending if the tab moves on while reading', async () => {
 		const tab: AITabRecord = {
 			id: 'tab-1',

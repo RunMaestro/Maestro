@@ -5,6 +5,8 @@ import {
 	CUE_CHAIN_RUNS_BOUNDS,
 	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
 	CUE_EVENT_TYPES,
+	CUE_GATE_MAX_CONDITION_LENGTH,
+	CUE_GATE_ON_UNAVAILABLE,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GLOBAL_CONCURRENCY_BOUNDS,
 	CUE_HEARTBEAT_INTERVAL_BOUNDS,
@@ -15,6 +17,11 @@ import {
 	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
+	DEFAULT_CUE_INJECTION_THRESHOLD,
+	cueInjectionThresholdProblem,
+	CUE_ON_BATTERY,
+	cueEventCanHoldOnBattery,
+	parseCueOnBattery,
 	CUE_SHELL_ARG_MODES,
 	CUE_SUSFACTOR_FAIL_MODES,
 	MAX_CUE_CONCURRENT_COMMANDS,
@@ -26,6 +33,7 @@ import {
 } from '../../../shared/cue';
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
 import { TIER_LEVELS, asTierLevel } from '../../../shared/modelTiers';
+import { parseRunOnTarget } from '../../../shared/local-models/run-on';
 
 /**
  * A numeric limit's bounds, from the policy registry. Every range this
@@ -195,6 +203,13 @@ function validateAutoRunField(value: unknown, prefix: string, errors: string[]):
 		if (cfg[key] !== undefined && typeof cfg[key] !== 'string') {
 			errors.push(`${prefix}: "auto_run.${key}" must be a string when provided`);
 		}
+	}
+
+	// Refused, not dropped: a run that silently lost its target would run on
+	// the agent's own model, which may be a paid provider the author avoided.
+	if (cfg.run_on !== undefined) {
+		const runOn = parseRunOnTarget(cfg.run_on);
+		if (!runOn.ok) errors.push(`${prefix}: "auto_run.run_on": ${runOn.error}`);
 	}
 
 	for (const key of ['loop_enabled', 'ignore_model_hints', 'auto_resume_on_error'] as const) {
@@ -485,6 +500,54 @@ export function validateSubscription(
 		if (!isIntegerWithin(subRecord.fan_in_timeout_minutes, fanInBounds)) {
 			errors.push(
 				`${prefix}: "fan_in_timeout_minutes" must be a positive integer between ${boundsRange(fanInBounds)}`
+			);
+		}
+	}
+
+	if (subRecord.gate !== undefined) {
+		if (typeof subRecord.gate !== 'string' || subRecord.gate.trim().length === 0) {
+			errors.push(
+				`${prefix}: "gate" must be a non-empty string (a condition the event must meet, in plain language)`
+			);
+		} else if (subRecord.gate.length > CUE_GATE_MAX_CONDITION_LENGTH) {
+			errors.push(
+				`${prefix}: "gate" must be at most ${CUE_GATE_MAX_CONDITION_LENGTH} characters (one sentence is enough)`
+			);
+		}
+	}
+	if (subRecord.gate_on_unavailable !== undefined) {
+		if (
+			typeof subRecord.gate_on_unavailable !== 'string' ||
+			!(CUE_GATE_ON_UNAVAILABLE as readonly string[]).includes(subRecord.gate_on_unavailable)
+		) {
+			errors.push(
+				`${prefix}: "gate_on_unavailable" must be one of: ${CUE_GATE_ON_UNAVAILABLE.join(', ')} (what a gate does when its model cannot answer; omitted = run)`
+			);
+		}
+	}
+
+	if (subRecord.screen_injection !== undefined && typeof subRecord.screen_injection !== 'boolean') {
+		errors.push(
+			`${prefix}: "screen_injection" must be true or false (omitted = screen shell commands that use untrusted text)`
+		);
+	}
+	if (
+		subRecord.injection_threshold !== undefined &&
+		cueInjectionThresholdProblem(subRecord.injection_threshold) !== null
+	) {
+		errors.push(
+			`${prefix}: "injection_threshold" must be a number above 0 and at most 1 (omitted = ${DEFAULT_CUE_INJECTION_THRESHOLD})`
+		);
+	}
+
+	if (subRecord.on_battery !== undefined) {
+		if (!parseCueOnBattery(subRecord.on_battery)) {
+			errors.push(
+				`${prefix}: "on_battery" must be one of: ${CUE_ON_BATTERY.join(', ')} (omitted = follow the Save battery setting)`
+			);
+		} else if (typeof subRecord.event === 'string' && !cueEventCanHoldOnBattery(subRecord.event)) {
+			errors.push(
+				`${prefix}: "on_battery" is not supported on "${subRecord.event}", which never waits for power`
 			);
 		}
 	}

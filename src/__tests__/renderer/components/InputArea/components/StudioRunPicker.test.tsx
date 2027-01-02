@@ -32,6 +32,17 @@ vi.mock('../../../../../renderer/stores/settingsStore', () => ({
 		s.encoreFeatures.studio === true,
 }));
 
+const SOURCE_SPEC = 'ollama/deepseek';
+const pickSource = vi.fn();
+vi.mock('../../../../../renderer/components/shared/ModelSourceDetails', () => ({
+	useModelSourceMenu: () => ({
+		groups: [{ label: 'Ollama', options: [{ value: SOURCE_SPEC, label: 'deepseek' }] }],
+		selectedSpec: SOURCE_SPEC,
+		onSelect: pickSource,
+		loading: false,
+	}),
+}));
+
 function makeSession(overrides: Partial<Session> = {}): Session {
 	return createMockSession({
 		id: 'thread-1',
@@ -170,6 +181,40 @@ describe('StudioRunPicker & inline provider handoff', () => {
 		expect(labels).toContain('claude-haiku-4-5');
 		expect(labels).toContain('claude-haiku-4-5-20251001');
 		expect(labels).toContain('Opus 4.6');
+	});
+
+	it('names the model source in force, and a provider model in its panel ends it', () => {
+		const session = makeSession();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		const onModelChange = vi.fn();
+		const onSourceChange = vi.fn();
+		render(
+			<Picker
+				session={session}
+				offersModel
+				currentModel="opus"
+				runOn="deepseek on Ollama"
+				modelSources={{
+					toolType: 'claude-code',
+					value: { type: 'source', endpointId: 'ep-ollama', model: 'deepseek' },
+					onChange: onSourceChange,
+				}}
+				availableModels={['opus', 'sonnet']}
+				onModelChange={onModelChange}
+			/>
+		);
+		expect(trigger()).toHaveTextContent(/^Claude Codedeepseek on Ollama$/);
+
+		fireEvent.click(trigger());
+		const chosen = screen.getAllByRole('menuitemradio', { checked: true });
+		expect(chosen.map((row) => row.textContent)).toEqual(['deepseek']);
+		fireEvent.click(chosen[0]);
+		expect(pickSource).toHaveBeenCalledWith(SOURCE_SPEC);
+		expect(onSourceChange).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole('menuitemradio', { name: /Sonnet/ }));
+		expect(onModelChange).toHaveBeenCalledWith('sonnet');
+		expect(onSourceChange).toHaveBeenCalledWith({ type: 'provider' });
 	});
 
 	it('switches CLI mid-thread, parks the outgoing session, and queues typed pendingProviderHandoff without touching pendingMergedContext', () => {

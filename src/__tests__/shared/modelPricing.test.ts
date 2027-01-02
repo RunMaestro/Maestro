@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	resolveModelPricing,
 	normalizeModelId,
+	sameModel,
 	calculateModelCost,
 	calculateWithPricing,
 	computeClaudeUsageCost,
@@ -321,6 +322,7 @@ describe('OpenAI (Codex) pricing', () => {
 			'gpt-6-astra',
 			'gpt-6.1-terra',
 			'gpt-6.2-sol',
+			'gpt-6.3-astra',
 			'gpt-daybreak-blue-latest',
 		]) {
 			expect(resolvePriceKey(slug)).toBe(slug);
@@ -749,5 +751,13 @@ describe('billableInputTokens', () => {
 		expect(
 			billableInputTokens({ inputTokens: 10, cacheReadTokens: 50 }, resolveModelPricing('gpt-5'))
 		).toBe(0);
+	});
+});
+
+describe('sameModel', () => {
+	it('ignores the window marker and a date suffix', () => {
+		expect(sameModel('claude-opus-5-5[1m]', 'claude-opus-5-5')).toBe(true);
+		expect(sameModel('claude-haiku-4-5-20251001', 'claude-haiku-4-5')).toBe(true);
+		expect(sameModel('claude-opus-5-5', 'claude-sonnet-5-5')).toBe(false);
 	});
 });

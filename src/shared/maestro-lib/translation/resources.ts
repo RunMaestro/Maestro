@@ -1,8 +1,8 @@
 import { canonicalJson } from '../../canonicalJson';
-import { realpathThroughAncestorStrict } from '../../pathUtils';
 import { isPathAtOrUnderRoot } from '../../worktreePaths';
 import { lenientFrontmatterFields } from '../../frontmatterFields';
-import * as fs from 'node:fs/promises';
+import type { TranslationFs } from './fs-port';
+import { localTranslationFs, realpathThroughAncestorOn } from './local-fs';
 import * as path from 'node:path';
 import yaml from 'js-yaml';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
@@ -20,12 +20,25 @@ export interface TranslationResources {
 	limitations: TranslationLimitation[];
 }
 
-async function resolveResourceRoot(root: string): Promise<string> {
+/** Instruction files read at a project root, and at an account root when it is selected. */
+export const INSTRUCTION_FILE_NAMES = ['CLAUDE.md', 'AGENTS.md'] as const;
+
+/** Project folders holding one skill per directory, in the order they are collected. */
+export const PROJECT_SKILL_ROOTS = [
+	'.claude/skills',
+	'.agents/skills',
+	'.codex/skills',
+	'.grok/skills',
+	'.opencode/skills',
+] as const;
+
+async function resolveResourceRoot(root: string, nativeFs: TranslationFs): Promise<string> {
+	const paths = nativeFs?.paths ?? path;
 	try {
-		return await fs.realpath(root);
+		return await nativeFs.realpath(root);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-		return path.resolve(root);
+		return paths.resolve(root);
 	}
 }
 
@@ -49,9 +62,9 @@ export function grokSubagentUnpinned(
 }
 
 /** Count the `*.md` files under a directory; a missing directory has none. */
-async function countMarkdownFiles(directory: string): Promise<number> {
+async function countMarkdownFiles(directory: string, nativeFs: TranslationFs): Promise<number> {
 	try {
-		return (await fs.readdir(directory, { recursive: true })).filter((name) =>
+		return (await nativeFs.readdir(directory, { recursive: true })).filter((name) =>
 			name.toLowerCase().endsWith('.md')
 		).length;
 	} catch (error) {
@@ -67,16 +80,20 @@ async function countMarkdownFiles(directory: string): Promise<number> {
  * root (compat.rs `rules_dirs`) but the rule file semantics are not, and
  * `.grok/agents` has no pinned loader at all. Nothing is read beyond names.
  */
-async function unpinnedGrokProjectResources(projectRoot: string): Promise<TranslationLimitation[]> {
+async function unpinnedGrokProjectResources(
+	projectRoot: string,
+	nativeFs: TranslationFs
+): Promise<TranslationLimitation[]> {
+	const paths = nativeFs?.paths ?? path;
 	const limitations: TranslationLimitation[] = [];
-	const rules = await countMarkdownFiles(path.join(projectRoot, '.grok', 'rules'));
+	const rules = await countMarkdownFiles(paths.join(projectRoot, '.grok', 'rules'), nativeFs);
 	if (rules > 0)
 		limitations.push({
 			code: 'grok-rules-unsupported',
 			severity: 'warning',
 			message: `${rules} rule file${rules === 1 ? '' : 's'} in .grok/rules ${rules === 1 ? 'is' : 'are'} not carried: Grok's rule loader semantics are not pinned, and no other provider reads that folder. The files stay in the project.`,
 		});
-	const agents = await countMarkdownFiles(path.join(projectRoot, '.grok', 'agents'));
+	const agents = await countMarkdownFiles(paths.join(projectRoot, '.grok', 'agents'), nativeFs);
 	if (agents > 0) limitations.push(grokSubagentUnpinned('warning', '.grok/agents'));
 	return limitations;
 }
@@ -89,32 +106,35 @@ async function unpinnedGrokProjectResources(projectRoot: string): Promise<Transl
  * folder is not this project's to share: account-wide memory, another project's
  * memory, or a link that leaves both the project and the account.
  */
-export async function resolveProjectMemory(claude: TranslationIdentity): Promise<{
+export async function resolveProjectMemory(
+	claude: TranslationIdentity,
+	nativeFs: TranslationFs = localTranslationFs
+): Promise<{
 	directory?: string;
 	/** Folders Claude's subagents keep their own memory in, inside the project. */
 	subagentDirectories: string[];
 	limitations: TranslationLimitation[];
 }> {
-	const comparable = (value: string) =>
-		process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
-	const real = (file: string) => {
-		const resolved = realpathThroughAncestorStrict(file);
+	const paths = nativeFs.paths ?? path;
+	const comparable = (value: string) => value.split(paths.sep).join('/');
+	const real = async (file: string) => {
+		const resolved = await realpathThroughAncestorOn(nativeFs, file);
 		return resolved === null ? null : comparable(resolved);
 	};
+	const projectRoot = await real(claude.projectRoot);
 	const under = (file: string, root: string | null) => !!root && isPathAtOrUnderRoot(file, root);
 	const subagentDirectories: string[] = [];
 	const linkedSubagentMemory: TranslationLimitation[] = [];
 	for (const name of ['.claude/agent-memory', '.claude/agent-memory-local']) {
-		const directory = path.join(claude.projectRoot, name);
-		const stat = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+		const directory = paths.join(claude.projectRoot, name);
+		const stat = await nativeFs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
 			if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
 			throw error;
 		});
 		if (!stat?.isDirectory()) continue;
 		// `.claude` itself can be a link, so the folder is checked where it really is.
-		const resolved = realpathThroughAncestorStrict(directory);
-		if (resolved && under(comparable(resolved), real(claude.projectRoot)))
-			subagentDirectories.push(resolved);
+		const resolved = await realpathThroughAncestorOn(nativeFs, directory);
+		if (resolved && under(comparable(resolved), projectRoot)) subagentDirectories.push(resolved);
 		else
 			linkedSubagentMemory.push({
 				code: 'unsafe-resource-scope',
@@ -125,12 +145,14 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
 	const memory = await discoverClaudeMemoryRoot(
 		claude.projectRoot,
 		claude.accountRoot,
-		claude.memoryProjectRoot
+		claude.memoryProjectRoot,
+		nativeFs,
+		claude.remoteHome
 	);
 	const ignoredDirectories: TranslationLimitation[] = memory.ignored.map((ignored) => ({
 		code: 'project-memory-directory-ignored',
 		severity: 'warning',
-		message: `${path.relative(claude.projectRoot, ignored.settingsPath).replace(/\\/g, '/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
+		message: `${paths.relative(claude.projectRoot, ignored.settingsPath).split(paths.sep).join('/')} sets autoMemoryDirectory to ${ignored.directory}, which resolves to ${ignored.resolvedPath}, outside the project and the Claude account folder. A repository setting may only name a folder inside one of them, so Maestro ignored it.`,
 	}));
 	const limitations = [...linkedSubagentMemory, ...ignoredDirectories];
 	if (memory.source === 'account') {
@@ -142,15 +164,20 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
 		});
 		return { subagentDirectories, limitations };
 	}
-	const directory = realpathThroughAncestorStrict(memory.path);
+	const directory = await realpathThroughAncestorOn(nativeFs, memory.path);
 	// Profiles often share one `projects` folder through a link, and Claude keeps the
 	// project's memory inside it, so the folder counts as the account wherever it is.
 	const account = [
-		real(claude.accountRoot),
-		real(claude.nativeSessionRoot ?? path.join(claude.accountRoot, 'projects')),
+		await real(claude.accountRoot),
+		await real(claude.nativeSessionRoot ?? paths.join(claude.accountRoot, 'projects')),
 	];
-	const own = real(
-		resolveClaudeMemoryPath(claude.memoryProjectRoot ?? claude.projectRoot, claude.accountRoot)
+	const own = await real(
+		resolveClaudeMemoryPath(
+			claude.memoryProjectRoot ?? claude.projectRoot,
+			claude.accountRoot,
+			undefined,
+			claude.remoteHome
+		)
 	);
 	// A repository can name any folder of the account in its settings. Only this
 	// project's own memory folder is its to share, never the account or a folder above it.
@@ -159,7 +186,7 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
 		!account.some((root) => root !== null && under(root, comparable(directory))) &&
 		(account.some((root) => under(comparable(directory), root))
 			? comparable(directory) === own
-			: under(comparable(directory), real(claude.projectRoot)));
+			: under(comparable(directory), projectRoot));
 	if (!shareable) {
 		limitations.push({
 			code: 'unsafe-resource-scope',
@@ -178,11 +205,13 @@ export async function resolveProjectMemory(claude: TranslationIdentity): Promise
  */
 export async function collectTranslationResources(
 	identity: TranslationIdentity,
-	scope: TranslationScope
+	scope: TranslationScope,
+	nativeFs: TranslationFs = localTranslationFs
 ): Promise<TranslationResources> {
+	const paths = nativeFs.paths ?? path;
 	const projectRoot = identity.projectRoot;
-	const realProjectRoot = await resolveResourceRoot(projectRoot);
-	const realAccountRoot = await resolveResourceRoot(identity.accountRoot);
+	const realProjectRoot = await resolveResourceRoot(projectRoot, nativeFs);
+	const realAccountRoot = await resolveResourceRoot(identity.accountRoot, nativeFs);
 	const artifacts: TranslationArtifact[] = [];
 	const limitations: TranslationLimitation[] = [];
 	const seen = new Map<string, string>();
@@ -193,38 +222,38 @@ export async function collectTranslationResources(
 		prefix: string;
 		allowedRoot?: string;
 	}> = [
-		...['CLAUDE.md', 'AGENTS.md'].map((name) => ({
-			file: path.join(projectRoot, name),
+		...INSTRUCTION_FILE_NAMES.map((name) => ({
+			file: paths.join(projectRoot, name),
 			kind: 'instruction' as const,
 			scope: 'project' as const,
 			prefix: name,
 		})),
 		// `.grok/skills` is one of Grok's always-on skill roots (pinned compat.rs
 		// `skill_config_dirs`); `.agents/skills` is the other and is already here.
-		...['.claude/skills', '.agents/skills', '.codex/skills', '.grok/skills'].map((name) => ({
-			file: path.join(projectRoot, name),
+		...PROJECT_SKILL_ROOTS.map((name) => ({
+			file: paths.join(projectRoot, name),
 			kind: 'skill' as const,
 			scope: 'project' as const,
 			prefix: name,
 		})),
 		...['.claude/agents', '.codex/agents'].map((name) => ({
-			file: path.join(projectRoot, name),
+			file: paths.join(projectRoot, name),
 			kind: 'subagent' as const,
 			scope: 'project' as const,
 			prefix: name,
 		})),
 	];
-	limitations.push(...(await unpinnedGrokProjectResources(projectRoot)));
+	limitations.push(...(await unpinnedGrokProjectResources(projectRoot, nativeFs)));
 	if (identity.provider === 'claude-code')
-		limitations.push(...(await resolveProjectMemory(identity)).limitations);
+		limitations.push(...(await resolveProjectMemory(identity, nativeFs)).limitations);
 	for (const file of scope.selectedUserResources) {
-		const relative = path.relative(identity.accountRoot, file).replace(/\\/g, '/');
+		const relative = paths.relative(identity.accountRoot, file).split(paths.sep).join('/');
 		const approved = identity.userResourceRoots?.find(
 			(root) =>
 				isPathAtOrUnderRoot(
-					path.resolve(file).replace(/\\/g, '/'),
-					path.resolve(root.path).replace(/\\/g, '/')
-				) && path.resolve(file) !== path.resolve(root.path)
+					paths.resolve(file).split(paths.sep).join('/'),
+					paths.resolve(root.path).split(paths.sep).join('/')
+				) && paths.resolve(file) !== paths.resolve(root.path)
 		);
 		const kind =
 			approved?.kind ??
@@ -239,7 +268,7 @@ export async function collectTranslationResources(
 							: null);
 		if (
 			!kind ||
-			!path.isAbsolute(file) ||
+			!paths.isAbsolute(file) ||
 			(!approved && relative.startsWith('../')) ||
 			relative.endsWith('memory_summary.md')
 		) {
@@ -268,16 +297,16 @@ export async function collectTranslationResources(
 			file,
 			kind,
 			scope: 'selected-user',
-			allowedRoot: approved?.path ?? path.join(identity.accountRoot, relative.split('/')[0]),
+			allowedRoot: approved?.path ?? paths.join(identity.accountRoot, relative.split('/')[0]),
 			prefix: approved
-				? `selected-user/${category}/${path.relative(approved.path, file).replace(/\\/g, '/')}`
+				? `selected-user/${category}/${paths.relative(approved.path, file).split(paths.sep).join('/')}`
 				: `selected-user/${relative}`,
 		});
 	}
 	for (const root of roots) {
 		let stat;
 		try {
-			stat = await fs.stat(root.file);
+			stat = await nativeFs.stat(root.file);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 				if (root.allowedRoot)
@@ -290,12 +319,12 @@ export async function collectTranslationResources(
 			}
 			throw error;
 		}
-		const realRoot = await fs.realpath(root.file);
+		const realRoot = await nativeFs.realpath(root.file);
 		if (
 			root.allowedRoot &&
 			!isPathAtOrUnderRoot(
-				realRoot.replace(/\\/g, '/'),
-				(await resolveResourceRoot(root.allowedRoot)).replace(/\\/g, '/')
+				realRoot.split(paths.sep).join('/'),
+				(await resolveResourceRoot(root.allowedRoot, nativeFs)).split(paths.sep).join('/')
 			)
 		) {
 			limitations.push({
@@ -307,7 +336,10 @@ export async function collectTranslationResources(
 		}
 		if (
 			stat.isDirectory() &&
-			isPathAtOrUnderRoot(realAccountRoot.replace(/\\/g, '/'), realRoot.replace(/\\/g, '/'))
+			isPathAtOrUnderRoot(
+				realAccountRoot.split(paths.sep).join('/'),
+				realRoot.split(paths.sep).join('/')
+			)
 		) {
 			limitations.push({
 				code: 'unsafe-resource-scope',
@@ -319,11 +351,14 @@ export async function collectTranslationResources(
 		}
 		if (
 			root.scope === 'project' &&
-			!isPathAtOrUnderRoot(realRoot.replace(/\\/g, '/'), realProjectRoot.replace(/\\/g, '/'))
+			!isPathAtOrUnderRoot(
+				realRoot.split(paths.sep).join('/'),
+				realProjectRoot.split(paths.sep).join('/')
+			)
 		) {
-			const link = await fs.lstat(root.file);
+			const link = await nativeFs.lstat(root.file);
 			if (link.isSymbolicLink()) {
-				const target = await fs.readlink(root.file);
+				const target = await nativeFs.readlink(root.file);
 				const artifact = translationArtifact(
 					root.kind,
 					root.file,
@@ -343,21 +378,21 @@ export async function collectTranslationResources(
 			continue;
 		}
 		const entries = stat.isDirectory()
-			? (await fs.readdir(root.file, { recursive: true }))
-					.map((name) => path.join(root.file, name))
+			? (await nativeFs.readdir(root.file, { recursive: true }))
+					.map((name) => paths.join(root.file, name))
 					.sort()
 			: [root.file];
 		const directoryLinks: string[] = [];
 		for (const file of entries) {
 			// Recursive readdir can include children of directory symlinks. The sorted
 			// parent is archived first; never import its children as ordinary files.
-			if (directoryLinks.some((link) => file.startsWith(link + path.sep))) continue;
-			const lst = await fs.lstat(file);
+			if (directoryLinks.some((link) => file.startsWith(link + paths.sep))) continue;
+			const lst = await nativeFs.lstat(file);
 			if (lst.isDirectory()) continue;
-			const real = await fs.realpath(file);
+			const real = await nativeFs.realpath(file);
 			// Existing AGENTS.md -> CLAUDE.md loads once, with the original link preserved.
 			if (seen.has(real) && !lst.isSymbolicLink()) continue;
-			if (path.basename(file) === 'memory_summary.md') {
+			if (paths.basename(file) === 'memory_summary.md') {
 				limitations.push({
 					code: 'generated-global-memory',
 					severity: 'warning',
@@ -366,20 +401,22 @@ export async function collectTranslationResources(
 				});
 				continue;
 			}
-			const directoryLink = lst.isSymbolicLink() && (await fs.stat(file)).isDirectory();
+			const directoryLink = lst.isSymbolicLink() && (await nativeFs.stat(file)).isDirectory();
 			if (directoryLink) directoryLinks.push(file);
 			const outsideScope = !isPathAtOrUnderRoot(
-				real.replace(/\\/g, '/'),
-				(root.scope === 'project' ? realProjectRoot : realRoot).replace(/\\/g, '/')
+				real.split(paths.sep).join('/'),
+				(root.scope === 'project' ? realProjectRoot : realRoot).split(paths.sep).join('/')
 			);
 			const archiveOnlyLink = lst.isSymbolicLink() && (directoryLink || outsideScope);
-			const data = archiveOnlyLink ? Buffer.from(await fs.readlink(file)) : await fs.readFile(real);
+			const data = archiveOnlyLink
+				? Buffer.from(await nativeFs.readlink(file))
+				: await nativeFs.readFile(real);
 			const relativePath = stat.isDirectory()
-				? `${root.prefix}/${path.relative(root.file, file).replace(/\\/g, '/')}`
+				? `${root.prefix}/${paths.relative(root.file, file).split(paths.sep).join('/')}`
 				: root.prefix;
 			const artifact = translationArtifact(root.kind, file, relativePath, data, root.scope);
-			artifact.mode = 0o600 | ((await fs.stat(file)).mode & 0o100);
-			if (lst.isSymbolicLink()) artifact.symlinkTarget = await fs.readlink(file);
+			artifact.mode = 0o600 | ((await nativeFs.stat(file)).mode & 0o100);
+			if (lst.isSymbolicLink()) artifact.symlinkTarget = await nativeFs.readlink(file);
 			if (seen.has(real)) artifact.metadata = { aliasOf: seen.get(real) };
 			else seen.set(real, artifact.id);
 			if (archiveOnlyLink) {
@@ -394,7 +431,7 @@ export async function collectTranslationResources(
 			if (
 				!archiveOnlyLink &&
 				!artifact.metadata?.aliasOf &&
-				((root.kind === 'skill' && path.basename(file) === 'SKILL.md') || root.kind === 'subagent')
+				((root.kind === 'skill' && paths.basename(file) === 'SKILL.md') || root.kind === 'subagent')
 			) {
 				const projection = projectResourceDefinition(
 					artifact,

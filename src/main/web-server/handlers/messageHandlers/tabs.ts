@@ -28,9 +28,11 @@ import { pianolaRuleSetRevision } from '../../../pianola/rule-set-revision';
 import { pianolaScopeSnapshotFromDesktop } from '../../../../shared/pianola/pianola-scope-cycle';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { captureException } from '../../../utils/sentry';
+import { resolveEncoreFeatures } from '../../../../shared/encoreFeatureDefaults';
 
 import { readBackgroundField, readSwitchToAgentField } from '../../../../shared/focusPlacement';
 import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTypes';
+import { parseConsultChain } from '../../../../shared/consultBudget';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import { readCallerMessageFields } from '../../../../shared/agentDelegation';
 import fs from 'fs/promises';
@@ -54,12 +56,9 @@ import {
 	UI_SURFACES,
 	isSurfaceInSeason,
 	resolveUiSurface,
-	resolveUiSurfaceTab,
-	surfaceTabIds,
+	resolveUiSurfaceTarget,
 	uiSurfaceRefusal,
-	type UiSurfaceTab,
 } from '../../../../shared/uiSurfaces';
-import { resolveEncoreFeatures } from '../../../../shared/encoreFeatureDefaults';
 import { parseDesignPickCommandRequest } from '../../../../shared/designPickCommands';
 import { readBrowserPickTarget } from '../../../../shared/coworkingBrowser';
 import { parseOpenBrowserTabUrl } from '../../../../shared/browserTabUrl';
@@ -74,6 +73,23 @@ import {
 	retryBrowserTunnel,
 } from '../../../browser-tunnel';
 import { normalizeRenameTabResult } from '../../types';
+import { currentEncoreFeatures } from '../bridgePathGuard';
+
+/** Refuse retired quick-switch requests from older clients without changing session data. */
+export async function handleTabProvider(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	ctx.send(client, {
+		type: 'tab_provider_result',
+		sessionId: message.sessionId,
+		tabId: message.tabId,
+		requestId: message.requestId,
+		success: false,
+		error: 'Per-tab provider switching has been removed. Change the provider in Edit Agent.',
+	});
+}
 
 const newTabAdmissions = new WeakMap<MessageHandlerContext['callbacks'], PianolaNewTabDispatch>();
 /**
@@ -132,6 +148,7 @@ export function newTabAdmission(ctx: MessageHandlerContext): PianolaNewTabDispat
 						timestamp: Date.now(),
 						type: 'message',
 						text: request.prompt,
+						...(request.consultChain ? { consultChain: request.consultChain } : {}),
 						tabId: tab.id,
 						tabName: tab.name ?? undefined,
 						readOnlyMode: tab.readOnlyMode === true || tab.permissionMode === 'readonly',
@@ -434,7 +451,10 @@ export function handleOpenFileTab(
 	// field keeps today's open-and-play behaviour for every existing caller.
 	const mediaMode: MediaOpenMode = message.mediaMode === 'queue' ? 'queue' : 'play';
 	const heading = typeof message.heading === 'string' ? message.heading.trim() : '';
-	const headingField = heading ? { heading } : {};
+	const landingFields = {
+		...(heading ? { heading } : {}),
+		...(message.documentChat === true ? { documentChat: true } : {}),
+	};
 	logger.info(
 		`[Web] Received open_file_tab message: session=${sessionId}, filePath=${filePath}, background=${background}, switchToAgent=${switchToAgent}, mediaMode=${mediaMode}`,
 		LOG_CONTEXT
@@ -492,7 +512,7 @@ export function handleOpenFileTab(
 		notConfigured: 'File tab opening not configured',
 		replyType: 'open_file_tab_result',
 		invoke: (cb) =>
-			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...headingField }),
+			cb(sessionId, resolved, { background, switchToAgent, mediaMode, ...landingFields }),
 		formatReply: (success) => ({
 			success,
 			sessionId,
@@ -500,7 +520,7 @@ export function handleOpenFileTab(
 			background,
 			switchToAgent,
 			mediaMode,
-			...headingField,
+			...landingFields,
 		}),
 		errorMode: 'typed',
 		typedFailureExtra: { sessionId },
@@ -961,6 +981,9 @@ export function handleNewAITabWithPrompt(
 	// background=true creates the tab without switching to/focusing it.
 	// `maestro-cli dispatch --new-tab` sets this by default; `--focus` clears it.
 	const background = message.background === true;
+	// The new tab's turn's place in a consult chain, admitted and paid for by
+	// `maestro-cli dispatch` (see handleSendCommand). Not a chain reads as none.
+	const consultChain = parseConsultChain(message.consultChain);
 	// hidden=true creates the tab with no chip in the strip: a hand-off another
 	// agent (or Cue) dispatched runs out of sight until the user opens it from a
 	// toast or the delegation pill. `dispatch --new-tab` sets it by default;
@@ -1044,6 +1067,7 @@ export function handleNewAITabWithPrompt(
 					prompt,
 					background,
 					hidden,
+					consultChain,
 					mentionRouting: routingField.routing,
 				},
 				(tabId) => {
@@ -1096,6 +1120,7 @@ export function handleNewAITabWithPrompt(
 			prompt,
 			background,
 			hidden,
+			consultChain,
 			routingField.routing,
 			undefined,
 			undefined,
@@ -1442,8 +1467,9 @@ function readEncoreFeatures(): ReturnType<typeof resolveEncoreFeatures> {
 
 /**
  * Handle open_modal message - open one of the app's modals / dashboards by
- * `UiSurface.id`, optionally on a specific tab. Both the surface and the tab
- * are validated here so the renderer only ever receives ids it can act on.
+ * `UiSurface.id`, optionally on a specific tab, on one agent group, or on one
+ * agent. The surface, the tab and whether the surface takes a group or an agent
+ * are validated here so the renderer only ever receives a request it can act on.
  */
 export function handleOpenModal(
 	ctx: MessageHandlerContext,
@@ -1453,6 +1479,12 @@ export function handleOpenModal(
 	const surfaceName = typeof message.surface === 'string' ? message.surface : '';
 	const tabName =
 		typeof message.tab === 'string' && message.tab.length > 0 ? message.tab : undefined;
+	const subTabName =
+		typeof message.subTab === 'string' && message.subTab.length > 0 ? message.subTab : undefined;
+	const groupId =
+		typeof message.group === 'string' && message.group.length > 0 ? message.group : undefined;
+	const agentId =
+		typeof message.agent === 'string' && message.agent.length > 0 ? message.agent : undefined;
 	let modalParams: Record<string, string> | undefined;
 	if (message.params && typeof message.params === 'object' && !Array.isArray(message.params)) {
 		const entries: Array<[string, string]> = [];
@@ -1488,36 +1520,54 @@ export function handleOpenModal(
 		return;
 	}
 
-	let tabId: string | undefined;
-	let resolvedTab: UiSurfaceTab | null = null;
-	if (tabName !== undefined) {
-		const tab = resolveUiSurfaceTab(surface, tabName);
-		resolvedTab = tab;
-		if (!tab) {
-			const valid = surfaceTabIds(surface);
-			sendResult(
-				false,
-				valid.length > 0
-					? `Unknown tab "${tabName}" for ${surface.label}. Valid tabs: ${valid.join(', ')}`
-					: `${surface.label} has no tabs.`
-			);
-			return;
-		}
-		tabId = tab.id;
+	// The renderer cannot tell who asked, so the check is made here.
+	if (surface.cliOnly && !client.cli) {
+		sendResult(false, `${surface.label} cannot be opened over the web interface`);
+		return;
+	}
+
+	const target = resolveUiSurfaceTarget(surface, {
+		tab: tabName,
+		subTab: subTabName,
+		group: groupId,
+		agent: agentId,
+	});
+	if ('error' in target) {
+		sendResult(false, target.error);
+		return;
+	}
+	const tabId = target.tab?.id;
+	const subTabId = target.subTab?.id;
+
+	// A surface behind a switched-off Encore Feature does not open: the app
+	// shows a toast and stays as it was. The caller is told so here, with the
+	// same sentence, instead of hearing that it opened.
+	const refusal = uiSurfaceRefusal(surface, target.subTab ?? target.tab, currentEncoreFeatures());
+	if (refusal) {
+		sendResult(false, refusal);
+		return;
+	}
+
+	// An agent's surface has nothing to show for an agent that is gone, and the
+	// renderer would open nothing without a word. A group is not checked the
+	// same way: the one surface that takes an optional group falls back to
+	// every agent.
+	if (
+		target.agent !== undefined &&
+		ctx.callbacks.getSessions &&
+		!ctx.callbacks.getSessions().some((session) => session.id === target.agent)
+	) {
+		sendResult(false, `Agent not found: ${target.agent}`);
+		return;
 	}
 
 	// A surface behind a switched-off Encore Feature does not exist for the user.
 	// Refuse here so the caller gets a clear error; the renderer refuses too, but
 	// silently (no toast advertising the disabled feature), and its answer never
 	// travels back over this one-way send.
-	const refusal = uiSurfaceRefusal(surface, resolvedTab, readEncoreFeatures());
-	if (refusal) {
-		sendResult(false, refusal);
-		return;
-	}
 
 	logger.info(
-		`[Web] Received open_modal message: surface=${surface.id}, tab=${tabId ?? '-'}`,
+		`[Web] Received open_modal message: surface=${surface.id}, tab=${tabId ?? '-'}, subTab=${subTabId ?? '-'}, group=${target.group ?? '-'}, agent=${target.agent ?? '-'}`,
 		LOG_CONTEXT
 	);
 
@@ -1532,6 +1582,9 @@ export function handleOpenModal(
 			cb({
 				surface: surface.id,
 				tab: tabId,
+				subTab: subTabId,
+				group: target.group,
+				agent: target.agent,
 				...(modalParams ? { params: modalParams } : {}),
 			}),
 		formatReply: (result) => ({ success: result.success, error: result.error }),
@@ -1542,6 +1595,7 @@ export function handleOpenModal(
 
 export const TABS_HANDLERS: Record<string, MessageHandlerFn> = {
 	select_tab: handleSelectTab,
+	tab_provider: handleTabProvider,
 	new_tab: handleNewTab,
 	close_tab: handleCloseTab,
 	rename_tab: handleRenameTab,

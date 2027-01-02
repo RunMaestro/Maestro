@@ -40,6 +40,7 @@ import {
 	resolveUsageCost,
 	sumUsageTokens,
 } from '../../../shared/usageStats';
+import { DELEGATION_SLICE_LABELS } from '../../../shared/delegation';
 import { Modal } from '../ui/Modal';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { jumpToAgent, openAgentSettings } from '../../services/agentNavigation';
@@ -50,6 +51,7 @@ import { computePercentiles } from '../../../shared/percentiles';
 import { DetailActivitySparklineCard, Kpi, MetaField, SectionHeading } from './DetailPrimitives';
 import { TabBreakdown } from './TabBreakdown';
 import { usageCoverageNote } from './usageCoverage';
+import { delegationColors } from './delegationColors';
 import { useDashboardResource } from './useDashboardResource';
 import { DashboardPanelState } from './DashboardPanelState';
 
@@ -91,7 +93,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 	onCloseDashboard,
 }: AgentDetailModalProps) {
 	// Raw query events scoped to this agent and range - needed for the time
-	// percentiles and the user/auto split. `bySessionByDay` only carries daily
+	// percentiles and the split by source. `bySessionByDay` only carries daily
 	// totals, not per-event durations.
 	const eventsResource = useDashboardResource<QueryEvent[]>(
 		`agent-detail-events:${session.id}:${timeRange}`,
@@ -169,13 +171,12 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 
 	const sourceSplit = useMemo(() => {
 		if (!events) return null;
-		let user = 0;
-		let auto = 0;
+		const counts: TurnSourceCounts = { interactive: 0, autoRun: 0, autoDrive: 0 };
 		for (const e of events) {
-			if (e.source === 'user') user++;
-			else if (e.source === 'auto') auto++;
+			if (e.source === 'user') counts.interactive++;
+			else counts[e.autoDrive ? 'autoDrive' : 'autoRun']++;
 		}
-		return { user, auto };
+		return counts;
 	}, [events]);
 
 	const distribution = useMemo(() => {
@@ -436,9 +437,7 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 						minHeight={48}
 						testId="agent-detail-source"
 					>
-						{sourceSplit && (
-							<SourceSplitBar user={sourceSplit.user} auto={sourceSplit.auto} theme={theme} />
-						)}
+						{sourceSplit && <SourceSplitBar counts={sourceSplit} theme={theme} />}
 					</DashboardPanelState>
 				</section>
 
@@ -546,14 +545,18 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 	);
 });
 
+/** The sources an agent's own turns can have. Cue runs are not turns of the agent's. */
+const TURN_SOURCES = ['interactive', 'autoRun', 'autoDrive'] as const;
+
+type TurnSourceCounts = Record<(typeof TURN_SOURCES)[number], number>;
+
 interface SourceSplitBarProps {
-	user: number;
-	auto: number;
+	counts: TurnSourceCounts;
 	theme: Theme;
 }
 
-const SourceSplitBar = memo(function SourceSplitBar({ user, auto, theme }: SourceSplitBarProps) {
-	const total = user + auto;
+const SourceSplitBar = memo(function SourceSplitBar({ counts, theme }: SourceSplitBarProps) {
+	const total = TURN_SOURCES.reduce((sum, key) => sum + counts[key], 0);
 	if (total === 0) {
 		return (
 			<div className="text-xs" style={{ color: theme.colors.textDim }}>
@@ -561,38 +564,39 @@ const SourceSplitBar = memo(function SourceSplitBar({ user, auto, theme }: Sourc
 			</div>
 		);
 	}
-	const userPct = (user / total) * 100;
-	const autoPct = 100 - userPct;
+	const colors = delegationColors(theme);
+	const segments = TURN_SOURCES.map((key) => ({
+		key,
+		label: DELEGATION_SLICE_LABELS[key],
+		count: counts[key],
+		percent: (counts[key] / total) * 100,
+		color: colors[key],
+	}));
 	return (
 		<div className="space-y-2">
 			<div
 				className="h-3 rounded-full overflow-hidden flex"
 				style={{ backgroundColor: theme.colors.bgMain }}
 			>
-				<div
-					style={{
-						width: `${userPct}%`,
-						backgroundColor: theme.colors.accent,
-					}}
-					title={`User: ${user}`}
-				/>
-				<div
-					style={{
-						width: `${autoPct}%`,
-						backgroundColor: theme.colors.warning,
-					}}
-					title={`Auto: ${auto}`}
-				/>
+				{segments.map((segment) => (
+					<div
+						key={segment.key}
+						style={{ width: `${segment.percent}%`, backgroundColor: segment.color }}
+						title={`${segment.label}: ${segment.count}`}
+					/>
+				))}
 			</div>
-			<div className="flex justify-between text-xs" style={{ color: theme.colors.textMain }}>
-				<span>
-					User: <span style={{ color: theme.colors.accent }}>{formatNumber(user)}</span> (
-					{userPct.toFixed(0)}%)
-				</span>
-				<span>
-					Auto: <span style={{ color: theme.colors.warning }}>{formatNumber(auto)}</span> (
-					{autoPct.toFixed(0)}%)
-				</span>
+			<div
+				className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs"
+				style={{ color: theme.colors.textMain }}
+			>
+				{segments.map((segment) => (
+					<span key={segment.key}>
+						{segment.label}:{' '}
+						<span style={{ color: segment.color }}>{formatNumber(segment.count)}</span> (
+						{segment.percent.toFixed(0)}%)
+					</span>
+				))}
 			</div>
 		</div>
 	);

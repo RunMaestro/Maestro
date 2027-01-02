@@ -59,6 +59,7 @@ import {
 	type LeaderboardPeaks,
 } from '../../../shared/leaderboardActivity';
 import type { UsagePeaks } from '../../../shared/usagePeaks';
+import type { AgentActivityWeek } from '../../../shared/agentActivityWeeks';
 
 export type {
 	AuthStatusResponse,
@@ -83,6 +84,9 @@ export interface LeaderboardHandlerDependencies {
 	app: App;
 	settingsStore: Store<MaestroSettings>;
 }
+
+/** How long one read of the weekly activity figures serves every submission. */
+const ACTIVITY_WEEKS_TTL_MS = 60 * 60 * 1000;
 
 // ==========================================================================
 // Helper Functions
@@ -128,9 +132,12 @@ export function readLeaderboardDelegationFields(
  * Same contract as `readLeaderboardDelegationFields`: a stats problem is logged
  * and never fails the submission.
  */
-function readActivityGroup<T>(group: string, read: () => T): T | undefined {
+async function readActivityGroup<T>(
+	group: string,
+	read: () => T | Promise<T>
+): Promise<T | undefined> {
 	try {
-		return read();
+		return await read();
 	} catch (error) {
 		logger.warn(`Leaderboard ${group} unavailable; submitting without it`, 'Leaderboard', {
 			error: error instanceof Error ? error.message : String(error),
@@ -147,25 +154,32 @@ function readActivityGroup<T>(group: string, read: () => T): T | undefined {
  * Read here, beside `readLeaderboardDelegationFields`, so every path that
  * POSTs a submission carries the same figures. Each group is read on its own:
  * one that fails or holds nothing is omitted and the rest still go.
+ *
+ * The weeks come through `weeksCache`: reading them loads every Cue run of the
+ * window (over 200k rows on a busy install), and a busy install submits every
+ * couple of minutes. The site keeps the highest value it saw per
+ * week and each read covers past weeks again, so a late figure corrects itself.
  */
-export function readLeaderboardActivityFields(
+async function readLeaderboardActivityFields(
 	settingsStore: Store<MaestroSettings>,
-	now: number = Date.now()
-): LeaderboardActivityFields {
+	weeksCache: TtlPromiseCache<AgentActivityWeek[]>
+): Promise<LeaderboardActivityFields> {
 	const fields: LeaderboardActivityFields = {};
-	const tokenUsage = readActivityGroup('token usage', () => {
+	const tokenUsage = await readActivityGroup('token usage', () => {
 		// Before the first count there is no figure to stand behind, so none is sent.
-		const transcripts = readTranscriptTokenTotals(settingsStore, now);
+		const transcripts = readTranscriptTokenTotals(settingsStore, Date.now());
 		return (
 			transcripts && leaderboardTokenUsage(getStatsDB().getTokenTotalsByAgentType(), transcripts)
 		);
 	});
 	if (tokenUsage) fields.tokenUsage = tokenUsage;
-	const activityWeeks = readActivityGroup('activity weeks', () =>
-		leaderboardActivityWeeks(getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, now))
+	const activityWeeks = await readActivityGroup('activity weeks', () =>
+		weeksCache.get('weeks', async () =>
+			leaderboardActivityWeeks(await getAgentActivityWeeks(LEADERBOARD_ACTIVITY_WEEKS, Date.now()))
+		)
 	);
 	if (activityWeeks && activityWeeks.length > 0) fields.activityWeeks = activityWeeks;
-	const delegationCounts = readActivityGroup('delegation counts', () =>
+	const delegationCounts = await readActivityGroup('delegation counts', () =>
 		getStatsDB().getActivityCounts()
 	);
 	if (delegationCounts) fields.delegationCounts = delegationCounts;
@@ -211,6 +225,10 @@ async function readLeaderboardPeaks(
  */
 export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies): void {
 	const { app, settingsStore } = deps;
+	const activityWeeksCache = createTtlPromiseCache<AgentActivityWeek[]>(
+		ACTIVITY_WEEKS_TTL_MS,
+		(weeks) => weeks.length > 0
+	);
 
 	// A failed read, or a history with no delegation yet, is read again next time.
 	const dayPeaksCache = createTtlPromiseCache<DelegationDayPeaks | undefined>(
@@ -257,7 +275,7 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 					delegationCounts: undefined,
 					peaks: await readLeaderboardPeaks(settingsStore, dayPeaksCache),
 					...readLeaderboardDelegationFields(settingsStore),
-					...readLeaderboardActivityFields(settingsStore),
+					...(await readLeaderboardActivityFields(settingsStore, activityWeeksCache)),
 					installId: installationId,
 				};
 

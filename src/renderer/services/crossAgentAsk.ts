@@ -30,6 +30,7 @@ import {
 import { isTranscriptParked } from '../../shared/parkedTranscript';
 import { TRANSCRIPT_NOT_LOADED, withTabTranscript } from './parkedTranscripts';
 import type { LogEntry } from '../types';
+import type { ConsultChain } from '../../shared/consultBudget';
 import {
 	CROSS_AGENT_ASK_SESSION_ID,
 	CROSS_AGENT_ASK_TAB_ID,
@@ -70,6 +71,12 @@ export interface CrossAgentAskRequest extends RemoteAskerContext {
 	 * transcript is what `@mention` is for.
 	 */
 	withContext?: boolean;
+	/**
+	 * The consulted agent's place in a consult chain. `maestro-cli ask` admitted
+	 * the consult and spent for it before sending; this only has to reach the
+	 * consult's environment (see `CrossAgentRequest.consultChain`).
+	 */
+	consultChain?: ConsultChain;
 	/** When the blocked caller stops waiting for the answer (epoch ms). */
 	startBefore?: number;
 }
@@ -85,6 +92,7 @@ export interface CrossAgentAskResult {
 	targetAgentName?: string;
 	/** The hidden consult tab on the target that holds the persisted exchange. */
 	targetTabId?: string;
+	targetToolType?: CrossAgentCompletion['targetToolType'];
 }
 
 /**
@@ -161,6 +169,7 @@ export async function runCrossAgentAsk(
 					status: completion.canceled ? 'canceled' : completion.error ? 'error' : 'done',
 					error: completion.error,
 					toTabId: completion.targetTabId,
+					toToolType: completion.targetToolType,
 				});
 			}
 			resolve({
@@ -170,6 +179,7 @@ export async function runCrossAgentAsk(
 				canceled: completion.canceled,
 				targetAgentName: target.name,
 				targetTabId: completion.targetTabId,
+				targetToolType: completion.targetToolType,
 			});
 		};
 
@@ -190,6 +200,7 @@ export async function runCrossAgentAsk(
 			...(request.transcript ? { contextTranscript: request.transcript } : {}),
 			...(request.handoffAnswer !== undefined ? { handoffAnswer: request.handoffAnswer } : {}),
 			sourceCwd: source?.cwd,
+			...(request.consultChain ? { consultChain: request.consultChain } : {}),
 			startBefore: request.startBefore,
 			onComplete: finish,
 		});

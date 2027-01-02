@@ -69,13 +69,26 @@ describe('colorContrast', () => {
 
 		it('leaves unparseable colors untouched', () => {
 			expect(adjustBrightness('teal', 20)).toBe('teal');
-			expect(blendColors('teal', '#ffffff', 0.5)).toBe('teal');
+			expect(blendColors('var(--accent)', '#ffffff', 0.5)).toBe('var(--accent)');
+		});
+
+		it('blends a named color, which a custom theme may be typed in', () => {
+			expect(blendColors('teal', '#ffffff', 0.5)).toBe('#80c0c0');
 		});
 
 		it('blends toward the second color by ratio', () => {
 			expect(blendColors('#000000', '#ffffff', 0)).toBe('#000000');
 			expect(blendColors('#000000', '#ffffff', 1)).toBe('#ffffff');
 			expect(blendColors('#000000', '#ffffff', 0.5)).toBe('#808080');
+		});
+
+		it('measures and mixes an rgb() color as its hex twin', () => {
+			// An imported theme may carry rgb(). Unread, its tint came back as the bare
+			// background and any text on it passed as readable.
+			const rgb = 'rgb(40, 42, 54)';
+			expect(relativeLuminance(rgb)).toBe(relativeLuminance('#282a36'));
+			expect(transparentize('#bd93f9', rgb, 0.12)).toBe(transparentize('#bd93f9', '#282a36', 0.12));
+			expect(contrastRatio('#282a36', rgb)).toBeCloseTo(1, 5);
 		});
 
 		it('flattens a tint over a background', () => {

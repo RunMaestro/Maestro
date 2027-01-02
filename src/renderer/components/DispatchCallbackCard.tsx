@@ -56,7 +56,7 @@ export interface DispatchCallbackCardProps {
 const PREVIEW_MAX_CHARS = 400;
 
 /** Status drives the accent hue, icon, and the chip wording. */
-function statusStyle(
+export function dispatchStatusStyle(
 	status: DispatchCallbackStatus,
 	theme: Theme
 ): { accent: string; Icon: typeof CheckCircle2; badge?: string } {
@@ -84,7 +84,7 @@ export function DispatchCallbackCard({
 	);
 	const targetToolType = targetToolTypeProp ?? storeToolType;
 	const [expanded, setExpanded] = useState(false);
-	const { accent, Icon, badge } = statusStyle(parsed.status, theme);
+	const { accent, Icon, badge } = dispatchStatusStyle(parsed.status, theme);
 
 	const hasTasks = parsed.tasksTotal !== 'n/a' && parsed.tasksCompleted !== 'n/a';
 	const exitLabel = parsed.exitCode === 'n/a' ? null : `exit ${parsed.exitCode}`;
@@ -131,7 +131,7 @@ export function DispatchCallbackCard({
 				<button
 					type="button"
 					onClick={jump}
-					className="inline-flex items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
+					className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
 					style={{ color: accent, ...ringStyle }}
 					title={`Open "${parsed.targetName}"`}
 				>
@@ -140,7 +140,7 @@ export function DispatchCallbackCard({
 							{getAgentIconForToolType(targetToolType)}
 						</span>
 					)}
-					<span className="break-words" data-testid="dispatch-callback-target">
+					<span className="truncate" data-testid="dispatch-callback-target">
 						{parsed.targetName}
 					</span>
 				</button>

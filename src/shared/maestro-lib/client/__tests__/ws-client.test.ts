@@ -1139,6 +1139,15 @@ describe('createWsMaestroClient', () => {
 			expect(sent[2]).not.toHaveProperty('originHost');
 		});
 
+		it('marks every send as a hosted agent turn, so a desktop host stamps MAESTRO_HOSTED_TURN', async () => {
+			bridge.typed.set(
+				'enqueue_command',
+				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
+			);
+			await client.turns.send(A1, A1_TAB, { text: 'one' });
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ hostedTurn: true });
+		});
+
 		it('sends the entry a message already is (entryId), and leaves out an id the host cannot take (R13)', async () => {
 			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			await client.turns.send(A1, A1_TAB, { text: 'one', entryId: 'u1' });
@@ -1166,6 +1175,16 @@ describe('createWsMaestroClient', () => {
 				turnOverrides: { model: 'opus', effort: 'high', readOnly: true, saveToHistory: false },
 			});
 			for (const message of sent.slice(1)) expect(message).not.toHaveProperty('turnOverrides');
+		});
+
+		it('sends an Auto Drive message only to a host that can mark it', async () => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
+			const input = { text: 'Go ahead.', overrides: { autoDrive: true as const } };
+			expect(await client.turns.send(A1, A1_TAB, input)).toMatchObject({
+				ok: false,
+				error: { code: 'unsupported' },
+			});
+			expect(bridge.sent('enqueue_command')).toHaveLength(0);
 		});
 
 		it('gives a host that applies agent-only text the two fields, asking once per connection (M16)', async () => {
@@ -1558,6 +1577,28 @@ describe('createWsMaestroClient', () => {
 					const result = await client.history.list(A1);
 					expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
 				});
+			});
+		});
+
+		describe('inference', () => {
+			it('sends the pool requests and answers unsupported from a host with no pool', async () => {
+				await expect(client.inference!.offer()).resolves.toMatchObject({
+					ok: false,
+					error: { code: 'unsupported' },
+				});
+				const output = { kind: 'text-gen', text: 'hi' };
+				bridge.typed.set('pool_run', reply('pool_run_result', { ok: true, output }));
+				const job = {
+					jobId: 'j1',
+					model: 'm',
+					digest: 'd',
+					work: { kind: 'text-gen' as const, prompt: 'p', maxTokens: 4, temperature: 0 },
+				};
+				await expect(client.inference!.run(job)).resolves.toMatchObject({
+					ok: true,
+					value: { output },
+				});
+				expect(bridge.sent('pool_run')[0]).toMatchObject({ job });
 			});
 		});
 
@@ -3694,6 +3735,7 @@ describe('createWsMaestroClient', () => {
 					question: 'which branch?',
 					fromAgentId: A1,
 					fromTabId: 't1',
+					consultChain: { chainId: 'chain-existing', depth: 2 },
 				})
 			).toEqual({ ok: true, value: { answer: 'Use main.', agentName: 'Beta' } });
 			expect(bridge.sent('cross_agent_ask')).toEqual([
@@ -3702,6 +3744,7 @@ describe('createWsMaestroClient', () => {
 					question: 'which branch?',
 					fromSessionId: A1,
 					fromTabId: 't1',
+					consultChain: { chainId: 'chain-existing', depth: 2 },
 					withContext: false,
 					timeoutMs: 600_000,
 				}),

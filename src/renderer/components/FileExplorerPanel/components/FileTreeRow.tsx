@@ -236,6 +236,7 @@ export const FileTreeRow = memo(function FileTreeRow({
 		<div
 			key={fullPath}
 			data-file-index={globalIndex}
+			aria-expanded={isFolder ? isExpanded : undefined}
 			title={isFolder ? 'Alt/Option+click to expand or collapse all subfolders' : undefined}
 			className="group isolate absolute top-0 left-0 w-full flex items-center gap-2 py-1 px-2 text-xs cursor-pointer select-none min-w-0"
 			style={{

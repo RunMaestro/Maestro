@@ -5,7 +5,8 @@ import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { clampModalSize, resolveModalSize } from '../../utils/modalSizing';
 import { useEventListener } from '../utils/useEventListener';
 
-export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+export type ModalResizeCorner = 'ne' | 'se' | 'sw' | 'nw';
+export type ModalResizeDirection = 'n' | 'e' | 's' | 'w' | ModalResizeCorner;
 
 /**
  * Which point of the surface stays put while it resizes.
@@ -34,6 +35,8 @@ export interface UseResizableModalOptions {
 	minSize?: Partial<ModalSize>;
 	maxSize?: Partial<ModalSize>;
 	enabled?: boolean;
+	/** Let content set the height until a manual resize; resetting restores automatic growth. */
+	autoHeight?: boolean;
 	viewportPadding?: number;
 	externalRef?: RefObject<HTMLDivElement>;
 	/**
@@ -46,6 +49,9 @@ export interface UseResizableModalOptions {
 	 * A corner is for a free-positioned window or menu pinned by that corner.
 	 * Its origin does not move, so the delta applies 1:1 - doubling it there
 	 * would make the frame race away from the pointer at twice its speed.
+	 * `bottom-left` uses the same 1:1 deltas for a menu above its trigger;
+	 * expose only `n`, `e` and `ne` handles so its bottom-left stays pinned.
+	 * `bottom-right` is its mirror: `n`, `w` and `nw` keep the bottom-right pinned.
 	 */
 	anchor?: ModalResizeAnchor;
 	/**
@@ -105,6 +111,7 @@ export function useResizableModal({
 	minSize,
 	maxSize,
 	enabled = true,
+	autoHeight = false,
 	viewportPadding,
 	externalRef,
 	anchor = 'center',
@@ -114,6 +121,7 @@ export function useResizableModal({
 	const internalRef = useRef<HTMLDivElement>(null) as React.RefObject<HTMLDivElement>;
 	const modalRef = externalRef ?? internalRef;
 	const savedSize = useSettingsStore((state) => state.modalSizes[resizeKey]);
+	const usesAutoHeight = autoHeight && savedSize === undefined;
 	const setModalSize = useSettingsStore((state) => state.setModalSize);
 	const resetModalSize = useSettingsStore((state) => state.resetModalSize);
 	const [size, setSize] = useState<ModalSize>(() =>
@@ -139,7 +147,7 @@ export function useResizableModal({
 	);
 
 	const applySize = useCallback(
-		(next: ModalSize) => {
+		(next: ModalSize, fitHeight = false) => {
 			const element = modalRef.current;
 			if (!element) return;
 			element.style.width = `${next.width}px`;
@@ -147,7 +155,7 @@ export function useResizableModal({
 				element.style.height = '';
 				element.style.maxHeight = `${next.height}px`;
 			} else {
-				element.style.height = `${next.height}px`;
+				element.style.height = fitHeight ? 'auto' : `${next.height}px`;
 			}
 		},
 		[modalRef, fitContentHeight]
@@ -181,8 +189,8 @@ export function useResizableModal({
 		if (!enabled) return;
 		const next = resolveForViewport();
 		setSize(next);
-		applySize(next);
-	}, [applySize, enabled, resolveForViewport]);
+		applySize(next, usesAutoHeight);
+	}, [applySize, enabled, resolveForViewport, usesAutoHeight]);
 
 	// A viewport resize only re-fits the surface. It never writes settings: only
 	// a drag is the user choosing a size. Persisting the clamped size here would
@@ -194,7 +202,7 @@ export function useResizableModal({
 			if (!enabled || cleanupRef.current) return;
 			const next = resolveForViewport();
 			setSize(next);
-			applySize(next);
+			applySize(next, usesAutoHeight);
 		},
 		{ enabled }
 	);
@@ -216,18 +224,23 @@ export function useResizableModal({
 			// up a new drag so they aren't orphaned for the life of the page.
 			cleanupRef.current?.();
 
-			setIsResizing(true);
-
 			const startX = event.clientX;
 			const startY = event.clientY;
 			// A content-fitted surface may sit shorter than its cap: start from the
 			// height on screen, or a drag inward would first have to eat the gap.
 			const shownHeight = modalRef.current?.offsetHeight ?? 0;
+			// An auto-height surface has no fixed size yet: start from the box on
+			// screen, so the first drag does not jump to the resolved default.
+			const rect = usesAutoHeight ? modalRef.current?.getBoundingClientRect() : undefined;
 			const startSize = clamp(
-				fitContentHeight && shownHeight > 0
-					? { width: size.width, height: Math.min(size.height, shownHeight) }
-					: size
+				rect
+					? { width: rect.width || size.width, height: rect.height || size.height }
+					: fitContentHeight && shownHeight > 0
+						? { width: size.width, height: Math.min(size.height, shownHeight) }
+						: size
 			);
+			setSize(startSize);
+			setIsResizing(true);
 			let currentSize = startSize;
 
 			const commit = () => {
@@ -300,6 +313,7 @@ export function useResizableModal({
 			resizeKey,
 			setModalSize,
 			size,
+			usesAutoHeight,
 		]
 	);
 
@@ -322,7 +336,7 @@ export function useResizableModal({
 			? { width: `${size.width}px`, maxWidth: '90vw', maxHeight: `${size.height}px` }
 			: {
 					width: `${size.width}px`,
-					height: `${size.height}px`,
+					height: usesAutoHeight && !isResizing ? 'auto' : `${size.height}px`,
 					maxWidth: '90vw',
 					maxHeight: '90vh',
 				},

@@ -14,10 +14,12 @@ import { diskFallbackPeer, exitIfMaestroNotRunning } from '../services/session-c
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
 import { readLiveSessions } from '../services/storage';
 import { formatCueTurnSettings } from '../../shared/cue/turn-settings';
+import { exitWith, exitCodeForError } from '../exit-codes';
 import { createCueQueryService } from '../../main/cue/cue-query-service';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { toCueSubscriptionInfos } from '../../main/cue/cue-subscription-entries';
 import type { CueSubscriptionInfo } from '../../main/web-server/types';
+import { describeCueBatteryWaiting } from '../../shared/cue/battery-hold';
 import { describeFailureStreak, type CueSubscriptionHealth } from '../../shared/cue/failure-streak';
 import type { CliJsonOption } from '../types';
 
@@ -112,7 +114,9 @@ export async function cueList(options: CueListOptions): Promise<void> {
 				const triggered = sub.lastTriggered
 					? `last: ${formatTimeAgo(sub.lastTriggered)}`
 					: 'never triggered';
-				lines.push(`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}`);
+				lines.push(
+					`  ${status}  ${sub.name}${failing ? '  [FAILING]' : ''}${sub.batteryWaiting ? '  [WAITING]' : ''}`
+				);
 				lines.push(`     event: ${sub.eventType}  |  agent: ${sub.sessionName}  |  ${triggered}`);
 				if (sub.failureStreak) {
 					lines.push(
@@ -124,6 +128,21 @@ export async function cueList(options: CueListOptions): Promise<void> {
 				}
 				if (sub.schedule) {
 					lines.push(`     schedule: ${sub.schedule}`);
+				}
+				if (sub.gate) {
+					lines.push(`     gate: ${sub.gate}`);
+				}
+				// Only a screen someone set is listed; the default is silent.
+				if (sub.screenInjection !== undefined) {
+					lines.push(`     injection screen: ${sub.screenInjection ? 'on' : 'off'}`);
+				}
+				if (sub.onBattery) {
+					lines.push(`     on battery: ${sub.onBattery}`);
+				}
+				if (sub.batteryWaiting) {
+					lines.push(
+						`     waiting: ${describeCueBatteryWaiting(sub.batteryWaiting)}. ${sub.batteryWaiting.reason}`
+					);
 				}
 				const modelNote = formatCueTurnSettings(sub);
 				if (modelNote) {
@@ -146,7 +165,7 @@ export async function cueList(options: CueListOptions): Promise<void> {
 		} else {
 			console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		process.exit(1);
+		exitWith(exitCodeForError(error));
 	}
 }
 

@@ -10,7 +10,12 @@
 
 import { getStatsDB } from './singleton';
 import { getTimeRangeStart } from './utils';
-import { getCueRunIntervals, getCueRunTotals, getCueRunTotalsByDay } from '../cue/cue-db';
+import {
+	getCueAgentTurnDays,
+	getCueRunIntervals,
+	getCueRunTotals,
+	getCueRunTotalsByDay,
+} from '../cue/cue-db';
 import { getCueStatsAggregation } from '../cue/stats/cue-stats-query';
 import { getGroupsStore, getSessionsStore } from '../stores/getters';
 import {
@@ -34,8 +39,10 @@ import { dropSnapshotsForMissingAccounts } from '../stores/quotaAccountsStore';
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import type { StatsTimeRange } from '../../shared/stats-types';
 import type { CueStatsAggregation } from '../../shared/cue-stats-types';
+import { rateStart, summarizeRefusals, type RefusalStats } from '../../shared/refusalStats';
 import {
 	delegationPercent,
+	emptyDelegationDay,
 	type DelegationDay,
 	type DelegationTotals,
 } from '../../shared/delegation';
@@ -76,7 +83,7 @@ export interface UsageReadSettings {
 // ============================================================================
 
 /**
- * Interactive vs autonomous (Auto Run + Cue) split for the delegation
+ * Interactive vs autonomous (Auto Run, Auto Drive, Cue) split for the delegation
  * surfaces. This is the ONE place the two stats systems are joined: turn rows
  * live in the stats DB, Cue runs in the Cue DB, and neither knows the other
  * exists. Doing the merge here rather than in the renderer means the Overview
@@ -93,6 +100,7 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
 	return {
 		interactive: querySources.interactive,
 		autoRun: querySources.autoRun,
+		autoDrive: querySources.autoDrive,
 		cue: getCueRunTotals(getTimeRangeStart(range)),
 	};
 }
@@ -108,14 +116,14 @@ export function getDelegationTotals(range: StatsTimeRange = 'all'): DelegationTo
  * Cue-heavy install. Group chat turns record no interval anywhere and are not
  * included.
  */
-export function getAgentActivityWeeks(
+export async function getAgentActivityWeeks(
 	weeks: number,
 	now: number = Date.now()
-): AgentActivityWeek[] {
+): Promise<AgentActivityWeek[]> {
 	const windowStart = addLocalIsoWeeks(startOfLocalIsoWeek(now), -(Math.max(1, weeks) - 1));
 	const intervals = [
 		...getStatsDB().getQueryBusyIntervals(windowStart),
-		...getCueRunIntervals(windowStart),
+		...(await getCueRunIntervals(windowStart, now)),
 	];
 	return summarizeAgentActivityWeeks(intervals, now, weeks);
 }
@@ -130,12 +138,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 	const dayFor = (date: string): DelegationDay => {
 		let day = byDate.get(date);
 		if (!day) {
-			day = {
-				date,
-				interactive: { count: 0, durationMs: 0 },
-				autoRun: { count: 0, durationMs: 0 },
-				cue: { count: 0, durationMs: 0 },
-			};
+			day = emptyDelegationDay(date);
 			byDate.set(date, day);
 		}
 		return day;
@@ -145,6 +148,7 @@ export function getDelegationByDay(range: StatsTimeRange = 'all'): DelegationDay
 		const day = dayFor(row.date);
 		day.interactive = row.interactive;
 		day.autoRun = row.autoRun;
+		day.autoDrive = row.autoDrive;
 	}
 	for (const row of getCueRunTotalsByDay(getTimeRangeStart(range))) {
 		dayFor(row.date).cue = { count: row.count, durationMs: row.durationMs };
@@ -192,10 +196,10 @@ export async function getUsageDashboardCueStats(
 }
 
 // ============================================================================
-// Activity: Auto Run, wizard, resilience, shortcuts
+// Activity: Auto Run, wizard, resilience, Auto Drive, shortcuts
 // ============================================================================
 
-/** Daily counts and totals for the Auto Run, wizard, resilience and shortcut panels. */
+/** Daily counts and totals for the Auto Run, wizard, resilience, Auto Drive and shortcut panels. */
 export function getUsageActivityStats(
 	range: StatsTimeRange,
 	now: number = Date.now()
@@ -206,10 +210,34 @@ export function getUsageActivityStats(
 		autoRunSessions: db.getAutoRunSessions(range),
 		wizardRuns: db.getWizardRuns(range),
 		resilienceEvents: db.getResilienceEvents(range),
+		autoDriveEvents: db.getAutoDriveEvents(range),
 		shortcutUsageByDay: db.getShortcutUsageByDay(range),
 		shortcutTotal: db.getShortcutUsageTotal(range),
 		shortcutUsageByShortcut: db.getShortcutUsageByShortcut(range),
 		autoRunTurnsByHour: db.getAutoRunTurnsByHour(range),
+		now,
+	});
+}
+
+// ============================================================================
+// Refusals
+// ============================================================================
+
+/**
+ * Refused turns for the range, with their rate. Chat and Auto Run turns are
+ * counted in the stats DB and Cue runs in the Cue DB, so they join here.
+ */
+export function getRefusalStats(range: StatsTimeRange, now: number = Date.now()): RefusalStats {
+	const db = getStatsDB();
+	const since = db.getRefusalsSince() ?? now;
+	const from = Math.max(rateStart(since), getTimeRangeStart(range, now));
+	const names = new Map(readAgentDirectory().agents.map((agent) => [agent.id, agent.name]));
+	return summarizeRefusals({
+		range,
+		events: db.getRefusalEvents(range),
+		turns: [...db.getAgentTurnDays(from), ...getCueAgentTurnDays(from)],
+		since,
+		agentName: (id) => names.get(id) || null,
 		now,
 	});
 }
@@ -320,7 +348,7 @@ export function readAgentDirectory(): { agents: UsageAgentRecord[]; groups: Usag
 }
 
 // ============================================================================
-// Plan usage (the Provider Usage tab)
+// Plan usage (the Providers tab)
 // ============================================================================
 
 /**
@@ -434,7 +462,7 @@ export function antigravityPlanAccount(
 }
 
 /**
- * The cached plan usage the Provider Usage tab draws, one row per account. Reads the
+ * The cached plan usage the Providers tab draws, one row per account. Reads the
  * snapshots main already holds; it never re-samples (that is the tabs' Refresh,
  * a separate write).
  */

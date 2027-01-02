@@ -3,7 +3,7 @@
  *
  * For layout thresholds that were calibrated as pixel literals against a
  * specific font and now have to survive a different one. Maestro's interface
- * font is a user setting, so any constant of the form "at 256px the OFFLINE
+ * font is a user setting, so any constant of the form "at 256px this
  * label fits" is only true for the face it was measured against - a
  * proportional face at a larger root needs more room for the same string, and
  * the label collides with whatever sits beside it.
@@ -18,9 +18,9 @@ import { fitCanvasText } from './canvasText';
 
 /**
  * Results are cached by font + spacing + text. The call sites here measure a
- * handful of fixed strings ("MAESTRO", "OFFLINE") whenever the font settings
- * change, so the cache is small and effectively permanent - but it is bounded
- * anyway, since a caller could reasonably start measuring filenames.
+ * handful of fixed strings whenever the font settings change, so the cache is
+ * small and effectively permanent. It is bounded anyway, since a caller could
+ * reasonably start measuring filenames.
  */
 const CACHE_LIMIT = 512;
 const cache = new Map<string, number>();

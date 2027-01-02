@@ -21,7 +21,7 @@
  * and is safe to import from main.
  */
 
-import { isBlankEnvValue } from './agentEnvironment';
+import { isBlankEnvValue, isEnvVarSet } from './agentEnvironment';
 import { getAgentDisplayName } from './agentMetadata';
 import { classifyCredentialKind, type CredentialKind } from './providerAuthIdentity';
 
@@ -341,6 +341,23 @@ export function effectiveAgentCustomEnvVars(
 	providerEnv: Record<string, string> | undefined
 ): Record<string, string> {
 	return sessionEnv ?? providerEnv ?? {};
+}
+
+/**
+ * The env that names the account of an agent a Federation host runs, or null when its own record
+ * names none. The host then picks the account from its own provider-level or global variables, so
+ * neither this computer's variables nor the default account may stand in for the answer.
+ */
+export function hostedAgentAccountEnv(
+	toolType: string,
+	sessionEnv: Record<string, string> | undefined
+): Record<string, string> | null {
+	const env = sessionEnv ?? {};
+	const config = getProviderProfileConfig(toolType);
+	if (!config) return env;
+	const named =
+		isEnvVarSet(env, config.envVar) || resolveAgentBillingCredential(toolType, env) !== null;
+	return named ? env : null;
 }
 
 /** A credential an agent bills instead of its config dir's login. */

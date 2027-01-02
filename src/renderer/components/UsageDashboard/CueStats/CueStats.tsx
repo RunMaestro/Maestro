@@ -15,7 +15,7 @@
  * them: the tab refreshes on the Cue engine's own activity events instead.
  */
 
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import type { Theme } from '../../../types';
 import type { StatsTimeRange } from '../../../../shared/stats-types';
 import type { CueStatsAggregation } from '../../../../shared/cue-stats-types';
@@ -26,7 +26,8 @@ import { EmptyState } from '../EmptyState';
 import { PercentilesCard } from '../PercentilesCard';
 import { buildCueSummary } from '../footerSummary';
 import { usePublishFooterSummary } from '../useFooterSummary';
-import { DASHBOARD_RESOURCE_DEBOUNCE_MS, useDashboardResource } from '../useDashboardResource';
+import { useCueActivityRefresh } from '../useCueActivityRefresh';
+import { useDashboardResource } from '../useDashboardResource';
 import { CueStatsSkeleton } from './CueStatsSkeleton';
 import { DisabledNote } from './DisabledNote';
 import { GroupTable } from './GroupTable';
@@ -37,7 +38,7 @@ import { SummaryCardsRow } from './SummaryCardsRow';
 import { TimeSeriesChart } from './TimeSeriesChart';
 import { TriggerTypeChart } from './TriggerTypeChart';
 import { TriggerTypeFilter } from './TriggerTypeFilter';
-import { loadExcludedTriggers, saveExcludedTriggers } from './cueStatsUtils';
+import { loadExcludedTriggers, saveExcludedTriggers, successRate } from './cueStatsUtils';
 
 interface CueStatsProps {
 	timeRange: StatsTimeRange;
@@ -88,22 +89,7 @@ export const CueStats = memo(function CueStats({
 		{ tables: [] }
 	);
 
-	useEffect(() => {
-		const subscribe = window.maestro.cue?.onActivityUpdate;
-		if (!subscribe) return;
-		let timer: ReturnType<typeof setTimeout> | null = null;
-		const unsubscribe = subscribe(() => {
-			if (timer) clearTimeout(timer);
-			timer = setTimeout(() => {
-				timer = null;
-				void refresh();
-			}, DASHBOARD_RESOURCE_DEBOUNCE_MS);
-		});
-		return () => {
-			if (timer) clearTimeout(timer);
-			unsubscribe();
-		};
-	}, [refresh]);
+	useCueActivityRefresh(refresh);
 
 	const aggregation = data && !data.disabled ? data.aggregation : null;
 
@@ -131,6 +117,8 @@ export const CueStats = memo(function CueStats({
 			? buildCueSummary({
 					runs: aggregation.totals.occurrences,
 					failures: aggregation.totals.failureCount,
+					refusals: aggregation.totals.refusedCount,
+					successRate: successRate(aggregation.totals),
 					pipelines: aggregation.byPipeline.length,
 				})
 			: null);

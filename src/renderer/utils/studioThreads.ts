@@ -8,7 +8,8 @@
  */
 
 import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
-import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentMetadata';
+import { AGENT_AUTOSELECT_ORDER } from '../../shared/agentMetadata';
+import { providerHandoffHeader } from '../../shared/maestro-lib/translation/plain-text';
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
 import { humanizeDuration } from '../../shared/duration';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
@@ -454,7 +455,7 @@ export function buildProviderHandoffContext(
 	);
 	if (conversational.length === 0) return null;
 
-	const header = `[Conversation handoff from ${getAgentDisplayName(fromProvider)} to ${getAgentDisplayName(toProvider)}. Continue seamlessly from the prior turns below.]`;
+	const header = providerHandoffHeader(fromProvider, toProvider);
 	const lines: string[] = [];
 	let budget = maxChars - header.length - 64;
 

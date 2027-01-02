@@ -9,6 +9,7 @@
 import { BASE_FONT_SIZE_DEFAULT } from '../../../shared/typography';
 import type { Theme } from '../../types';
 import type { MindMapNode } from './MindMap';
+import type { GraphEdgeGeometry } from '../../utils/graphEdgeGeometry';
 import {
 	NODE_PILL_CHAR_WIDTH,
 	NODE_PILL_CHROME_WIDTH,
@@ -181,7 +182,11 @@ function drawFolderIcon(
 }
 
 /**
- * Draw a bezier curve link between two nodes
+ * Draw a bezier curve link between two nodes.
+ *
+ * `unit` is how many canvas units one pixel of the line spans. 1 draws the line
+ * in canvas units, so it zooms with the graph. `1 / zoom` keeps its width, dash
+ * and arrowhead the same size on screen at every zoom.
  */
 export function drawLink(
 	ctx: CanvasRenderingContext2D,
@@ -191,13 +196,16 @@ export function drawLink(
 	targetY: number,
 	color: string,
 	lineWidth: number,
-	isDashed: boolean = false
+	isDashed: boolean = false,
+	directed: boolean = false,
+	geometry?: GraphEdgeGeometry,
+	unit: number = 1
 ): void {
 	ctx.strokeStyle = color;
-	ctx.lineWidth = lineWidth;
+	ctx.lineWidth = lineWidth * unit;
 
 	if (isDashed) {
-		ctx.setLineDash([6, 4]);
+		ctx.setLineDash([6 * unit, 4 * unit]);
 	} else {
 		ctx.setLineDash([]);
 	}
@@ -210,7 +218,9 @@ export function drawLink(
 	ctx.moveTo(sourceX, sourceY);
 
 	// Use quadratic bezier for horizontal-ish connections
-	if (Math.abs(sourceY - targetY) < 20) {
+	if (geometry?.control) {
+		ctx.quadraticCurveTo(geometry.control.x, geometry.control.y, targetX, targetY);
+	} else if (geometry || Math.abs(sourceY - targetY) < 20) {
 		ctx.lineTo(targetX, targetY);
 	} else {
 		// Use cubic bezier for better curves
@@ -221,6 +231,37 @@ export function drawLink(
 
 	ctx.stroke();
 	ctx.setLineDash([]);
+	if (directed) {
+		// The curve's final tangent is horizontal unless the nodes share an x.
+		const angle = geometry
+			? Math.atan2(
+					targetY - (geometry.control?.y ?? sourceY),
+					targetX - (geometry.control?.x ?? sourceX)
+				)
+			: sourceX === targetX
+				? Math.atan2(targetY - sourceY, targetX - sourceX)
+				: targetX > sourceX
+					? 0
+					: Math.PI;
+		// Grows with a wide line (a busy Delegation Graph edge) so the head stays
+		// wider than the line it ends; every line up to 3 wide keeps the 9px head.
+		// Zoomed out, that 9px floor shrinks with the graph even when the line does
+		// not, or the heads of hundreds of thin links would bury the small nodes.
+		const arrowSize = Math.max(9 * Math.min(1, unit), (3 + 2 * lineWidth) * unit);
+		ctx.beginPath();
+		ctx.moveTo(targetX, targetY);
+		ctx.lineTo(
+			targetX - arrowSize * Math.cos(angle - Math.PI / 6),
+			targetY - arrowSize * Math.sin(angle - Math.PI / 6)
+		);
+		ctx.lineTo(
+			targetX - arrowSize * Math.cos(angle + Math.PI / 6),
+			targetY - arrowSize * Math.sin(angle + Math.PI / 6)
+		);
+		ctx.closePath();
+		ctx.fillStyle = color;
+		ctx.fill();
+	}
 }
 
 /**

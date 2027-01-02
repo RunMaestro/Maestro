@@ -223,6 +223,7 @@ export function useQuickActionsHandlers(
 				images: nextItem.images,
 				...(nextItem.typed && { typed: nextItem.typed }),
 				...(nextItem.forceParallel && { forceParallel: true }),
+				...(nextItem.autoDrive && { autoDrive: true }),
 				...(nextItem.readOnlyMode && { readOnly: true }),
 			};
 			if (target?.location === 'orphan' && s.orphanedThinkingTabs) {

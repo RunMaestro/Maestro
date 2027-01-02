@@ -25,6 +25,8 @@ export interface EnvVarListProps {
 	vars: ResolvedEnvVar[];
 	/** Rendered when there is nothing to show. */
 	emptyMessage?: string;
+	/** What the list leaves out (a hosted agent's host layers), drawn under the rows. */
+	note?: string;
 	testId?: string;
 }
 
@@ -32,6 +34,7 @@ export function EnvVarList({
 	theme,
 	vars,
 	emptyMessage = 'No environment variables are set for this agent.',
+	note,
 	testId = 'env-var-list',
 }: EnvVarListProps) {
 	const [revealed, setRevealed] = useState<Set<string>>(() => new Set());
@@ -45,15 +48,28 @@ export function EnvVarList({
 		});
 	}, []);
 
+	const noteLine = note && (
+		<p
+			className="text-xs font-sans select-text"
+			style={{ color: theme.colors.warning }}
+			data-testid={`${testId}-note`}
+		>
+			{note}
+		</p>
+	);
+
 	if (vars.length === 0) {
 		return (
-			<p
-				className="text-xs"
-				style={{ color: theme.colors.textDim }}
-				data-testid={`${testId}-empty`}
-			>
-				{emptyMessage}
-			</p>
+			<>
+				<p
+					className="text-xs"
+					style={{ color: theme.colors.textDim }}
+					data-testid={`${testId}-empty`}
+				>
+					{emptyMessage}
+				</p>
+				{noteLine}
+			</>
 		);
 	}
 
@@ -113,6 +129,7 @@ export function EnvVarList({
 					</div>
 				);
 			})}
+			{noteLine}
 		</div>
 	);
 }

@@ -14,6 +14,7 @@ import {
 	GitFork,
 	Activity,
 	Archive,
+	BatteryCharging,
 	AlarmClock,
 	ListChecks,
 	Shield,
@@ -21,7 +22,8 @@ import {
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
-import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
+import { MODAL_TAB_CLASS, modalTabStyle } from '../ui/ModalTabStrip';
+import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 
 /** Tab ids. Kept in sync with the `cue` entry in `shared/uiSurfaces.ts`, which
@@ -36,6 +38,7 @@ export type CueModalTab =
 	| 'pipeline'
 	| 'pipeline-list'
 	| 'activity'
+	| 'battery'
 	| 'backup'
 	| 'safety';
 
@@ -49,6 +52,7 @@ const TABS: ReadonlyArray<{
 	{ id: 'pipeline', label: 'Pipeline Graph', icon: GitFork },
 	{ id: 'pipeline-list', label: 'Pipeline List', icon: ListChecks },
 	{ id: 'activity', label: 'Activity Log', icon: Activity },
+	{ id: 'battery', label: 'Battery', icon: BatteryCharging },
 	{ id: 'backup', label: 'Backup', icon: Archive },
 	{ id: 'safety', label: 'Safety', icon: Shield },
 ];
@@ -77,7 +81,12 @@ function CueModalHeaderInner({
 	onOpenHelp,
 	onClose,
 }: CueModalHeaderProps) {
-	const tabStripRef = useRevealActiveItem<HTMLDivElement>(activeTab);
+	const tabRefs = useScrollIntoView<HTMLButtonElement>(
+		true,
+		CUE_MODAL_TAB_IDS.indexOf(activeTab),
+		TABS.length,
+		'auto'
+	);
 	return (
 		<div className="shrink-0">
 			{/* Title row */}
@@ -132,26 +141,26 @@ function CueModalHeaderInner({
 
 			{/* Tab row. Scrolls sideways when it is narrower than its tabs. */}
 			<div
-				ref={tabStripRef}
-				className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
+				role="tablist"
+				aria-label="Maestro Cue sections"
+				className="cue-tabs flex items-center gap-1 px-4 py-2 border-b overflow-x-auto"
 				style={{ borderColor: theme.colors.border }}
 			>
-				{TABS.map(({ id, label, icon: Icon }) => {
+				{TABS.map(({ id, label, icon: Icon }, index) => {
 					const isActive = activeTab === id;
 					return (
 						<button
 							key={id}
-							{...revealActiveProps(isActive)}
-							onClick={() => setActiveTab(id)}
-							className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors whitespace-nowrap shrink-0 ${
-								isActive ? 'font-semibold' : ''
-							}`}
-							style={{
-								backgroundColor: isActive ? `${theme.colors.accent}20` : 'transparent',
-								color: isActive ? theme.colors.accent : theme.colors.textDim,
+							ref={(button) => {
+								tabRefs.current[index] = button;
 							}}
+							role="tab"
+							aria-selected={isActive}
+							onClick={() => setActiveTab(id)}
+							className={`${MODAL_TAB_CLASS} flex items-center justify-center gap-1.5 px-3 py-1.5 text-sm`}
+							style={modalTabStyle(theme.colors, isActive, theme.colors.bgMain)}
 						>
-							<Icon className="w-3.5 h-3.5" />
+							<Icon className="w-3.5 h-3.5 shrink-0" />
 							{label}
 						</button>
 					);

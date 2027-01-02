@@ -340,6 +340,11 @@ export function formatAgentModalAnswer(modal: AgentModalRecord, changed = false)
 	return lines.join('\n');
 }
 
+/** What the notice for a waiting modal says. A title that ends its own sentence gets no second period. */
+export function agentModalNoticeText(title: string): string {
+	return `${title}${/[.!?]$/.test(title) ? '' : '.'} Click to open it.`;
+}
+
 /** One line a person reads in the CLI. */
 export function describeAgentModal(
 	modal: Pick<AgentModalRecord, 'id' | 'title' | 'agentName' | 'status' | 'action'>

@@ -32,6 +32,19 @@ describe('ClaudeOutputParser', () => {
 			expect(event?.type).toBe('init');
 			expect(event?.sessionId).toBe('sess-abc123');
 			expect(event?.slashCommands).toEqual(['/help', '/compact', '/clear']);
+			expect(event?.servedModel).toBeUndefined();
+		});
+
+		it('reports the model a system init names as the served model', () => {
+			const event = parser.parseJsonLine(
+				JSON.stringify({
+					type: 'system',
+					subtype: 'init',
+					session_id: 'sess-abc123',
+					model: 'claude-opus-4-5-20251101',
+				})
+			);
+			expect(event?.servedModel).toBe('claude-opus-4-5-20251101');
 		});
 
 		it('should parse result messages', () => {
@@ -152,7 +165,7 @@ describe('ClaudeOutputParser', () => {
 		});
 	});
 
-	describe('extractNotice (cyber refusals)', () => {
+	describe('extractRefusal (cyber refusal notice)', () => {
 		const refusal = (id: string) => ({
 			type: 'assistant',
 			message: {
@@ -169,18 +182,40 @@ describe('ClaudeOutputParser', () => {
 			},
 		});
 
-		it('words a cyber refusal once per API message', () => {
+		const reply = {
+			type: 'assistant',
+			message: { id: 'msg_b', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [] },
+		};
+		const result = { type: 'result', stop_reason: 'end_turn' };
+
+		it('words a refusal the turn ended on', () => {
 			const p = new ClaudeOutputParser();
-			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
-			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
-			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+			expect(p.extractRefusal(refusal('msg_a'))).toBeNull();
+			expect(p.extractRefusal({ ...result, stop_reason: 'refusal' })?.notice).toMatch(
+				/cyber safeguards refused the request/
+			);
 		});
 
-		it('has no notice for an ordinary assistant message', () => {
+		it('words a refusal whose turn never wrote its ending', () => {
 			const p = new ClaudeOutputParser();
-			expect(
-				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
-			).toBeNull();
+			p.extractRefusal(refusal('msg_a'));
+			expect(p.endRefusal()?.notice).toMatch(/cyber safeguards refused the request/);
+		});
+
+		// Claude Code: "safeguards stopped the response above · continuing once".
+		it('has no notice when Claude answered after the refusal', () => {
+			const p = new ClaudeOutputParser();
+			p.extractRefusal(refusal('msg_a'));
+			p.extractRefusal(reply);
+			const turn = p.extractRefusal(result);
+			expect(turn?.recovered).toBe(true);
+			expect(turn?.notice).toBeUndefined();
+		});
+
+		it("does not word a subagent's refusal", () => {
+			const p = new ClaudeOutputParser();
+			p.extractRefusal({ ...refusal('msg_a'), parent_tool_use_id: 'toolu_1' });
+			expect(p.extractRefusal(result)).toBeNull();
 		});
 	});
 
@@ -1362,11 +1397,56 @@ describe('ClaudeOutputParser', () => {
 			expect(parser.isProvisionalErrorNotice(connectionLost)).toBe(true);
 		});
 
-		it('keeps the bare tag when the notice text matches no pattern', () => {
+		it("reports the notice's own words when they match no pattern", () => {
 			expect(parser.detectErrorFromParsed(connectionLost)).toMatchObject({
 				type: 'unknown',
-				message: 'server_error',
+				message: 'API Error: Connection lost mid-response. The response above may be incomplete.',
 			});
+		});
+
+		it('keeps the bare tag when the notice has no text', () => {
+			expect(
+				parser.detectErrorFromParsed({
+					...connectionLost,
+					message: { ...connectionLost.message, content: [] },
+				})
+			).toMatchObject({ type: 'unknown', message: 'server_error' });
+		});
+
+		// Captured from `claude --print` against a gateway that answers 424. The error
+		// dialog read "unknown", which is the tag.
+		it.each([
+			"API Error: 424 Adverserial's server failed its attestation check, so ACK did not send this message.",
+			// The gateway's reason quotes a network fault that is not the user's own.
+			"API Error: 424 Adverserial's server is not reachable, so ACK did not send this message. ACK's reason: could not reach the attestation endpoint: [Errno 54] Connection reset by peer.",
+		])("shows the server's message for a 424: %s", (text) => {
+			const shown = { type: 'unknown', message: text, recoverable: true };
+			expect(
+				parser.detectErrorFromParsed({
+					type: 'assistant',
+					error: 'unknown',
+					is_api_error_message: true,
+					api_error_status: 424,
+					api_error_type: 'invalid_request_error',
+					message: {
+						model: '<synthetic>',
+						role: 'assistant',
+						stop_reason: 'stop_sequence',
+						content: [{ type: 'text', text }],
+					},
+					session_id: 'sess-1',
+				})
+			).toMatchObject(shown);
+			expect(
+				parser.detectErrorFromParsed({
+					type: 'result',
+					subtype: 'success',
+					is_error: true,
+					api_error_status: 424,
+					result: text,
+					session_id: 'sess-1',
+				})
+			).toMatchObject(shown);
 		});
 
 		// Captured live from `claude --print` when the transcript outgrew the

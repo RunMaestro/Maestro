@@ -42,14 +42,14 @@ import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../../shared/localDa
 import { computeWeightedPercentiles } from '../../../shared/percentiles';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { buildCueRunSummary, parseSubscriptionName } from '../../../shared/cue/cue-summary';
-import type { CueEventType } from '../../../shared/cue/contracts';
+import { isCueRunSkipped, type CueEventType } from '../../../shared/cue/contracts';
 import type { CueHistoryGroup, HistoryEntry } from '../../../shared/types';
 import { getAgentTypesForSessions, type SessionTokenSummary } from './cue-token-accessor';
 import { resolveCueEventAttribution } from './cue-run-attribution';
 import { localHourStart, type CueDailyProfile, type CueDailyStats } from './cue-daily-rollup';
 import {
 	addRunTotals,
-	classifyStatus,
+	classifyRun,
 	computeDuration,
 	emptyRunTotals,
 	eventRunTotals,
@@ -152,6 +152,8 @@ const TRIGGER_TYPE_LABELS: Record<string, string> = {
 	'github.label': 'GitHub Label',
 	'presence.return': 'User Returned',
 	'presence.leave': 'User Left',
+	'power.battery': 'Switched to Battery',
+	'power.ac': 'Plugged In',
 	'system.wake': 'Computer Woke',
 	'agent.idle': 'Agent Idle',
 	'webhook.received': 'Webhook',
@@ -279,6 +281,7 @@ function emptyBucket(bucketStartMs: number): CueTimeBucket {
 		occurrences: 0,
 		successCount: 0,
 		failureCount: 0,
+		refusedCount: 0,
 		inputTokens: 0,
 		outputTokens: 0,
 	};
@@ -324,9 +327,10 @@ function buildTimeSeries(
 	for (const event of events) {
 		const bucket = bucketAt(event.createdAt);
 		bucket.occurrences += 1;
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
+		if (isRefused) bucket.refusedCount += 1;
 		const tokens = tokensByEvent.get(event.id) ?? null;
 		if (tokens) {
 			bucket.inputTokens += storedReportedInputTokens(tokens.agentType, tokens);
@@ -339,6 +343,7 @@ function buildTimeSeries(
 			bucket.occurrences += stats.occurrences;
 			bucket.successCount += stats.successCount;
 			bucket.failureCount += stats.failureCount;
+			bucket.refusedCount += stats.refusedCount;
 			bucket.inputTokens += stats.inputTokens;
 			bucket.outputTokens += stats.outputTokens;
 		}
@@ -379,6 +384,7 @@ function buildChains(
 				pipelineId: null,
 				agentType: null,
 				status: 'unknown',
+				refusal: null,
 				startedAtMs: sorted[0]?.createdAt ?? 0,
 				durationMs: null,
 				inputTokens: 0,
@@ -398,6 +404,7 @@ function buildChains(
 				pipelineId: event.pipelineId ?? null,
 				agentType,
 				status: event.status,
+				refusal: event.refusal ?? null,
 				startedAtMs: event.createdAt,
 				durationMs: computeDuration(event),
 				inputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
@@ -436,15 +443,17 @@ function buildHourOfDay(events: CueStatsEventRecord[], profiles: CueDayProfile[]
 		occurrences: 0,
 		successCount: 0,
 		failureCount: 0,
+		refusedCount: 0,
 	}));
 	for (const event of events) {
 		const hour = new Date(event.createdAt).getHours();
 		const bucket = buckets[hour];
 		if (!bucket) continue;
 		bucket.occurrences += 1;
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		if (isSuccess) bucket.successCount += 1;
 		if (isFailure) bucket.failureCount += 1;
+		if (isRefused) bucket.refusedCount += 1;
 	}
 	for (const { hours } of profiles) {
 		for (const [hour, stats] of hours) {
@@ -453,6 +462,7 @@ function buildHourOfDay(events: CueStatsEventRecord[], profiles: CueDayProfile[]
 			bucket.occurrences += stats.occurrences;
 			bucket.successCount += stats.successCount;
 			bucket.failureCount += stats.failureCount;
+			bucket.refusedCount += stats.refusedCount;
 		}
 	}
 	return buckets;
@@ -565,7 +575,15 @@ export async function getCueStatsAggregation(
 
 	// All reads happen before the first await: the prune moves whole days from
 	// one source to the other, and must not do so between them.
-	const allEvents = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
+	// A `gated` row is an event a subscription's gate skipped, not a run: it
+	// spent no agent time and no tokens. Counting it as an occurrence would
+	// bury the real runs under the events the gate exists to filter out. A
+	// run the injection screen blocked spent none either, and its duration is
+	// the classifier's, so it stays out of these run statistics too. The daily
+	// rollup leaves both out the same way (`buildCueDailyRollup()`).
+	const allEvents = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE).filter(
+		(event) => !isCueRunSkipped(event.status)
+	);
 	const allRolledUp = getCueDailyStats(windowStartMs);
 	const allProfiles = getCueDailyProfiles(windowStartMs);
 	const statsSince = getCueStatsSince();
@@ -697,7 +715,10 @@ export async function getCueStatsSourceTotals(
 	timeRange: CueStatsTimeRange
 ): Promise<CueStatsSourceTotals> {
 	const windowStartMs = getTimeRangeStart(timeRange);
-	const events = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE);
+	// Skipped events are not runs, exactly as in the full aggregation.
+	const events = getCueEventsForStats(windowStartMs, ORPHANED_RUN_MESSAGE).filter(
+		(event) => !isCueRunSkipped(event.status)
+	);
 	const rolledUp = getCueDailyStats(windowStartMs);
 	const statsSince = getCueStatsSince();
 	const { tokensByEvent } = await resolveCueEventAttribution(events, { sinceMs: windowStartMs });

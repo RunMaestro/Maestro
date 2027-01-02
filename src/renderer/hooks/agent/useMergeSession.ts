@@ -30,9 +30,14 @@ import {
 	contextGroomingService,
 	groomingIdentityOf,
 } from '../../services/contextGroomer';
-import { extractTabContext, formatLogsForContextInjection } from '../../utils/contextExtractor';
-import { resolveContextWindow } from '../../utils/contextWindowPrecedence';
-import { getContextWindowForAgent } from '../../../shared/agentConstants';
+import {
+	describeOmissions,
+	extractTabContext,
+	formatLogsForContextInjection,
+	MAX_CONTEXT_TOKENS_WARNING,
+	resolveInjectionBudget,
+	type InjectionBudget,
+} from '../../utils/contextExtractor';
 import {
 	getAgentDisplayName,
 	getPermissionModeLabel,
@@ -43,6 +48,7 @@ import { resolveHarnessControlMode } from '../../../shared/maestro-lib/providers
 import { hasCapability } from '../../../shared/maestro-lib/providers/capabilities';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { createMergedSession, getActiveTab } from '../../utils/tabHelpers';
+import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
 import { generateId } from '../../utils/ids';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -57,45 +63,6 @@ import { withTabTranscript } from '../../services/parkedTranscripts';
 
 // Re-export types from the canonical store location
 export type { MergeState, TabMergeState } from '../../stores/operationStore';
-
-/**
- * Maximum recommended context tokens before warning the user
- * Default: 100,000 tokens (safe for most models)
- */
-const MAX_CONTEXT_TOKENS_WARNING = 100000;
-
-/**
- * Share of the target's context window merged-in context may take, leaving
- * room for the target's own conversation and the reply.
- */
-const MERGE_CONTEXT_WINDOW_SHARE = 0.5;
-
-interface MergeContextBudget {
-	maxTokens: number;
-	windowKnown: boolean;
-}
-
-/**
- * Token budget for context injected into a target tab. Uses the same window
- * ranking as the header gauge (model marker, user-edited, provider-reported,
- * stored, agent default). A provider with no known window (Grok until its
- * selected model reports one) gets the conservative fixed bound, never a
- * figure derived from cumulative usage totals.
- */
-function resolveMergeContextBudget(targetSession: Session, targetTab: AITab): MergeContextBudget {
-	const { window } = resolveContextWindow({
-		customModel: targetTab.customModel ?? targetSession.customModel,
-		customContextWindow: targetSession.customContextWindow,
-		contextWindowSource: targetSession.contextWindowSource,
-		reportedWindow: targetTab.usageStats?.contextWindow,
-		reportedResolved: targetTab.usageStats?.contextWindowResolved,
-		configuredWindow: getContextWindowForAgent(targetSession.toolType),
-	});
-	if (window > 0) {
-		return { maxTokens: Math.floor(window * MERGE_CONTEXT_WINDOW_SHARE), windowKnown: true };
-	}
-	return { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
-}
 
 /**
  * Combine two tabs' logs for a merged agent. Each side keeps its own order;
@@ -162,7 +129,7 @@ function formatSide(session: Session, logs: LogEntry[], maxTokens?: number) {
  */
 function describeAgentContext(
 	{ session, logs, waiting }: MergeSide,
-	budget: MergeContextBudget
+	budget: InjectionBudget
 ): string | undefined {
 	const waitingLogs = waiting ? [waiting] : [];
 	const [logsBudget, waitingBudget] = shareBudget(
@@ -176,23 +143,12 @@ function describeAgentContext(
 		.join('\n\n');
 	if (!text) return undefined;
 
-	const disclosures: string[] = [];
-	if (injected.omittedForBudget > 0) {
-		disclosures.push(
-			budget.windowKnown
-				? `Earlier entries were left out to fit this agent's context window.`
-				: `Earlier entries were left out to fit a conservative bound; this agent's context window is unknown.`
-		);
-	}
-	if (injected.omittedImages > 0) {
-		disclosures.push(`${injected.omittedImages} image attachment(s) were not carried over.`);
-	}
 	// Provider and working directory let the target read relative paths
 	// and tool evidence correctly. No account identifiers are included.
 	const header = `Additional context from another agent (${getSessionDisplayName(session)}; ${getAgentDisplayName(
 		session.toolType
 	)}; working directory ${session.cwd || session.projectRoot}):`;
-	return [header, ...disclosures, text].join('\n\n');
+	return [header, ...describeOmissions(injected, budget), text].join('\n\n');
 }
 
 /**
@@ -206,7 +162,7 @@ function describeMergedContext(
 	source: MergeSide,
 	target: MergeSide,
 	groomedLogs: LogEntry[] | undefined,
-	budget: MergeContextBudget
+	budget: InjectionBudget
 ): string | undefined {
 	if (groomedLogs) {
 		const grokSide = [source, target].find(({ session }) => session.toolType === 'grok');
@@ -643,16 +599,17 @@ export function useMergeSession(activeTabId?: string): UseMergeSessionResult {
 					},
 				});
 
-				// The source agent's provider runs the turn, so it runs on that
-				// agent's account, binary and host. A merge into an existing tab
-				// grooms the source alone: the target already holds its own
-				// history, and grooming it too would paste it back (duplicate
-				// context).
+				// The source agent runs the grooming turn, on its own account, binary
+				// and host: the content being groomed is the source's, and the target
+				// account or host never sees the raw source. A merge into an existing
+				// tab grooms the source alone: the target already holds its own
+				// history, and grooming it too would paste it back (duplicate context).
+				const groomingAgent = sourceSession;
 				const groomingRequest: MergeRequest = {
 					sources: options.createNewSession ? [sourceContext, targetContext] : [sourceContext],
-					targetAgent: sourceSession.toolType,
-					targetProjectRoot: sourceSession.projectRoot,
-					...groomingIdentityOf(sourceSession, sourceTab),
+					targetAgent: groomingAgent.toolType,
+					targetProjectRoot: groomingAgent.projectRoot,
+					...groomingIdentityOf(groomingAgent, sourceTab),
 				};
 
 				const groomingResult = await groomingServiceRef.current.groomContexts(
@@ -1032,7 +989,7 @@ export function useMergeSessionWithSessions(
 								waiting: waitingContextEntry(targetTab),
 							},
 							result.groomed ? mergedLogs : undefined,
-							resolveMergeContextBudget(newSession, newSession.aiTabs[0])
+							resolveInjectionBudget(newSession, newSession.aiTabs[0])
 						);
 						if (pendingMergedContext) {
 							newSession.aiTabs = newSession.aiTabs.map((tab) => ({
@@ -1044,6 +1001,7 @@ export function useMergeSessionWithSessions(
 
 						// Add new session to state
 						setSessions((prev) => [...prev, newSession]);
+						await applyDefaultAgentTokenProxy(newSession.id);
 						// A new agent in the Left Bar: record it like every other creation path,
 						// so the Usage Dashboard's agent count includes it after it is deleted.
 						recordAgentCreated(newSession);
@@ -1104,10 +1062,6 @@ export function useMergeSessionWithSessions(
 					const injectGroomed = result.groomed === true && result.mergedLogs !== undefined;
 					const logsToInject = injectGroomed ? result.mergedLogs! : (sourceTab?.logs ?? []);
 					const injectTargetTab = targetSession.aiTabs.find((t) => t.id === result.targetTabId);
-					const budget = injectTargetTab
-						? resolveMergeContextBudget(targetSession, injectTargetTab)
-						: { maxTokens: MAX_CONTEXT_TOKENS_WARNING, windowKnown: false };
-
 					const sourceName = getSessionDisplayName(sourceSession);
 					const formattedMergedContext = describeAgentContext(
 						{
@@ -1115,7 +1069,7 @@ export function useMergeSessionWithSessions(
 							logs: logsToInject,
 							waiting: injectGroomed ? undefined : waitingContextEntry(sourceTab),
 						},
-						budget
+						resolveInjectionBudget(targetSession, injectTargetTab)
 					);
 
 					// Create a log entry to show the context was merged

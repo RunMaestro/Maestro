@@ -5,6 +5,11 @@
  * so a dropped delta is never made good by a later submission, and time sent twice
  * cannot be taken back. These tests hold the service to both: everything earned is
  * delivered or kept, and nothing is delivered twice.
+ *
+ * On 2026-12-17 the server committed 89 deltas and then answered 500; the next
+ * launch resent them and the conductor's total took the same 29.8 hours twice. Each
+ * delta now carries one `deltaId` from its first request on, which the server counts
+ * once.
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -17,6 +22,7 @@ import {
 	retireAutoRunTicks,
 	shipAutoRunCredit,
 	submitLeaderboardTimeDelta,
+	type DeltaPostOutcome,
 	type PendingLeaderboardDelta,
 } from '../../../renderer/services/leaderboard';
 import {
@@ -67,6 +73,16 @@ const seedOutbox = (...deltas: number[]) => {
 	}));
 };
 
+const queued = (overrides: Partial<PendingLeaderboardDelta>): PendingLeaderboardDelta => ({
+	id: 'x',
+	deltaMs: 60_000,
+	deltaRuns: 0,
+	source: 'cue',
+	queuedAt: 1,
+	...overrides,
+});
+const sentIds = () => submit.mock.calls.map(([payload]) => payload.deltaId);
+
 /** What the 60s timer does: credit the local total and note it as unshipped. */
 function tick(ms: number): Promise<void> {
 	setLocalMs(localMs() + ms);
@@ -75,10 +91,12 @@ function tick(ms: number): Promise<void> {
 
 /** What a finished run does. */
 function finish(elapsedMs: number): Promise<void> {
-	return shipAutoRunCredit(
-		elapsedMs,
-		async (deltaMs) => (await submit({ deltaMs, deltaRuns: 1 })).success
-	);
+	return shipAutoRunCredit(elapsedMs, postRun);
+}
+
+/** The request a finished run makes, answered the way `useBatchHandlers` answers it. */
+async function postRun(deltaMs: number, deltaId: string): Promise<DeltaPostOutcome> {
+	return { landed: (await submit({ deltaMs, deltaRuns: 1, deltaId })).success, posted: true };
 }
 
 /** The page's lock manager. Newer Node versions have one too, so each test gets it from here. */
@@ -195,8 +213,93 @@ describe('submitLeaderboardTimeDelta', () => {
 	});
 });
 
+describe('the id of a delta', () => {
+	it('is the one its request carried when the delta is queued', async () => {
+		submit.mockResolvedValue({ success: false, message: 'x', error: 'Server error: 500' });
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+
+		expect(sentIds()).toEqual([expect.any(String)]);
+		expect(outbox()).toEqual([expect.objectContaining({ id: sentIds()[0], posted: true })]);
+	});
+
+	it('is the one its request carried when a finished run is queued', async () => {
+		submit.mockResolvedValue({ success: false, message: 'x' });
+
+		await finish(60_000);
+
+		expect(sentIds()).toEqual([expect.any(String)]);
+		expect(outbox()).toEqual([expect.objectContaining({ id: sentIds()[0], posted: true })]);
+	});
+
+	it('goes with it when the server answers again', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [queued({ id: 'queued-1', posted: true })];
+
+		await finish(60_000);
+
+		expect(sentIds()).toEqual([expect.any(String), 'queued-1']);
+		expect(outbox()).toEqual([]);
+	});
+
+	it('stays through a flush, which keeps the rest after a failure', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [
+			queued({ id: 'a', posted: true }),
+			queued({ id: 'b', posted: false }),
+			queued({ id: 'c', posted: true }),
+		];
+		submit
+			.mockResolvedValueOnce({ success: true, message: 'ok' })
+			.mockResolvedValueOnce({ success: false, message: 'x', error: 'down' });
+
+		expect(await flushLeaderboardOutbox()).toEqual({ sent: 1, pending: 2 });
+
+		expect(sentIds()).toEqual(['a', 'b']);
+		// `b` went out, so the server may hold it: it can no longer be merged.
+		expect(outbox().map((entry) => [entry.id, entry.posted])).toEqual([
+			['b', true],
+			['c', true],
+		]);
+	});
+});
+
+describe('the queue past its cap', () => {
+	it('merges only entries no request carried', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = [
+			...Array.from({ length: 150 }, (_, i) => queued({ id: `sent-${i}`, posted: true })),
+			...Array.from({ length: 50 }, (_, i) => queued({ id: `unsent-${i}`, posted: false })),
+		];
+		// No token yet, so this delta is queued without a request.
+		mockState.leaderboardRegistration = { ...REGISTRATION, authToken: undefined };
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+
+		const sent = outbox().filter((entry) => entry.posted === true);
+		const unsent = outbox().filter((entry) => entry.posted === false);
+		expect(sent.map((entry) => entry.id)).toEqual(
+			Array.from({ length: 150 }, (_, i) => `sent-${i}`)
+		);
+		expect(unsent).toHaveLength(1);
+		expect(unsent[0].deltaMs).toBe(51 * 60_000);
+	});
+
+	it('keeps posted entries one by one even when they alone pass the cap', async () => {
+		settings[LEADERBOARD_OUTBOX_KEY] = Array.from({ length: 200 }, (_, i) =>
+			queued({ id: `sent-${i}`, posted: true })
+		);
+		submit.mockResolvedValue({ success: false, message: 'no' });
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, source: 'cue' });
+
+		expect(outbox()).toHaveLength(201);
+		expect(outbox().at(-1)?.id).toBe(sentIds()[0]);
+	});
+});
+
 describe('a finished Auto Run', () => {
-	const post = vi.fn(async (_deltaMs: number) => true);
+	const post = vi.fn(async (_deltaMs: number, _deltaId: string) => ({
+		landed: true,
+		posted: true,
+	}));
 
 	beforeEach(() => post.mockClear());
 
@@ -205,7 +308,7 @@ describe('a finished Auto Run', () => {
 
 		await shipAutoRunCredit(150_000, post);
 
-		expect(post).toHaveBeenCalledWith(150_000);
+		expect(post).toHaveBeenCalledWith(150_000, expect.any(String));
 		// Nothing is left for the next launch to recover.
 		expect(await recoverUncommittedAutoRunCredit()).toBe(0);
 	});
@@ -213,7 +316,7 @@ describe('a finished Auto Run', () => {
 	it('is queued whole when the server does not take it', async () => {
 		await noteAutoRunCreditAccrued(120_000);
 
-		await shipAutoRunCredit(150_000, async () => false);
+		await shipAutoRunCredit(150_000, async () => ({ landed: false, posted: true }));
 
 		expect(outbox()).toEqual([
 			expect.objectContaining({ deltaMs: 150_000, deltaRuns: 1, source: 'auto-run' }),
@@ -226,7 +329,7 @@ describe('a finished Auto Run', () => {
 		await shipAutoRunCredit(50_000, post);
 		await shipAutoRunCredit(150_000, post);
 
-		expect(post.mock.calls).toEqual([[50_000], [150_000]]);
+		expect(post.mock.calls.map(([deltaMs]) => deltaMs)).toEqual([50_000, 150_000]);
 	});
 
 	it('leaves out what another window already pushed', async () => {
@@ -236,7 +339,7 @@ describe('a finished Auto Run', () => {
 
 		await shipAutoRunCredit(670_000, post);
 
-		expect(post).toHaveBeenCalledWith(70_000);
+		expect(post).toHaveBeenCalledWith(70_000, expect.any(String));
 	});
 
 	it('leaves out what registering already sent', async () => {
@@ -248,7 +351,7 @@ describe('a finished Auto Run', () => {
 
 		await shipAutoRunCredit(670_000, post);
 
-		expect(post).toHaveBeenCalledWith(70_000);
+		expect(post).toHaveBeenCalledWith(70_000, expect.any(String));
 	});
 
 	it('ships whole after a run that ended before the user registered', async () => {
@@ -269,7 +372,7 @@ describe('a finished Auto Run', () => {
 		await shipAutoRunCredit(600_000, post);
 
 		// The server only adds a run to its totals along with a positive delta.
-		expect(post).toHaveBeenCalledWith(1);
+		expect(post).toHaveBeenCalledWith(1, expect.any(String));
 	});
 
 	it('leaves the time of a run that is still going for that run', async () => {
@@ -517,9 +620,9 @@ describe('pushLocalTimeToLeaderboard', () => {
 		let land!: () => void;
 		const onItsWay = new Promise<void>((resolve) => (land = resolve));
 
-		const shipped = otherWindow.shipAutoRunCredit(600_000, async (deltaMs) => {
+		const shipped = otherWindow.shipAutoRunCredit(600_000, async (deltaMs, deltaId) => {
 			await onItsWay;
-			return (await submit({ deltaMs, deltaRuns: 1 })).success;
+			return postRun(deltaMs, deltaId);
 		});
 		const pushed = pushLocalTimeToLeaderboard();
 		// Long enough for a push that does not wait to be done.

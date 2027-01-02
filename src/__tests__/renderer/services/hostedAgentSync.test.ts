@@ -7,6 +7,7 @@ import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync, syncHostedAgents } from '../../../renderer/services/hostedAgentSync';
 import * as crossAgentHandoff from '../../../renderer/services/crossAgentHandoff';
+import * as hostedAutoDrive from '../../../renderer/services/hostedAutoDrive';
 import * as hostedQueuedTurn from '../../../renderer/services/hostedQueuedTurn';
 import {
 	HOST_QUEUE_START_GRACE_MS,
@@ -39,7 +40,7 @@ vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => 
 const maestro = window.maestro as unknown as Record<string, unknown>;
 const transcript = vi.fn();
 
-function hydrateHost(state: 'idle' | 'busy' = 'busy') {
+function hydrateHost(state: 'idle' | 'busy' = 'busy', agentPatch: Record<string, unknown> = {}) {
 	const { peer } = replacePeerAgents(
 		createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
 		[
@@ -49,6 +50,7 @@ function hydrateHost(state: 'idle' | 'busy' = 'busy') {
 				toolType: 'claude-code',
 				activeTabId: 't1',
 				aiTabs: [{ id: 't1', name: 'Main', agentSessionId: 's1', state }],
+				...agentPatch,
 			},
 		],
 		[],
@@ -595,6 +597,27 @@ describe('hostedAgentSync', () => {
 			expect(useBatchStore.getState().batchRunStates.row?.mirrored).toBeUndefined();
 			expect(useBatchStore.getState().batchRunStates.row?.completedTasks).toBe(0);
 		});
+	});
+
+	it('leaves the turns to a headless host only while that host answers them', () => {
+		const follow = vi.spyOn(hostedAutoDrive, 'followHostedAutoDrive').mockReturnValue(undefined);
+		const answersFor = (agentPatch: Record<string, unknown>) => {
+			follow.mockClear();
+			useSessionStore.setState({ sessions: [row()], activeSessionId: 'row' });
+			hydrateHost('idle', agentPatch);
+			syncHostedAgents();
+			return follow.mock.calls.at(-1)?.[3].hostAnswers;
+		};
+		const autoDrive = { enabled: true, instructions: 'Say yes.' };
+		try {
+			expect(answersFor({ autoDrive, hostAutoDrives: true })).toBe(true);
+			// The host's switch is off, so nobody but this Maestro would answer.
+			expect(answersFor({ autoDrive })).toBe(false);
+			// The switch is on, and this agent has no Auto Drive on the host.
+			expect(answersFor({ hostAutoDrives: true })).toBe(false);
+		} finally {
+			follow.mockRestore();
+		}
 	});
 
 	it('drains only window-owned consults and deferred hand-offs under readOnlyProjection without releasing shared hand-offs', () => {

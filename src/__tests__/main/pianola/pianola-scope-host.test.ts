@@ -1573,6 +1573,91 @@ describe('standing future local agents', () => {
 	});
 });
 
+/** A question handed to the manager tab, waiting for its answer. */
+async function pendingHandoff() {
+	census.tabs[0].busy = false;
+	const messages = [
+		{
+			id: 'historic',
+			role: 'assistant' as const,
+			source: 'ai' as const,
+			content: 'Should I name it count or total?',
+			timestamp: '2026-11-04T18:00:00Z',
+		},
+	];
+	census.tabs[0].cursor = { id: 'historic', count: 1, textLength: messages[0].content.length };
+	census.tabs.push({ ...census.tabs[0], agentId: 'manager', tabId: 'manager-tab' });
+	await nativeSave();
+	const checkpoint = store.readScopeCheckpoint(scopeId)!;
+	const now = messages[0].timestamp;
+	const record = startPianolaDecision(
+		{
+			id: 'pending',
+			agentId: 'agent',
+			tabId: 'old',
+			timestamp: now,
+			dryRun: false,
+			dispatched: false,
+			classification: classifyMessages(messages),
+			decision: { action: 'escalate', matchedRuleId: null, reason: 'handed off to Pianola' },
+		},
+		{
+			scopeId,
+			configurationFingerprint: checkpoint.configurationFingerprint,
+			enrollmentRevision: checkpoint.enrollmentRevision,
+			bindingFingerprint: checkpoint.tabs[0].bindingFingerprint!,
+			agentId: 'agent',
+			tabId: 'old',
+			messageId: 'historic',
+			decisionId: 'pending',
+			cursor: census.tabs[0].cursor!,
+		},
+		'manager',
+		null
+	);
+	record.lifecycle!.managerTabId = 'manager-tab';
+	store.appendDecision(record);
+	const callbacks = {
+		listDesktopSessions: () => ({
+			supervisionVersion: 1,
+			complete: true,
+			capturedAt: census.capturedAt,
+			owners: census.owners.map((owner) => ({ ...owner, parentSessionId: null })),
+			sessions: census.tabs.map((tab) => {
+				const owner = census.owners.find((owner) => owner.id === tab.agentId)!;
+				return {
+					...tab,
+					supervision: { ...owner, ...tab, parentSessionId: null, lineageComplete: true },
+				};
+			}),
+		}),
+		getStoredSessionHistory: () => ({ agentId: 'agent', tabId: 'old', messages }),
+		executeCommand: vi.fn(async () => ({ accepted: true })),
+	};
+	return { record, callbacks, messages, now };
+}
+
+describe('Auto Drive owns the ask', () => {
+	it('refuses a late manager answer and still accepts the human one', async () => {
+		const { record, callbacks } = await pendingHandoff();
+		census.owners.find((owner) => owner.id === 'agent')!.autoDrive = true;
+		const resolve = (principal: Parameters<typeof resolvePianolaDecision>[2]) =>
+			resolvePianolaDecision(
+				callbacks as never,
+				{ decisionId: record.id, answer: 'Use count.' },
+				principal
+			);
+		await expect(
+			resolve({ kind: 'manager', agentId: 'manager', tabId: 'manager-tab' })
+		).rejects.toThrow('Auto Drive answers for this agent');
+		expect(callbacks.executeCommand).not.toHaveBeenCalled();
+		await expect(
+			resolve({ kind: 'human', actorId: 'owner', principal: 'owner' })
+		).resolves.toMatchObject({ status: 'accepted' });
+		expect(callbacks.executeCommand).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe('L02 main decision claims', () => {
 	it.each([
 		['human', 'decisions'],
@@ -1582,65 +1667,7 @@ describe('L02 main decision claims', () => {
 	] as const)(
 		'refuses a contended %s claim on %s without blocking or sending',
 		async (actor, lockedFile) => {
-			census.tabs[0].busy = false;
-			const messages = [
-				{
-					id: 'historic',
-					role: 'assistant' as const,
-					source: 'ai' as const,
-					content: 'Should I name it count or total?',
-					timestamp: '2026-11-04T18:00:00Z',
-				},
-			];
-			census.tabs[0].cursor = { id: 'historic', count: 1, textLength: messages[0].content.length };
-			census.tabs.push({ ...census.tabs[0], agentId: 'manager', tabId: 'manager-tab' });
-			await nativeSave();
-			const checkpoint = store.readScopeCheckpoint(scopeId)!;
-			const now = messages[0].timestamp;
-			const record = startPianolaDecision(
-				{
-					id: 'pending',
-					agentId: 'agent',
-					tabId: 'old',
-					timestamp: now,
-					dryRun: false,
-					dispatched: false,
-					classification: classifyMessages(messages),
-					decision: { action: 'escalate', matchedRuleId: null, reason: 'handed off to Pianola' },
-				},
-				{
-					scopeId,
-					configurationFingerprint: checkpoint.configurationFingerprint,
-					enrollmentRevision: checkpoint.enrollmentRevision,
-					bindingFingerprint: checkpoint.tabs[0].bindingFingerprint!,
-					agentId: 'agent',
-					tabId: 'old',
-					messageId: 'historic',
-					decisionId: 'pending',
-					cursor: census.tabs[0].cursor!,
-				},
-				'manager',
-				null
-			);
-			record.lifecycle!.managerTabId = 'manager-tab';
-			store.appendDecision(record);
-			const callbacks = {
-				listDesktopSessions: () => ({
-					supervisionVersion: 1,
-					complete: true,
-					capturedAt: census.capturedAt,
-					owners: census.owners.map((owner) => ({ ...owner, parentSessionId: null })),
-					sessions: census.tabs.map((tab) => {
-						const owner = census.owners.find((owner) => owner.id === tab.agentId)!;
-						return {
-							...tab,
-							supervision: { ...owner, ...tab, parentSessionId: null, lineageComplete: true },
-						};
-					}),
-				}),
-				getStoredSessionHistory: () => ({ agentId: 'agent', tabId: 'old', messages }),
-				executeCommand: vi.fn(async () => ({ accepted: true })),
-			};
+			const { record, callbacks, messages, now } = await pendingHandoff();
 			const principal =
 				actor === 'human'
 					? { kind: 'human' as const, actorId: 'owner', principal: 'owner' as const }

@@ -26,19 +26,46 @@ function getDefaultShell(): string {
 }
 
 export const CORE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
-	// --- Utility Agent ---
-	// Auxiliary work (tab naming, context grooming) does not need the session's
-	// own agent. Both null keeps the previous behavior exactly.
-	utilityAgentId: {
+	// --- Refusal side-step ---
+	// See src/shared/refusalSideStep.ts.
+	refusalSideStepEnabled: {
 		description:
-			'Agent to use for auxiliary tasks (tab naming, context grooming). When null, uses the session agent.',
-		type: 'string',
-		default: null,
+			"When a model refuses a chat message, delete the message and the refusal from the conversation, ask the Model Map's Refusal models the same thing, in order until one answers. A Claude Code tab then stays on that model until you pick another one, unless only part of the conversation went or the model belongs to another provider. A turn with no chat tab (Auto Run, goal runs, Cue, consults, group chats, maestro-cli) is run again on the Refusal models in the same order, and on the agent's own model if they all fail. Works with Claude Code agents. Also checks finished replies for a step the model declined in words, on a model on this machine, and offers to ask the Refusal model for that step. Does nothing until a Refusal model is set with `maestro-cli models map refusal <model>`.",
+		type: 'boolean',
+		default: false,
 		category: 'advanced',
 	},
-	utilityModelId: {
-		description: 'Model override for the utility agent. When null, uses the agent default model.',
+	refusalSideStepContext: {
+		description:
+			"How much of the conversation goes to a Refusal model with a refused message. 'auto' resumes the whole conversation when it fits that model's window and sends only the relevant part, without secrets, when it does not. 'relevant' always sends only the relevant part.",
 		type: 'string',
+		default: 'auto',
+		category: 'advanced',
+	},
+	refusalDeclinedStep: {
+		description:
+			"What happens when a finished reply declines one step in words, with refusalSideStepEnabled on. 'offer' puts a card under the reply and sends nothing until you do. 'ask' sends that step to a Refusal model at once, in a chat tab with no newer message and in a `maestro-cli send`, payments included. The Refusal model works with the agent's own tools and permissions.",
+		type: 'string',
+		default: 'offer',
+		category: 'advanced',
+	},
+	// --- Model Map ---
+	// The Agent and Housekeeping models System Two tasks point at. Null reads
+	// the old utilitySource / utilityAgentId / utilityModelId into the
+	// Housekeeping slot, so an existing setup keeps working unchanged.
+	// --- Auto Drive on a headless host ---
+	// See src/shared/maestro-lib/runtime/auto-drive.ts. The desktop app does not read it.
+	hostAutoDriveEnabled: {
+		description:
+			'On a headless host (`maestro-cli host`): answer the finished turns of agents that have Auto Drive on, with no desktop connected. Off, those turns wait for a connected desktop or for you. The desktop app ignores it. Set it with `maestro-cli host auto-drive on`.',
+		type: 'boolean',
+		default: false,
+		category: 'advanced',
+	},
+	modelMap: {
+		description:
+			"The Model Map: { agent, housekeeping, refusal }. System Two tasks inherit the first two through the agent-model and housekeeping-model assignments; refusal is a list, the models a refused message is asked again on, in order, when refusalSideStepEnabled is on. Each slot, and each entry of that list, is { type: 'provider', agentId?, modelId? } (no agentId follows the session's provider; modelId overrides that agent's model), { type: 'local', modelId }, or { type: 'endpoint', endpointId, model }. Housekeeping also runs context grooming when it is a provider. Set a slot with `maestro-cli models map` and the list with `maestro-cli models refusal`.",
+		type: 'object',
 		default: null,
 		category: 'advanced',
 	},

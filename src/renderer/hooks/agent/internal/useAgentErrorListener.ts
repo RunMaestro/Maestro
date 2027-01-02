@@ -50,6 +50,7 @@ import { cleanupExitedTabLogs, removeHiddenProgressLog } from './helpers/exitTab
 import { drainThinkingForTab } from './useAgentThinkingListener';
 import { getErrorTitleForType } from './helpers/errorTitles';
 import { isLimitError } from '../../../../shared/types';
+import { isValidAgentId } from '../../../../shared/agentIds';
 import { inlineErrorText } from '../../../../shared/failureScreen';
 import {
 	classifyAgentErrorMissingBinary,
@@ -63,6 +64,7 @@ import {
 	persistDispatchSnapshotForAuth,
 	registerAgentErrorSurfacer,
 	noteOutageCutReply,
+	noteRefusedTurnError,
 	type RaisedErrorRetry,
 } from '../../../stores/retryStore';
 import { scheduleAutoResume } from '../../../stores/autoRunResumeStore';
@@ -244,6 +246,13 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				message: error.message,
 				recoverable: error.recoverable,
 			});
+
+			// The model refused this turn and the message is about to be asked again on
+			// the Refusal model. The error is the refusal in other words, so it is held
+			// and shown only if the side-step cannot land.
+			if (tabIdFromSession && noteRefusedTurnError(actualSessionId, tabIdFromSession, agentError)) {
+				return;
+			}
 
 			const errorSession = getSessions().find((s) => s.id === actualSessionId);
 			const errorTab = tabIdFromSession
@@ -673,6 +682,7 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 					announceAuthFailure({
 						sessionId: actualSessionId,
 						message: agentError.message,
+						provider: isValidAgentId(agentError.agentId) ? agentError.agentId : undefined,
 						// Recorded now so the resume can replay exactly this turn. Same
 						// resolution the state update above used: the tab named by the
 						// process id, else the active one.

@@ -1,10 +1,17 @@
 import { isGuardedTurn, prepareDrivenTurn } from '../../../pianola/pianola-driven-turn';
 import { pianolaNewTabSpawns } from '../../../pianola/pianola-new-tab-dispatch';
 import {
+	projectTabProvider,
+	resolveTabProvider,
+	type NativeSessionBinding,
+	type ProviderSwitchAgent,
+	type ProviderSwitchTab,
+} from '../../../../shared/maestro-lib/agents/providerSwap';
+import {
 	acquireProviderSessionWriter,
 	bindProviderSessionWriter,
 } from '../../../utils/provider-session-writer';
-import { migrationHoldsTurns } from '../../../../shared/maestro-lib/translation/session';
+import { migrationHoldsTab } from '../../../../shared/maestro-lib/translation/send';
 import { app, BrowserWindow } from 'electron';
 import Store from 'electron-store';
 import * as os from 'os';
@@ -24,6 +31,7 @@ import type { PluginToolRunProofFile } from '../../../plugins/plugin-tool-run-pr
 import { PluginAuthorityError } from '../../../plugins/plugin-authority';
 import { generateUUID } from '../../../../shared/uuid';
 import {
+	PLUGIN_TOOL_RUN_LIMITS,
 	pluginToolRunIdentity,
 	createPluginRunProofFile,
 	removePluginRunProofFile,
@@ -46,7 +54,7 @@ import type {
 	NativeSessionLaunchScope,
 	ProcessConfig as ProcessSpawnConfig,
 } from '../../../process-manager/types';
-import type { AgentConfigsData, StoredSession } from '../../../stores/types';
+import type { AgentConfigsData, GroupsData, StoredSession } from '../../../stores/types';
 import { logger } from '../../../utils/logger';
 import { errorText } from '../../../../shared/serializeError';
 import { isRecord } from '../../../../shared/typeGuards';
@@ -61,6 +69,15 @@ import {
 	withoutCallerIdentityEnv,
 	CALLER_RUN_PROOF_FILE_ENV_VAR,
 } from '../../../../shared/agentDelegation';
+import {
+	buildConsultChainEnv,
+	parseConsultChain,
+	withoutConsultChainEnv,
+} from '../../../../shared/consultBudget';
+import { hasPeerSource, type PeerGrantAccessMap } from '../../../../shared/peerAgents';
+import { hostedTurnEnv } from '../../../../shared/maestro-lib/agents/lift-pointer';
+import { newConsultChainId } from '../../../peer-consults/consult-budget';
+import { noteTurnConsultChain } from '../../../peer-consults/running-chains';
 import { grokLaunchArgsProblem, requestedPermissionMode } from '../../../process-manager/types';
 import { canonicalJson } from '../../../../shared/canonicalJson';
 import { fingerprintGrokSpawnSelection } from '../../../../shared/grokSpawnSelection';
@@ -70,7 +87,10 @@ import {
 	type GrokNativeCommandRefusal,
 } from '../../../../shared/maestro-lib/grok/acp-turn';
 import { GROK_ACP_PORT_SUPPORT } from '../../../../shared/maestro-lib/grok/route';
-import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import {
+	encoreDisabledMessage,
+	isEncoreFeatureEnabled,
+} from '../../../../shared/encoreFeatureDefaults';
 import {
 	isWorkbenchNativeHarness,
 	OMP_WORKBENCH_SETTINGS_KEY,
@@ -81,6 +101,7 @@ import { QUERY_USER_ENV_VAR } from '../../../../shared/webLogin';
 import { getActingUser } from '../../../web-server/auth/acting-user';
 import { noteTurnActor } from '../../../web-server/auth/turn-attribution';
 import { REGEX_AI_SUFFIX, REGEX_AI_TAB_ID } from '../../../constants';
+import { agentIdFromProcessId } from '../../../utils/process-ids';
 import { addBreadcrumb, captureException } from '../../../utils/sentry';
 import {
 	DORMANT_PIANOLA_MESSAGE,
@@ -103,15 +124,11 @@ import { awaitSynopsisWriters } from '../../../process-manager/utils/synopsisWri
 import { probeClaudeSlashCommandsCached } from '../../../agents/claude-slash-command-probe';
 import { buildExpandedEnv } from '../../../../shared/pathUtils';
 import { observeGrokLaunchScope as observeSharedGrokLaunchScope } from '../../../../shared/agentAccountDir';
-import type {
-	NativeSessionBinding,
-	ProviderSwitchTab,
-} from '../../../../shared/maestro-lib/agents/providerSwap';
 import { getProductionDataPath } from '../../../stores';
 import { observePathRemote } from '../../../utils/remote-fs';
 import { isExpectedSessionReadError } from '../../../utils/session-read-errors';
 import { isExpectedRemoteError } from '../../../storage/remote-error-utils';
-import type { SshRemoteConfig } from '../../../../shared/types';
+import type { PeerAgent, SshRemoteConfig } from '../../../../shared/types';
 import { MaestroSettings } from '../persistence';
 import { getDefaultShell } from '../../../stores/defaults';
 import { sanitizeClaudeTranscriptBeforeApiResume } from './claude-transcript-sanitize';
@@ -119,9 +136,11 @@ import { findOwningSessionRecord, resolveClaudeSpawnContext } from './resolve-cl
 import { resolveCodexSpawnTransport } from './resolve-codex-spawn-transport';
 import {
 	bindProjectKnowledge,
+	bindRemoteProjectKnowledge,
 	projectKnowledgePrompt,
 	readProjectKnowledge,
 } from '../../../../shared/maestro-lib/translation/knowledge-binding';
+import { resolveSshTranslationFs } from '../../../../shared/maestro-lib/host';
 import { resolveHarnessControlSpawnMode } from './resolve-harness-control-mode';
 import {
 	buildNativeAcpBaseArgs,
@@ -146,13 +165,33 @@ import {
 import { sshUnresolvedRemoteMessage } from '../../../utils/ssh-spawn-wrapper';
 import {
 	buildAgentLaunchPlan,
-	type LaunchPermissionDecision,
 	type AgentLaunchInput,
+	type LaunchPermissionDecision,
+	type LaunchPlanRunOn,
 } from '../../../../shared/maestro-lib/launch/launch-plan';
+import { turnRunOnTarget } from '../../../../shared/autorunTurnSettings';
+import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
+import {
+	refusalLaunchSettings,
+	withoutProviderFallback,
+	parseRefusalChain,
+	wouldSideStepRefusal,
+} from '../../../../shared/refusalSideStep';
+import { logRunOnLaunch, prepareLaunchRunOn } from '../../../local-models/run-on';
+import { createDesktopSideStep } from '../../../local-models/refusal-side-step';
+import { settingsReader } from '../../../local-models/sources';
+import type { SideStepAttempt } from '../../../../shared/maestro-lib/refusal/unattended';
+import type { ToolType } from '../../../../shared/types';
 import {
 	resolvePromptDelivery,
 	type PromptDelivery,
 } from '../../../../shared/maestro-lib/launch/prompt-delivery';
+import {
+	agentHasTokenProxyRetrieval,
+	ensureTokenProxyForGateway,
+	registerTokenProxyRecoveryLaunch,
+	tokenProxyLaunchGatewayUrl,
+} from '../../../local-models/proxy/service';
 import { newRemotePromptFileDestination } from '../../../utils/ssh-command-builder';
 import {
 	applySystemPromptDelivery as placeSystemPrompt,
@@ -163,6 +202,7 @@ import {
 	preparePermissionRelayArgs,
 	prepareToolGuardArgs,
 } from '../../../permission-relay';
+import { resolveSketchRestrictedLaunch } from '../../../sketch/sketch-restricted-launch';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -222,6 +262,8 @@ export interface SpawnHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
 	safeSend?: (channel: string, ...args: unknown[]) => void;
 	sessionsStore: Store<{ sessions: unknown[] }>;
+	/** Read for the Group Lead rule, which can give an agent peers it never granted. */
+	groupsStore?: Store<GroupsData>;
 	interactiveReplayController?: InteractiveReplayController<ProcessSpawnConfig>;
 }
 
@@ -374,7 +416,12 @@ export async function handleProcessSpawn(
 				pending.signal,
 				admissionGuard
 			);
-			if (!result.success) cleanupSessionRelay(config.sessionId);
+			if (!result.success) {
+				cleanupSessionRelay(config.sessionId);
+				// A refusal after a run proof or a token proxy launch binding was
+				// issued must not leave it live. Idempotent after a native failure.
+				proofCleanup.release?.();
+			}
 			if (!result.success || config.toolType === 'terminal') onExit(config.sessionId);
 			return result;
 		} catch (error) {
@@ -397,12 +444,110 @@ export async function handleProcessSpawn(
 	}
 }
 
+/**
+ * Start the next attempt of a refused turn under the same process id. The writer
+ * lock and the listeners of the first launch stay in place until the turn's exit,
+ * so this goes past {@link handleProcessSpawn}.
+ */
+async function spawnAfterRefusal(
+	config: SpawnProcessConfig,
+	turn: { provider: string; effort?: string },
+	attempt: SideStepAttempt,
+	deps: SpawnHandlerDependencies
+) {
+	const pending = registerPendingDesktopSpawn(config.sessionId);
+	// A Stop that lands now finds no process: it aborts this launch, and the hold has
+	// to hear of it too, or it would start the attempt after this one.
+	pending.signal.addEventListener('abort', () => {
+		deps.getProcessManager()?.kill(config.sessionId);
+	});
+	const proofCleanup: Parameters<typeof handleProcessSpawnImpl>[2] = { notStarted: true };
+	try {
+		const next = await configForAttempt(config, turn, attempt, deps);
+		const result = await handleProcessSpawnImpl(
+			next,
+			deps,
+			proofCleanup,
+			pending.signal,
+			() => {},
+			attempt
+		);
+		if (!result.success) proofCleanup.release?.();
+		return result;
+	} catch (error) {
+		proofCleanup.release?.();
+		throw error;
+	} finally {
+		pending.release();
+	}
+}
+
+/** The spawn request of one attempt: `config`, on the attempt's session and model. */
+async function configForAttempt(
+	config: SpawnProcessConfig,
+	turn: { provider: string; effort?: string },
+	{ prompt, resumeSessionId, target }: SideStepAttempt,
+	deps: SpawnHandlerDependencies
+): Promise<SpawnProcessConfig> {
+	const next = {
+		...config,
+		transcriptBoundaryId: undefined,
+		prompt,
+		agentSessionId: resumeSessionId,
+	};
+	if (!target) return next;
+	const { customModel, customEffort, runOn } = refusalLaunchSettings(target, turn);
+	return {
+		...next,
+		...(target.provider === config.toolType
+			? {}
+			: await launchOnProvider(config, target.provider, deps)),
+		sessionCustomModel: customModel,
+		sessionCustomEffort: customEffort,
+		runOnOverride: runOn,
+	};
+}
+
+/** What the agent of `config` launches with on another provider: that provider's own settings. */
+async function launchOnProvider(
+	config: SpawnProcessConfig,
+	provider: ToolType,
+	deps: SpawnHandlerDependencies
+): Promise<Partial<SpawnProcessConfig>> {
+	const definition = await requireDependency(deps.getAgentDetector, 'Agent detector').getAgent(
+		provider
+	);
+	if (!definition) throw new Error(`Unknown agent type: ${provider}`);
+	const agentId = agentIdFromProcessId(config.sessionId);
+	const stored = (deps.sessionsStore.get('sessions', []) as ProviderSwitchAgent[]).find(
+		(agent) => (agent as { id?: string }).id === agentId
+	);
+	const agent = stored && projectTabProvider(stored, undefined, provider).agent;
+	return {
+		toolType: provider,
+		command: definition.path ?? definition.command,
+		args: definition.args ?? [],
+		sessionCustomPath: agent?.customPath,
+		sessionCustomArgs: agent?.customArgs,
+		sessionCustomEnvVars: agent?.customEnvVars,
+		sessionCustomContextWindow: agent?.customContextWindow,
+		sessionCyberAccessProgram: undefined,
+		enableMaestroP: agent?.enableMaestroP,
+		maestroPMode: agent?.maestroPMode,
+		maestroPPath: agent?.maestroPPath,
+		harnessControlMode: agent?.harnessControlMode,
+		codexTransport: undefined,
+	};
+}
+
 async function handleProcessSpawnImpl(
 	config: SpawnProcessConfig,
 	deps: SpawnHandlerDependencies,
 	proofCleanup: { release?: () => void; privatePrompt?: boolean; notStarted: boolean },
 	signal: AbortSignal,
-	admissionGuard: () => void
+	admissionGuard: () => void,
+	/** Set when this launch follows a refusal of the same turn (`refusal-hold.ts`). */
+	attempt?: SideStepAttempt
 ) {
 	const callerSpawnGeneration = generateUUID();
 	const {
@@ -491,7 +636,6 @@ async function handleProcessSpawnImpl(
 		deps.sessionsStore.get('sessions', []) as Array<{
 			id?: string;
 			toolType?: string;
-			projectKnowledge?: unknown;
 			isPianola?: boolean;
 			providerMigration?: import('../../../../shared/maestro-lib/translation/types').ProviderMigrationState;
 			aiTabs?: Array<{ id?: string; agentSessionId?: string | null }>;
@@ -504,7 +648,11 @@ async function handleProcessSpawnImpl(
 	if (isAgentDormant(migrationAgent, encoreFeatures)) {
 		throw new Error(DORMANT_PIANOLA_MESSAGE);
 	}
-	if (config.toolType !== 'terminal' && migrationHoldsTurns(migrationAgent?.providerMigration)) {
+	if (
+		config.toolType !== 'terminal' &&
+		migrationAgent &&
+		migrationHoldsTab(migrationAgent, config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1])
+	) {
 		throw new Error(
 			'Provider migration is pending; the next turn remains queued until migration settles'
 		);
@@ -616,10 +764,75 @@ async function handleProcessSpawnImpl(
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
 	};
 
+	// The agent this spawn runs AS, and the model source it launches on. Looked up by
+	// `agentIdFromProcessId`, which strips every process suffix: an Auto Run task
+	// (`{agentId}-batch-{ts}`) and the History synopsis (`{agentId}-synopsis-{ts}`)
+	// are the agent's own work and run where its typed turns run. The synopsis
+	// resumes the agent's conversation, so missing it here would send that
+	// conversation to the provider's cloud. Read from the store, not from the
+	// renderer's spawn request, for the reason the gateway is (see below).
+	// The one thing the request may say is `runOnOverride`: a tier's target for
+	// this turn (an Auto Run task on a tier the agent or the harness default
+	// sends elsewhere), or the target an Auto Run picked for itself. A caller
+	// that leaves it out gets the agent's own target, and one that sets it is
+	// checked like a stored one, so it cannot name a place the model source path
+	// would not launch on.
+	const launchAgentId = agentIdFromProcessId(config.sessionId);
+	const launchAgent = (
+		deps.sessionsStore.get('sessions', []) as Array<
+			{
+				id?: string;
+				toolType?: import('../../../../shared/types').ToolType;
+				aiTabs?: Array<ProviderSwitchTab & { id: string }>;
+				providerOverrides?: ProviderSwitchAgent['providerOverrides'];
+				gatewayUrl?: string;
+				runOn?: unknown;
+				projectKnowledge?: unknown;
+				// The sources of its peer roster (see the consult chain below).
+				peerAgents?: PeerAgent[];
+				groupId?: string;
+			} & PeerGrantAccessMap
+		>
+	).find((s) => s?.id === launchAgentId);
+	const launchTabId = config.sessionId.startsWith(`${launchAgentId}-ai-`)
+		? config.sessionId.slice(`${launchAgentId}-ai-`.length)
+		: undefined;
+	const launchTab = launchAgent?.aiTabs?.find((tab) => tab.id === launchTabId);
+	const providerAgent = launchAgent?.toolType
+		? projectTabProvider(
+				launchAgent as typeof launchAgent & ProviderSwitchAgent,
+				launchTab,
+				config.toolType as import('../../../../shared/types').ToolType
+			).agent
+		: launchAgent;
+	const launchRunOn = turnRunOnTarget({ runOn: config.runOnOverride }, providerAgent?.runOn);
+
+	// The legacy readOnlyMode flag counts only when permissionMode is unset.
+	const effectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
+	const isReadOnly = effectivePermissionMode === 'readonly';
+
+	// A Sketch Book restricted turn on a provider with its own recipe (Claude
+	// Code): the recipe replaces the read-only args, and custom args and
+	// Additional Directories stay off (sketch-restricted-launch.ts).
+	// Refused, not run in some other read-only mode: a guest's request approved
+	// before Sketch Book was switched off must not start a turn after it.
+	if (config.sketchRestricted && !isEncoreFeatureEnabled(deps.settingsStore, 'sketchBook')) {
+		throw new Error(encoreDisabledMessage('sketchBook'));
+	}
+	const sketchRestricted = await resolveSketchRestrictedLaunch({
+		sketchRestricted: config.sketchRestricted,
+		readOnly: isReadOnly,
+		toolType: config.toolType,
+		agentId: launchAgentId,
+	});
+
 	const claudeContext = await resolveClaudeSpawnContext(config, agent, {
 		sessionsStore: deps.sessionsStore,
 		settingsStore,
 		envLayers: claudeEnvLayers,
+		runOn: launchRunOn,
+		forceApiMode: sketchRestricted !== null,
 	});
 	signal.throwIfAborted();
 	const contextRefusal = refuseGrokSelection();
@@ -632,31 +845,48 @@ async function handleProcessSpawnImpl(
 		isClaudeCode,
 		isSshEnabled,
 	} = claudeContext;
-	// Read from the saved record, like the Codex transport below. A utility turn
-	// on another provider is not the agent, so it gets none.
-	const knowledgeAgent = getStoredSessions().find((session) => session?.id === baseSessionId);
+	// The one way a Claude turn still reaches the TUI in API mode: the Path
+	// field names a maestro-p binary. A restricted sketch turn's posture is its
+	// command line, so it never runs through anything that may rewrite it.
+	if (sketchRestricted && claudeResolvedMode === 'interactive') {
+		reportSpawnRefusal(
+			deps,
+			config.sessionId,
+			"Sketch Book runs a restricted turn on `claude --print`, and this agent's Path points at maestro-p. Point the agent's Path at claude to run restricted sketch turns."
+		);
+		return { success: false, pid: 0 };
+	}
+	// Read from the saved record, like the Codex transport below. A utility turn on
+	// another provider than the tab's is not the agent, so it gets none.
 	const projectKnowledge =
-		knowledgeAgent?.toolType === config.toolType && !isSshEnabled
-			? readProjectKnowledge(knowledgeAgent.projectKnowledge)
+		launchAgent?.toolType &&
+		resolveTabProvider(launchTab, { toolType: launchAgent.toolType }) === config.toolType
+			? readProjectKnowledge(providerAgent?.projectKnowledge)
 			: undefined;
-	const codexTransport = resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore);
+	// Codex transport (app-server default, exec opt-out), read from the persisted
+	// agent record so a stale renderer cannot route the turn differently from
+	// what is saved. Handed to ProcessManager.spawn() below.
+	// An agent that runs on a source keeps to `codex exec`, the transport its
+	// recipe was measured on.
+	const codexTransport = runOnHarnessMode(
+		launchRunOn,
+		resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore),
+		'exec'
+	);
 	const ompWorkbenchEnabled = isEncoreFeatureEnabled(deps.settingsStore, 'ompWorkbench');
 	const ompWorkbenchSettings = ompWorkbenchEnabled
 		? resolveOmpWorkbenchSettings(deps.settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
 		: null;
-	let harnessControlMode = resolveHarnessControlSpawnMode(
-		config,
-		baseSessionId,
-		deps.sessionsStore,
-		config.sessionId
+	let harnessControlMode = runOnHarnessMode(
+		launchRunOn,
+		resolveHarnessControlSpawnMode(config, baseSessionId, deps.sessionsStore, config.sessionId),
+		'current'
 	);
-	const effectivePermissionMode =
-		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
-	const isReadOnly = effectivePermissionMode === 'readonly';
 	const isLocalWorkbenchNative =
 		ompWorkbenchEnabled && isWorkbenchNativeHarness(agent?.id) && !isSshEnabled;
 	if (isLocalWorkbenchNative && ompWorkbenchSettings?.autoNativeOmp) {
-		harnessControlMode = 'native';
+		// An agent that runs on a source stays on the stock CLI its recipe was measured on.
+		harnessControlMode = runOnHarnessMode(launchRunOn, 'native', 'current');
 	}
 	// Antigravity Read-Only MUST run through the verified CLI-enforced `--settings`
 	// write fence rather than Warm ACP or SDK, so force stock CLI for Read-Only turns.
@@ -683,11 +913,12 @@ async function handleProcessSpawnImpl(
 			(config.prompt !== undefined || (!config.agentSessionId && !!config.appendSystemPrompt)),
 		cwd: config.cwd,
 		readOnlyMode: config.readOnlyMode,
+		readOnlyArgsOverride: sketchRestricted?.readOnlyArgsOverride,
 		modelId: config.modelId,
 		yoloMode: config.yoloMode,
 		permissionMode: config.permissionMode,
 		agentSessionId: config.agentSessionId,
-		additionalDirectories: config.sessionAdditionalDirectories,
+		additionalDirectories: sketchRestricted ? undefined : config.sessionAdditionalDirectories,
 	};
 
 	// Agent config options and session overrides (session-level wins). Read once:
@@ -708,6 +939,7 @@ async function handleProcessSpawnImpl(
 			sessionCustomArgs: config.sessionCustomArgs,
 			sessionCustomEnvVars: config.sessionCustomEnvVars,
 			sessionCyberAccessProgram: config.sessionCyberAccessProgram,
+			omitCustomArgs: sketchRestricted !== null,
 			readOnlyMode: isReadOnly,
 			inheritedEnv: inheritedSpawnEnv({ remote: isSshEnabled, globalShellEnvVars }),
 		}
@@ -781,13 +1013,59 @@ async function handleProcessSpawnImpl(
 	// the FINAL prompt (system prompt and preambles folded in), with the same
 	// shared function.
 	// ========================================================================
+	// The agent's stored record. Read here for the one thing only it can say
+	// under this id: whether it is Pianola (further down).
+	const storedAgent = (
+		deps.sessionsStore.get('sessions', []) as Array<{
+			id?: string;
+			isPianola?: boolean;
+		}>
+	).find((s) => s?.id === baseSessionId);
+
+	// The agent whose gateway this spawn uses: `launchAgent`, read above. NOT
+	// the record under `baseSessionId`, which strips only the `-ai-{tab}` suffix:
+	// an Auto Run task spawns as `{agentId}-batch-{ts}` and the History synopsis
+	// as `{agentId}-synopsis-{ts}`, so looking the gateway up by `baseSessionId`
+	// found no agent for either and sent both direct, while the agent's typed
+	// turns went through the gateway. The gateway is read from the store, not
+	// from the renderer's spawn request, because a dozen-odd renderer call sites
+	// build that request and one that forgot the field would send the agent's
+	// traffic direct with nothing to show for it. Every surface that edits a
+	// gateway flushes the agent to this store before reporting success.
+	const gatewayAgentId = launchAgentId;
+	const gatewayAgent = providerAgent;
+
+	// Only verified local provider configs can reach the localhost MCP bridge.
+	// SSH is skipped. The interactive Claude path (maestro-p) is reachable: the
+	// bridge flags are merged into `finalArgs` here, and
+	// `applyLocalInteractiveSpawnDecision()` later puts the maestro-p script path
+	// ahead of all of them, so Node still reads the script first. maestro-p
+	// forwards `--mcp-config <json>` to claude verbatim (a variadic pass-through
+	// flag in `src/maestro-p/args.ts`), checked against the real binaries.
+	const mcpCap = MCP_CONFIG_BY_AGENT[config.toolType];
+	const mcpBridgeReachable = mcpCap?.verified === true && !config.sessionSshRemoteConfig?.enabled;
+	// The token proxy launch binding that says this launch was given the
+	// `retrieve_compressed_original` tool, so its `compress-early` requests may
+	// be decided with the lossy `retrievable` profile. Registered only for a launch
+	// whose bridge carries the tool, and released with the run proofs (exit,
+	// refusal, failed spawn), so a binding never outlives the tool it proves.
+	let tokenProxyLaunch: { gatewayUrl: string; release: () => void } | undefined;
+	const releaseTokenProxyLaunch = (): void => {
+		const launch = tokenProxyLaunch;
+		tokenProxyLaunch = undefined;
+		launch?.release();
+	};
+
 	let effectiveCustomEnvVars: Record<string, string> | undefined;
+	// What the agent's model source did to this launch, when it has one.
+	let appliedRunOn: LaunchPlanRunOn | undefined;
 	let launchPermission: LaunchPermissionDecision | undefined;
 	let launchInput: AgentLaunchInput | undefined;
 	let plannedFile: Extract<PromptDelivery, { via: 'file' }> | undefined;
 	let plannedTarget: string | undefined;
 	let promptRemote: SshRemoteConfig | undefined;
 	let grokLaunchRemote: SshRemoteConfig | undefined;
+	let launchRemote: SshRemoteConfig | undefined;
 	let copilotPreamble: string | undefined;
 	if (agent?.id === 'copilot-cli') {
 		try {
@@ -810,6 +1088,61 @@ async function handleProcessSpawnImpl(
 			})
 		: undefined;
 	if (config.toolType !== 'terminal') {
+		const sshStore = createSshRemoteStoreAdapter(settingsStore);
+		const providerCustomEnvVars = agentConfigValues.customEnvVars as
+			| Record<string, string>
+			| undefined;
+		// The agent's model source: its source looked up and asked whether it
+		// can serve the model (starting the Maestro model server when the target
+		// is one of its models). A target that cannot run refuses the spawn by
+		// name; it never runs the turn on the provider's model.
+		const preparedRunOn = await prepareLaunchRunOn({
+			toolType: config.toolType,
+			target: launchRunOn,
+			userEnvVars: config.sessionCustomEnvVars ?? providerCustomEnvVars,
+			sshRemoteConfig: config.sessionSshRemoteConfig,
+			sshStore,
+		});
+		if (preparedRunOn.kind === 'refused') {
+			logger.error('Model source cannot run; not spawning', LOG_CONTEXT, {
+				sessionId: config.sessionId,
+				reason: preparedRunOn.code,
+			});
+			reportSpawnRefusal(deps, config.sessionId, preparedRunOn.message);
+			return { success: false, pid: 0 };
+		}
+		// A gateway that is the Maestro token proxy is given to the process with
+		// this agent's id in its path, which is how the proxy knows whose request
+		// it carries and which mode (passthrough or compress) the agent chose.
+		// Any other gateway comes back unchanged.
+		let launchGatewayUrl = await tokenProxyLaunchGatewayUrl(
+			gatewayAgentId,
+			gatewayAgent?.gatewayUrl
+		);
+		// An agent with retrieval in effect gets the retrieve tool on the MCP
+		// bridge (below), and this launch is bound to the proxy so it knows the
+		// model can ask for an original. The binding needs a running proxy, and
+		// it must be in the base URL the plan hands the process. An Auto Run task
+		// and a synopsis are bound like a typed turn: a synopsis resumes the
+		// conversation, and one shortened differently from the turn before it would
+		// miss the provider's cache for all of it. A model source takes the
+		// gateway's place: nothing to bind.
+		if (
+			launchGatewayUrl &&
+			mcpBridgeReachable &&
+			preparedRunOn.kind !== 'ready' &&
+			(await agentHasTokenProxyRetrieval(gatewayAgentId)) &&
+			(await ensureTokenProxyForGateway(launchGatewayUrl)).ok
+		) {
+			const bound = await registerTokenProxyRecoveryLaunch(gatewayAgentId, launchGatewayUrl, {
+				kind: 'mcp-retrieve-tool',
+			});
+			if (bound) {
+				tokenProxyLaunch = bound;
+				proofCleanup.release = releaseTokenProxyLaunch;
+				launchGatewayUrl = bound.gatewayUrl;
+			}
+		}
 		launchInput = {
 			surface: 'desktop',
 			agent: agent ?? undefined,
@@ -835,12 +1168,14 @@ async function handleProcessSpawnImpl(
 					: undefined,
 			hasImages: !!config.images?.length,
 			globalShellEnvVars,
-			agentCustomEnvVars: agentConfigValues.customEnvVars as Record<string, string> | undefined,
+			agentCustomEnvVars: providerCustomEnvVars,
 			sessionCustomEnvVars: config.sessionCustomEnvVars,
 			readOnlyMode: isReadOnly,
+			gateway: { toolType: config.toolType, url: launchGatewayUrl },
+			runOn: preparedRunOn.kind === 'ready' ? preparedRunOn.runOn : undefined,
 			permissionMode: requestedPermissionMode(config),
 			sshRemoteConfig: config.sessionSshRemoteConfig,
-			sshStore: createSshRemoteStoreAdapter(settingsStore),
+			sshStore,
 		};
 		const planResult = buildAgentLaunchPlan(launchInput);
 		if (!planResult.ok) {
@@ -850,6 +1185,10 @@ async function handleProcessSpawnImpl(
 				'prompt-delivery-refused': 'Prompt delivery refused; not spawning',
 			};
 			const refusalLog = PLAN_REFUSAL_LOGS[planResult.reason];
+			// Otherwise the SSH remote could not be resolved, the agent's gateway
+			// cannot be used, or its model source cannot run; `reason` says which.
+			// Each refuses the spawn rather than run the turn somewhere the user did
+			// not choose.
 			return refuseSpawn(planResult.error, {
 				withError: true,
 				log: refusalLog
@@ -858,7 +1197,7 @@ async function handleProcessSpawnImpl(
 							{ sessionId: config.sessionId, toolType: config.toolType, reason: planResult.reason },
 						]
 					: [
-							'SSH remote could not be resolved; not spawning',
+							'Launch plan refused; not spawning',
 							{
 								sessionId: config.sessionId,
 								remoteId: config.sessionSshRemoteConfig?.remoteId,
@@ -867,10 +1206,51 @@ async function handleProcessSpawnImpl(
 						],
 			});
 		}
+		if (planResult.plan.target.kind === 'remote') launchRemote = planResult.plan.target.remote;
 		if (config.toolType === 'grok' && planResult.plan.target.kind === 'remote') {
 			grokLaunchRemote = structuredClone(planResult.plan.target.remote);
 		}
+		// The binding proves something only when the process is given it. A user
+		// base-URL variable that wins over the gateway leaves the proxy unbound.
+		if (tokenProxyLaunch && planResult.plan.gateway?.url !== tokenProxyLaunch.gatewayUrl) {
+			releaseTokenProxyLaunch();
+		}
 		effectiveCustomEnvVars = planResult.plan.envVars;
+		// This handler places the prompt itself, so it spawns from the plan's
+		// `launchArgs`: `finalArgs` with the gateway's config arguments in front
+		// (a provider whose base-URL variable is not enough, Codex), or with the
+		// model source's root arguments and its model. That model takes the
+		// place of the agent's own (its stored model, a tier model, the
+		// synopsis's cheap model): each names something the source does not serve.
+		finalArgs = planResult.plan.launchArgs;
+		if (planResult.plan.runOn) {
+			appliedRunOn = planResult.plan.runOn;
+			logRunOnLaunch(
+				LOG_CONTEXT,
+				{ sessionId: config.sessionId, toolType: config.toolType },
+				appliedRunOn
+			);
+		}
+		if (planResult.plan.gateway) {
+			logger.info(`Routing ${config.toolType} through its Local Models gateway`, LOG_CONTEXT, {
+				sessionId: config.sessionId,
+				envVar: planResult.plan.gateway.envVar,
+				gatewayUrl: planResult.plan.gateway.url,
+			});
+			// When that gateway is the Maestro token proxy, it has to be up before
+			// the turn is sent to its port. A proxy that cannot start (its port is
+			// held by another program) refuses the spawn by name: the agent's
+			// request, credentials included, must not go to whatever holds the port.
+			const proxy = await ensureTokenProxyForGateway(planResult.plan.gateway.url);
+			if (!proxy.ok) {
+				logger.error('Token proxy unavailable; not spawning', LOG_CONTEXT, {
+					sessionId: config.sessionId,
+					gatewayUrl: planResult.plan.gateway.url,
+				});
+				reportSpawnRefusal(deps, config.sessionId, proxy.error);
+				return { success: false, pid: 0 };
+			}
+		}
 		launchPermission = planResult.plan.permission;
 		if (planResult.plan.prompt.via === 'file') {
 			plannedFile = planResult.plan.prompt;
@@ -906,11 +1286,15 @@ async function handleProcessSpawnImpl(
 		);
 	}
 
-	const callerAgentExists = () =>
-		getStoredSessions().some((session) => session?.id === baseSessionId);
-	const isPianolaSession =
-		isPianolaEnabled(encoreFeatures) &&
-		getStoredSessions().some((s) => s?.id === baseSessionId && s?.isPianola === true);
+	// Pianola manager agent: expose the bundled maestro-cli to the agent's
+	// Bash (via MAESTRO_CLI_JS) so it can orchestrate other agents - list,
+	// create, dispatch, watch, and set rules - without any PATH assumptions,
+	// and tell it its own id (MAESTRO_AGENT_ID) so it never acts on itself.
+	// Injected into effectiveCustomEnvVars so it flows through both the local
+	// and SSH env-merge paths below.
+	const callerAgentExists = (agentId = baseSessionId) =>
+		getStoredSessions().some((session) => session?.id === agentId);
+	const isPianolaSession = isPianolaEnabled(encoreFeatures) && storedAgent?.isPianola === true;
 	if (isPianolaSession) {
 		effectiveCustomEnvVars = {
 			...(effectiveCustomEnvVars || {}),
@@ -925,6 +1309,87 @@ async function handleProcessSpawnImpl(
 		};
 	}
 
+	// A refusal Maestro will side-step has to reach Maestro: Claude Code would
+	// otherwise answer on a fallback model of its own choosing, and keep it for the
+	// rest of the session. With this set, `claude --print` and the TUI both end the
+	// turn on the refusal. It also outranks `switchModelsOnFlag: false`, whose
+	// dialog would park the TUI (measured on 2.1.357). The user's own value wins.
+	// Same injection point as above, for the SSH path too. A chat tab's refusal is
+	// side-stepped by the renderer's retry engine; a turn with no tab (Auto Run, a
+	// goal run, a synopsis) by the refusal hold this launch hands ProcessManager.
+	const refusalTurn = {
+		provider: config.toolType,
+		model: config.sessionCustomModel,
+		effort: config.sessionCustomEffort,
+		runOn: launchRunOn,
+	};
+	const readSetting = settingsReader(settingsStore);
+	const refusalSideStep =
+		launchTabId || attempt || config.pianolaDispatchId || !config.prompt
+			? null
+			: createDesktopSideStep(
+					{
+						turn: refusalTurn,
+						agentId: launchAgentId,
+						prompt: config.prompt,
+						resumeSessionId: config.agentSessionId,
+						where: { surface: 'process', sessionId: config.sessionId },
+						permissionMode: () => effectivePermissionMode,
+					},
+					settingsStore
+				);
+	if (
+		refusalSideStep ||
+		attempt?.disableProviderFallback ||
+		(isClaudeCode &&
+			launchTabId &&
+			!config.pianolaDispatchId &&
+			wouldSideStepRefusal(readSetting, refusalTurn, parseRefusalChain(config.refusalChain)))
+	) {
+		effectiveCustomEnvVars = withoutProviderFallback(effectiveCustomEnvVars);
+	}
+
+	// Consult chain: tell the agent's shell which user message its peer consults
+	// and delegations are counted against (MAESTRO_CONSULT_CHAIN) and how many
+	// hops from that message it is (MAESTRO_CONSULT_DEPTH), so a `maestro-cli
+	// ask` or `dispatch` it runs spends the one budget the whole chain shares
+	// (see shared/consultBudget.ts). A spawn that arrives carrying a chain is a
+	// descendant and keeps it whatever its own peer configuration: an agent
+	// with no roster in the middle of a chain must not hand what it starts a
+	// fresh budget. A spawn that carries none is the root of a user message. It
+	// mints a chain at depth 0, and only when the agent has a peer source (a
+	// grant, or a group lead to reach), so an agent with no roster carries no
+	// new environment. Injected into
+	// effectiveCustomEnvVars so it flows through both the local and SSH
+	// env-merge paths below. A terminal is a shell the user drives, not an
+	// agent turn, so it never carries a chain.
+	if (config.toolType !== 'terminal') {
+		const consultChain =
+			parseConsultChain(config.consultChain) ??
+			(launchAgent &&
+			hasPeerSource(
+				{ ...launchAgent, id: launchAgentId },
+				deps.groupsStore?.get('groups', []) ?? []
+			)
+				? { chainId: newConsultChainId(), depth: 0 }
+				: undefined);
+		if (consultChain) {
+			effectiveCustomEnvVars = {
+				...(effectiveCustomEnvVars || {}),
+				...buildConsultChainEnv(consultChain),
+			};
+		}
+		noteTurnConsultChain(config.sessionId, consultChain);
+	}
+
+	// Tell the agent's shell who it is, so a `maestro-cli dispatch` or `ask` it
+	// runs can be marked in its own transcript (see shared/agentDelegation.ts).
+	// Same injection point as Pianola's id, for the same reason: it has to reach
+	// both the local and the SSH env-merge paths. A terminal is a shell the user
+	// drives, not an agent turn, so it is never stamped. Desktop turns do not
+	// send `tabId`; the tab lives in the compound `{agentId}-ai-{tabId}` process
+	// id instead. Without it the shell had no tab, and a `dispatch
+	// --notify-on-complete` woke whichever tab the user happened to be viewing.
 	const callerTabId = config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1];
 	if (config.toolType !== 'terminal') {
 		// Kept for a dispatch from a CLI too old to send the run id beside
@@ -935,6 +1400,9 @@ async function handleProcessSpawnImpl(
 			...(effectiveCustomEnvVars || {}),
 			...buildCallerIdentityEnv(baseSessionId, callerTabId),
 			...(config.querySource === 'auto' ? buildAutoRunCallerEnv(config.autoRunId) : {}),
+			// A hosted agent's turn (its message came over the client protocol): its `ask` and
+			// `dispatch` refuse a target off this host, as on `maestro-cli host`.
+			...(config.hostedTurn === true ? hostedTurnEnv() : {}),
 		};
 
 		const actingUser = getActingUser();
@@ -978,7 +1446,12 @@ async function handleProcessSpawnImpl(
 				}
 			});
 		}
-		if (exitListener.current) processManager.off('exit', exitListener.current);
+		// Cleanup runs from several paths (the refusal, the wrapper, the exit), so
+		// the listener is removed once and forgotten.
+		const listener = exitListener.current;
+		exitListener.current = undefined;
+		if (listener) processManager.off('exit', listener);
+		releaseTokenProxyLaunch();
 		if (token) pluginToolRunIdentity.revoke(token);
 		callerProof?.dispose();
 		if (file) {
@@ -1028,9 +1501,6 @@ async function handleProcessSpawnImpl(
 			logger.warn('Caller run identity unavailable', LOG_CONTEXT);
 		}
 	}
-	// MCP plugin tools remain gated separately. Only verified local provider
-	// configs can reach the localhost bridge; SSH and maestro-p are skipped.
-	const mcpCap = MCP_CONFIG_BY_AGENT[config.toolType];
 	// One pure admission rule (`mcpInjectionProblem`; the CLI and Cue spawners
 	// still gate on `verified` alone, which refuses Grok the same way): unverified or
 	// version-unqualified strategies, remote targets and a user-owned config
@@ -1049,33 +1519,41 @@ async function handleProcessSpawnImpl(
 		const nativeConfig = await readGrokNativeMcpConfigFacts(mcpContext.env, config.cwd);
 		mcpProblem = mcpInjectionProblem(mcpCap, { ...mcpContext, nativeConfig });
 	}
-	if (
-		mcpCap &&
-		!mcpProblem &&
-		isPluginsFeatureEnabled() &&
-		// Skip the electron-as-node interactive path (claude maestro-p): there
-		// argv[0] is a script path, so prepending global flags ahead of it would
-		// make Node reject the launch. API-mode/codex spawn the agent binary
-		// directly, where leading flags are valid.
-		!(claudeResolvedMode === 'interactive' && resolvedMaestroPBinPath)
-	) {
-		const mcpTools = getActivePluginManager()?.getContributions().tools ?? [];
-		if (mcpTools.length > 0 && callerAgentExists()) {
-			pluginRunToken = pluginToolRunIdentity.issue(
-				baseSessionId,
-				undefined,
-				undefined,
-				config.querySource !== 'user'
-			);
+	// A launch bound for retrieval above was promised the retrieve tool. A bridge
+	// the admission rule refuses never carries it, so the binding goes too.
+	if (mcpProblem && tokenProxyLaunch) releaseTokenProxyLaunch();
+	// The MCP bridge carries plugin tools (Plugins on, at least one tool) and
+	// the core retrieve tool (a launch bound above). With retrieval alone,
+	// `tools/list` answers that one tool. Neither: no bridge arguments at all.
+	// An Auto Run task or a synopsis (its process id is not the agent's) gets a
+	// proof for the core tool alone, so it gains no plugin tool from this.
+	if (mcpCap && mcpBridgeReachable && !mcpProblem) {
+		const mcpTools = isPluginsFeatureEnabled()
+			? (getActivePluginManager()?.getContributions().tools ?? [])
+			: [];
+		const bridgeAgentId = tokenProxyLaunch ? gatewayAgentId : baseSessionId;
+		if ((mcpTools.length > 0 || tokenProxyLaunch) && callerAgentExists(bridgeAgentId)) {
+			// A launch bound for retrieval reads excerpts until it exits, so its
+			// proof must not run out in the middle of a long turn.
+			const proofTtlMs = tokenProxyLaunch ? PLUGIN_TOOL_RUN_LIMITS.maxTtlMs : undefined;
+			pluginRunToken =
+				bridgeAgentId === baseSessionId
+					? pluginToolRunIdentity.issue(
+							baseSessionId,
+							proofTtlMs,
+							undefined,
+							config.querySource !== 'user'
+						)
+					: pluginToolRunIdentity.issueCoreTools(bridgeAgentId);
 			try {
-				pluginRunProofFile = createPluginRunProofFile(pluginRunToken);
+				pluginRunProofFile = createPluginRunProofFile(pluginRunToken, proofTtlMs);
 			} catch (error) {
 				cleanupRunProofs();
 				throw error;
 			}
 			const mcpSpec = {
 				command: process.execPath,
-				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', baseSessionId],
+				args: [resolveMaestroCliScriptPath(), 'mcp', 'serve', '--tab', bridgeAgentId],
 				env: {
 					ELECTRON_RUN_AS_NODE: '1',
 					MAESTRO_PLUGIN_RUN_TOKEN_FILE: pluginRunProofFile,
@@ -1118,11 +1596,13 @@ async function handleProcessSpawnImpl(
 				...mcpInjection.env,
 			};
 			logger.debug(
-				`[Plugins] MCP tool bridge enabled for ${config.toolType} (${mcpTools.length} tools)`,
+				`[Plugins] MCP tool bridge enabled for ${config.toolType} (${mcpTools.length} plugin tools${tokenProxyLaunch ? ', retrieve tool' : ''})`,
 				LOG_CONTEXT
 			);
 		}
 	}
+	// A binding whose bridge was not injected proves a tool the model lacks.
+	if (tokenProxyLaunch && !pluginRunToken) releaseTokenProxyLaunch();
 
 	// ========================================================================
 	// Standard permission mode (Claude Code): route tool permission prompts
@@ -1255,9 +1735,10 @@ async function handleProcessSpawnImpl(
 	// ========================================================================
 	const systemPrompt = ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt;
 	// A provider with a system-prompt flag takes the project knowledge there; the
-	// others carry it in the prompt. A prompt-file launch gets it from its plan.
+	// others carry it in the prompt. A prompt-file launch gets it from its plan. Over
+	// SSH it always rides in the prompt, once the host has confirmed the folder.
 	const knowledgeInSystemPrompt =
-		!!agent?.capabilities?.supportsAppendSystemPrompt && !agent.promptFile;
+		!!agent?.capabilities?.supportsAppendSystemPrompt && !agent.promptFile && !isSshEnabled;
 	const systemPromptInput = {
 		prompt: config.prompt,
 		systemPrompt: knowledgeInSystemPrompt
@@ -1277,10 +1758,23 @@ async function handleProcessSpawnImpl(
 	});
 	signal.throwIfAborted();
 	finalArgs = delivered.args;
-	let effectivePrompt =
-		knowledgeInSystemPrompt || agent?.promptFile
-			? delivered.prompt
-			: bindProjectKnowledge(delivered.prompt, projectKnowledge);
+	const knowledgeRemote = launchRemote;
+	let effectivePrompt: string | undefined;
+	if (knowledgeRemote)
+		effectivePrompt = await bindRemoteProjectKnowledge(
+			delivered.prompt,
+			projectKnowledge,
+			knowledgeRemote,
+			() => resolveSshTranslationFs(knowledgeRemote),
+			(reason) =>
+				logger.warn(`${reason} The turn runs without it.`, LOG_CONTEXT, {
+					sessionId: config.sessionId,
+					remoteId: knowledgeRemote.id,
+				})
+		);
+	else if (knowledgeInSystemPrompt || agent?.promptFile) effectivePrompt = delivered.prompt;
+	else effectivePrompt = bindProjectKnowledge(delivered.prompt, projectKnowledge);
+	signal.throwIfAborted();
 	const systemPromptTempFile = delivered.tempFile;
 
 	// Copilot-CLI batch-mode preamble.
@@ -1425,10 +1919,11 @@ async function handleProcessSpawnImpl(
 	signal.throwIfAborted();
 	// Get contextWindow: session-level override takes priority over agent-level config
 	// Falls back to the agent's configOptions default (e.g., 400000 for Codex, 128000 for OpenCode)
+	// A model source states its own: the window the harness was told it has.
 	const contextWindow = getContextWindowValue(
 		agent,
 		agentConfigValues,
-		config.sessionCustomContextWindow
+		appliedRunOn?.contextTokens ?? config.sessionCustomContextWindow
 	);
 
 	// ========================================================================
@@ -1621,9 +2116,10 @@ async function handleProcessSpawnImpl(
 			// env) so the same logical config maps to one catalog across platforms and
 			// matches the detector's default-identity warm-up. The caller identity is
 			// dropped for the same reason: it names the agent, not its configuration.
+			// So is the consult chain, whose id is new on every root spawn.
 			ompModelCatalogKey = computeOmpCatalogKey(
 				ompPrimeBinaryPath,
-				withoutCallerIdentityEnv(effectiveCustomEnvVars)
+				withoutConsultChainEnv(withoutCallerIdentityEnv(effectiveCustomEnvVars))
 			);
 			// Bounded await: block the spawn only briefly so the first turn resolves
 			// correctly on a warm/fast catalog, and proceed (letting the prime finish
@@ -1666,7 +2162,7 @@ async function handleProcessSpawnImpl(
 		if (sessionId !== config.sessionId) return;
 		cleanupRunProofs();
 	};
-	if ((pluginRunToken || callerRunProof) && exitListener.current)
+	if ((pluginRunToken || callerRunProof || tokenProxyLaunch) && exitListener.current)
 		processManager.on('exit', exitListener.current);
 	const sendPromptViaStdin =
 		promptDelivery.via === 'stdin' && promptDelivery.format === 'stream-json';
@@ -1827,6 +2323,13 @@ async function handleProcessSpawnImpl(
 		codexAppServerSsh: sshWrap.codexAppServerSsh,
 		// Steering channel of a Claude TUI turn on an SSH remote (maestro-p serves it there).
 		remoteSteering: sshWrap.remoteSteering,
+		...(refusalSideStep && {
+			refusalSideStep: {
+				provider: config.toolType,
+				sideStep: refusalSideStep,
+				respawn: (next) => spawnAfterRefusal(config, refusalTurn, next, deps),
+			},
+		}),
 	};
 	const assertSpawnAllowed = () => {
 		signal.throwIfAborted();
@@ -1996,8 +2499,8 @@ async function handleProcessSpawnImpl(
 				}
 
 				// The same argument steps as the first spawn, for the session to resume.
-				// The plugin tool bridge stays off: the TUI turn being rerun had none,
-				// and its run proof was revoked when it exited.
+				// The plugin tool bridge stays off: its run proof was revoked when the
+				// TUI turn exited.
 				let replayArgs = applyAgentConfigOverrides(
 					agent,
 					buildAgentArgs(agent, { ...buildArgsInput, agentSessionId: freshAgentSessionId }),

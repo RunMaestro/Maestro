@@ -236,6 +236,7 @@ export function toSessionStatus(params: {
 	activeRuns: number;
 	state?: SessionState;
 	failingSubscriptions?: CueSessionStatus['failingSubscriptions'];
+	batteryWaiting?: CueSessionStatus['batteryWaiting'];
 }): CueSessionStatus {
 	return {
 		sessionId: params.sessionId,
@@ -251,5 +252,6 @@ export function toSessionStatus(params: {
 		...(params.failingSubscriptions?.length
 			? { failingSubscriptions: params.failingSubscriptions }
 			: {}),
+		...(params.batteryWaiting?.length ? { batteryWaiting: params.batteryWaiting } : {}),
 	};
 }

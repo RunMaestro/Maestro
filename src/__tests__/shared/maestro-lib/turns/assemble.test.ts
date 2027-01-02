@@ -105,6 +105,26 @@ describe('the user prompt (PA1: composer rules for every message)', () => {
 		expect(assemble().consumedMergedContext).toBe(false);
 	});
 
+	it('carries a provider handoff to its own provider only, on a message or a command', () => {
+		const own = makeAgent().toolType;
+		const pendingProviderHandoff = { toProvider: own, context: 'EARLIER TURNS' };
+		const turn = assemble({ tab: { pendingProviderHandoff } });
+		expect(turn.prompt).toContain('EARLIER TURNS');
+		expect(turn.entry.text).toBe('hello');
+		expect(turn.consumedProviderHandoff).toBe(true);
+		const command = assemble({
+			message: { text: '', command: { command: '/go', prompt: 'do it', args: '' } },
+			tab: { pendingProviderHandoff },
+		});
+		expect(command.prompt).toContain('EARLIER TURNS');
+		expect(command.consumedProviderHandoff).toBe(true);
+		const foreign = assemble({
+			tab: { pendingProviderHandoff: { ...pendingProviderHandoff, toProvider: 'pi' } },
+		});
+		expect(foreign.prompt).not.toContain('EARLIER TURNS');
+		expect(foreign.consumedProviderHandoff).toBe(false);
+	});
+
 	it('puts the merged context ahead of every other layer', () => {
 		const turn = assemble({
 			agent: { newSessionMessage: 'rules', nudgeMessage: 'nudge' },
@@ -625,6 +645,8 @@ describe('the launch request (PA2, PA8, PA9)', () => {
 		expect(launch.maestroEnvVars).toEqual({
 			MAESTRO_CALLER_AGENT_ID: 'agent-1',
 			MAESTRO_CALLER_TAB_ID: 'tab-1',
+			// A hosted agent's `maestro-cli ask` / `dispatch` refuses targets off the host by name.
+			MAESTRO_HOSTED_TURN: '1',
 			MAESTRO_USER_DATA: '/data/maestro',
 		});
 	});

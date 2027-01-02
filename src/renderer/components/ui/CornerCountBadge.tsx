@@ -17,6 +17,8 @@ export interface CornerCountBadgeProps {
 	theme: Theme;
 	/** Accessible name carrying the true count, e.g. "26 open tabs". */
 	ariaLabel: string;
+	/** Number and outline color, for an icon that is not in the accent. */
+	color?: string;
 	/** Added to the badge's own classes, e.g. a hover effect the parent drives. */
 	className?: string;
 	'data-testid'?: string;
@@ -26,6 +28,7 @@ export function CornerCountBadge({
 	count,
 	theme,
 	ariaLabel,
+	color = theme.colors.accent,
 	className = '',
 	'data-testid': testId,
 }: CornerCountBadgeProps) {
@@ -34,8 +37,8 @@ export function CornerCountBadge({
 			className={`absolute -top-1 -right-1.5 px-1 rounded-full text-3xs font-medium leading-[13px] min-w-[13px] text-center pointer-events-none ${className}`}
 			style={{
 				backgroundColor: theme.colors.bgSidebar,
-				color: theme.colors.accent,
-				border: `1px solid ${theme.colors.accent}60`,
+				color,
+				border: `1px solid ${color}60`,
 			}}
 			aria-label={ariaLabel}
 			data-testid={testId}

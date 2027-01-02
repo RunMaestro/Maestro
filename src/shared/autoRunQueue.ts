@@ -6,6 +6,7 @@
  */
 
 import { getBasename } from './formatters';
+import type { RunOnTarget } from './local-models/run-on';
 
 /**
  * What a launch of document Auto Run carries from the CLI to the renderer
@@ -25,6 +26,8 @@ export interface ConfigureAutoRunConfig {
 	 */
 	model?: string;
 	effort?: string;
+	/** Per-run model source (CLI `--model-source`), in place of the agent's own. */
+	runOn?: RunOnTarget;
 	/** Skip the documents' MAESTRO:MODEL markers for this run (CLI `--ignore-model-hints`). */
 	ignoreModelHints?: boolean;
 	worktree?: {

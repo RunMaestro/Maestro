@@ -10,6 +10,7 @@
  */
 
 import type {
+	AutoDriveEvent,
 	AutoRunSession,
 	AutoRunTurnsByHour,
 	ResilienceEvent,
@@ -18,10 +19,11 @@ import type {
 	StatsTimeRange,
 	WizardRun,
 } from './stats-types';
-import type { DelegationDay, DelegationTotals } from './delegation';
+import { emptyDelegationDay, type DelegationDay, type DelegationTotals } from './delegation';
 import type { AgentCountTimeline } from './agentCountTimeline';
 import { fillDaySeries } from './daySeries';
 import { computeAutoRunMetrics, isDocumentAutoRun, isFinishedAutoRun } from './autoRunMetrics';
+import { summarizeAutoDriveEvents, type AutoDriveSummary } from './autoDriveStats';
 import { toLocalYmd } from './localDay';
 
 import { usageReadWindow, type UsageReadWindow } from './statsTimeRange';
@@ -43,15 +45,6 @@ export interface DelegationStats {
 	byDay: DelegationDay[];
 }
 
-function emptyDelegationDay(date: string): DelegationDay {
-	return {
-		date,
-		interactive: { count: 0, durationMs: 0 },
-		autoRun: { count: 0, durationMs: 0 },
-		cue: { count: 0, durationMs: 0 },
-	};
-}
-
 /** Gap-fill the sparse by-day rows main returns over the range's window. */
 export function fillDelegationDays(
 	days: readonly DelegationDay[],
@@ -66,7 +59,7 @@ export function fillDelegationDays(
 }
 
 // ============================================================================
-// Activity: Auto Run, wizard, resilience, shortcut usage
+// Activity: Auto Run, wizard, resilience, Auto Drive, shortcut usage
 // ============================================================================
 
 export interface UsageActivityDay {
@@ -79,6 +72,8 @@ export interface UsageActivityDay {
 	wizardRuns: number;
 	/** Provider outages Agent Resilience carried (resolved this day). */
 	resilienceEvents: number;
+	/** Messages Auto Drive sent for the user. */
+	autoDriveSent: number;
 	/** Keyboard shortcut firings. */
 	shortcutPresses: number;
 }
@@ -109,6 +104,8 @@ export interface UsageActivityTotals {
 	/** Outages whose auto-resend went through. */
 	resilienceRecovered: number;
 	resilienceRetries: number;
+	/** The Activity tab's Auto Drive section. */
+	autoDrive: AutoDriveSummary;
 	shortcutPresses: number;
 }
 
@@ -129,6 +126,7 @@ export interface UsageActivityInput {
 	autoRunSessions: readonly AutoRunSession[];
 	wizardRuns: readonly WizardRun[];
 	resilienceEvents: readonly ResilienceEvent[];
+	autoDriveEvents: readonly AutoDriveEvent[];
 	shortcutUsageByDay: readonly ShortcutUsageDay[];
 	/** The Shortcuts tab's summary figure (`getShortcutUsageTotal`). */
 	shortcutTotal: number;
@@ -144,13 +142,14 @@ function emptyActivityDay(date: string): UsageActivityDay {
 		autoRunTasksCompleted: 0,
 		wizardRuns: 0,
 		resilienceEvents: 0,
+		autoDriveSent: 0,
 		shortcutPresses: 0,
 	};
 }
 
 /**
- * Daily counts and range totals for the Auto Run, wizard, resilience and
- * shortcut panels, from the rows those panels read. Each row lands on the local
+ * Daily counts and range totals for the Auto Run, wizard, resilience, Auto Drive
+ * and shortcut panels, from the rows those panels read. Each row lands on the local
  * day of its own timestamp: an Auto Run or wizard run on the day it started, an
  * outage on the day it resolved (the moment it was recorded).
  */
@@ -186,6 +185,7 @@ export function buildUsageActivityStats(input: UsageActivityInput): UsageActivit
 		resilienceEvents: 0,
 		resilienceRecovered: 0,
 		resilienceRetries: 0,
+		autoDrive: summarizeAutoDriveEvents(input.autoDriveEvents),
 		shortcutPresses: input.shortcutTotal,
 	};
 
@@ -209,6 +209,9 @@ export function buildUsageActivityStats(input: UsageActivityInput): UsageActivit
 		totals.resilienceEvents++;
 		if (event.outcome === 'recovered') totals.resilienceRecovered++;
 		totals.resilienceRetries += event.retries;
+	}
+	for (const event of input.autoDriveEvents) {
+		if (event.outcome === 'sent') dayFor(event.decidedAt).autoDriveSent++;
 	}
 	for (const row of input.shortcutUsageByDay) {
 		let day = days.get(row.date);
@@ -242,7 +245,7 @@ export interface AgentCountStats extends AgentCountTimeline {
 }
 
 // ============================================================================
-// Plan usage (the Provider Usage tab)
+// Plan usage (the Providers tab)
 // ============================================================================
 
 export type PlanUsageProvider = 'claude-code' | 'codex' | 'antigravity';

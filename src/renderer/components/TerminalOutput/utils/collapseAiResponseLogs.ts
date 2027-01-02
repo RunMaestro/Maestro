@@ -13,6 +13,13 @@ interface ResponseGroupAccum {
 	hasTextStream: boolean;
 	turnModel: string | undefined;
 	turnEffort: string | undefined;
+	turnRunOn: LogEntry['turnRunOn'];
+	turnAuto: LogEntry['turnAuto'];
+	/**
+	 * The group's assistant owner. null is an explicitly unknown owner (agent
+	 * output with no `turnProvider`); undefined is a banner-only group.
+	 */
+	provider: LogEntry['turnProvider'] | null | undefined;
 }
 
 interface CollapseCacheEntry {
@@ -72,8 +79,16 @@ function finalizeResponseGroup(group: ResponseGroupAccum): LogEntry {
 		text: group.text,
 		...(group.hasTextStream ? { renderStyle: 'text-stream' as const } : {}),
 		...(group.turnModel ? { turnModel: group.turnModel } : {}),
+		...(group.provider ? { turnProvider: group.provider } : {}),
 		...(group.turnEffort ? { turnEffort: group.turnEffort } : {}),
+		...(group.turnRunOn ? { turnRunOn: group.turnRunOn } : {}),
+		...(group.turnAuto ? { turnAuto: group.turnAuto } : {}),
 	};
+}
+
+/** A response entry's owner: its provider, null for unattributed agent output, undefined for a banner. */
+function responseProviderOf(log: LogEntry): LogEntry['turnProvider'] | null | undefined {
+	return log.turnProvider ?? (log.source === 'stdout' || log.source === 'ai' ? null : undefined);
 }
 
 /**
@@ -95,8 +110,12 @@ function appendToResponseGroup(
 			hasTextStream: log.renderStyle === 'text-stream',
 			turnModel: log.turnModel || undefined,
 			turnEffort: log.turnEffort || undefined,
+			turnRunOn: log.turnRunOn || undefined,
+			turnAuto: log.turnAuto || undefined,
+			provider: responseProviderOf(log),
 		};
 	}
+	const provider = responseProviderOf(log);
 	const discrete = log.source === 'system' || group.lastSource === 'system';
 	const sep = discrete && group.text && !group.text.endsWith('\n') ? '\n\n' : '';
 	return {
@@ -106,6 +125,9 @@ function appendToResponseGroup(
 		hasTextStream: group.hasTextStream || log.renderStyle === 'text-stream',
 		turnModel: group.turnModel || log.turnModel || undefined,
 		turnEffort: group.turnEffort || log.turnEffort || undefined,
+		turnRunOn: group.turnRunOn || log.turnRunOn || undefined,
+		turnAuto: group.turnAuto || log.turnAuto || undefined,
+		provider: provider !== undefined ? provider : group.provider,
 	};
 }
 
@@ -157,6 +179,18 @@ function collapseFromIndex(
 			}
 			result.push(log);
 		} else {
+			// A background/queued turn may change owners without a user row.
+			// Never concatenate two providers into a bubble with one attribution.
+			const provider = responseProviderOf(log);
+			if (
+				currentGroup &&
+				provider !== undefined &&
+				currentGroup.provider !== undefined &&
+				provider !== currentGroup.provider
+			) {
+				result.push(finalizeResponseGroup(currentGroup));
+				currentGroup = null;
+			}
 			// Accumulate the local agent's own response entries.
 			currentGroup = appendToResponseGroup(currentGroup, log);
 		}

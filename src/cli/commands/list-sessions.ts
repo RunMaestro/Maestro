@@ -12,16 +12,9 @@
 // number the user can find in the app. See `overlayTabConversationStats` for how
 // the disk-based Claude path is reconciled with it.
 
-import os from 'os';
-import {
-	resolveAgentId,
-	getSessionById,
-	readStoredAiTabs,
-	readAgentConfig,
-	readSettings,
-} from '../services/storage';
+import { resolveAgentId, getSessionById, readStoredAiTabs } from '../services/storage';
 import { withStoredTranscript } from '../services/parked-transcripts';
-import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { resolveCliAgentAccountDir } from '../services/agent-account-dir';
 import { listClaudeSessions } from '../services/agent-sessions';
 import { formatSessions, formatError, formatWarning, SessionDisplay } from '../output/formatter';
 import { computeTabConversationStats } from '../../shared/tabConversationStats';
@@ -29,6 +22,7 @@ import { tabLastLogAt } from '../../shared/parkedTranscript';
 import type { SessionInfo, ToolType } from '../../shared/types';
 import { mapWithConcurrency } from '../../main/utils/concurrency';
 import type { HostedRead } from '../services/peer-resolver';
+import { ExitCode, exitWith } from '../exit-codes';
 
 interface ListSessionsOptions {
 	limit?: string;
@@ -243,7 +237,7 @@ function printSessions(
 			} else {
 				console.error(formatError(`Agent not found: ${agentIdArg}`));
 			}
-			process.exit(1);
+			exitWith(ExitCode.GeneralError);
 		}
 
 		const limit = options.limit ? parseInt(options.limit, 10) : 25;
@@ -256,7 +250,7 @@ function printSessions(
 			} else {
 				console.error(formatError(msg));
 			}
-			process.exit(1);
+			exitWith(ExitCode.GeneralError);
 		}
 
 		const skip = options.skip ? parseInt(options.skip, 10) : 0;
@@ -269,7 +263,7 @@ function printSessions(
 			} else {
 				console.error(formatError(msg));
 			}
-			process.exit(1);
+			exitWith(ExitCode.GeneralError);
 		}
 
 		// Use disk-based reader for Claude Code, tab-based reader for other agents.
@@ -287,21 +281,7 @@ function printSessions(
 				limit,
 				skip,
 				search: options.search,
-				configDir: resolveAgentAccountDir(
-					{
-						toolType: agent.toolType,
-						customEnvVars: agent.customEnvVars,
-						sshRemote: !!agent.sessionSshRemoteConfig?.enabled,
-					},
-					{
-						agentLevelEnvVars: readAgentConfig(agent.toolType).customEnvVars as
-							| Record<string, string>
-							| undefined,
-						globalShellEnvVars: readSettings().shellEnvVars as Record<string, string> | undefined,
-						env: process.env,
-						homeDir: os.homedir(),
-					}
-				),
+				configDir: resolveCliAgentAccountDir(agent),
 			});
 			result = {
 				totalCount: claudeResult.totalCount,
@@ -373,6 +353,6 @@ function printSessions(
 		} else {
 			console.error(formatError(`Failed to list sessions: ${message}`));
 		}
-		process.exit(1);
+		exitWith(ExitCode.GeneralError);
 	}
 }

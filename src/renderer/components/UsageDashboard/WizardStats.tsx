@@ -17,13 +17,11 @@ import { Wand2, Clock, FileText, ListChecks, MessagesSquare, Sparkles } from 'lu
 import type { Theme } from '../../types';
 import type { StatsTimeRange, WizardRun } from '../../../shared/stats-types';
 import { formatDurationHuman, formatNumber } from '../../../shared/formatters';
-import { toLocalYmd } from '../../../shared/localDay';
-import { localDaysBetween } from '../../../shared/daySeries';
-import { usageReadWindow } from '../../../shared/usageDashboardReads';
 import { StatCardGrid } from '../widgets';
 import type { StatCardDatum } from '../widgets';
 import { DashboardPanelState } from './DashboardPanelState';
 import { DayBarTimeline, type DayBarEntry } from './DayBarTimeline';
+import { buildDayBars } from './dayBars';
 import { useDashboardResource } from './useDashboardResource';
 
 interface WizardStatsProps {
@@ -89,28 +87,20 @@ export function buildWizardDays(
 	colors: { produced: string; none: string },
 	now: number = Date.now()
 ): Array<DayBarEntry & { produced: number; none: number; documents: number }> {
-	if (runs.length === 0) return [];
-	const earliest = toLocalYmd(Math.min(...runs.map((r) => r.startedAt)));
-	const window = usageReadWindow(timeRange, earliest, now);
-	const byDay = new Map<string, { produced: number; none: number; documents: number }>();
-	for (const run of runs) {
-		const key = toLocalYmd(run.startedAt);
-		const day = byDay.get(key) ?? { produced: 0, none: 0, documents: 0 };
-		if (run.documents > 0) day.produced++;
-		else day.none++;
-		day.documents += run.documents;
-		byDay.set(key, day);
-	}
-	return localDaysBetween(window.startYmd, window.endYmd).map((date) => {
-		const day = byDay.get(date) ?? { produced: 0, none: 0, documents: 0 };
-		return {
-			date,
-			...day,
-			segments: [
-				{ value: day.produced, color: colors.produced },
-				{ value: day.none, color: colors.none },
-			],
-		};
+	return buildDayBars(runs, {
+		timeRange,
+		at: (run) => run.startedAt,
+		emptyDay: () => ({ produced: 0, none: 0, documents: 0 }),
+		add: (day, run) => {
+			if (run.documents > 0) day.produced++;
+			else day.none++;
+			day.documents += run.documents;
+		},
+		segments: (day) => [
+			{ value: day.produced, color: colors.produced },
+			{ value: day.none, color: colors.none },
+		],
+		now,
 	});
 }
 

@@ -286,12 +286,12 @@ export function CrewEfficiencyQuadrant({
 							{
 								value: 'scatter',
 								label: 'Scatter',
-								icon: <ScatterChart className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: ScatterChart,
 							},
 							{
 								value: 'table',
 								label: 'Table',
-								icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: Table2,
 							},
 						]}
 					/>

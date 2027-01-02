@@ -8,6 +8,7 @@ import { cleanupTempFiles } from '../utils/imageUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import { emitTurnRefusal } from '../utils/turnRefusal';
 import { emitToolResultBlocks } from '../utils/toolResultBlocks';
 import type { ManagedProcess, AgentError, TurnSettlement } from '../types';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
@@ -208,6 +209,11 @@ export class ExitHandler {
 				// The flushed line never went through StdoutHandler, so this is where
 				// it is handed on as a parsed event, like every line before it.
 				emitParsedEvent(this.emitter, sessionId, event);
+				// Ahead of the error detection below, as in StdoutHandler.
+				const turn = outputParser.extractRefusal?.(event.raw ?? event);
+				if (turn) {
+					emitTurnRefusal(this.emitter, sessionId, managedProcess, turn, { turnEnded: true });
+				}
 				const reportedModel = event.reportedModel || event.usage?.model;
 				if (reportedModel) this.emitter.emit('model-reported', sessionId, reportedModel);
 				const eventSessionId = outputParser.extractSessionId(event);
@@ -275,6 +281,14 @@ export class ExitHandler {
 					this.bufferManager.emitDataBuffered(sessionId, resultText, managedProcess);
 				}
 			}
+		}
+
+		// A refused turn that was stopped or crashed before its result still refused.
+		const cutOffRefusal = outputParser?.endRefusal?.();
+		if (cutOffRefusal) {
+			emitTurnRefusal(this.emitter, sessionId, managedProcess, cutOffRefusal, {
+				turnEnded: false,
+			});
 		}
 
 		// Handle stream-json mode: emit accumulated streamed text if no result was emitted

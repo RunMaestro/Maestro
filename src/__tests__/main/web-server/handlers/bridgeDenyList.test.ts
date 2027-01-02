@@ -1,6 +1,12 @@
 /**
  * @file bridgeDenyList.test.ts
- * @description The bridge's remote method inventory refuses rolling the host back.
+ * @description What a web client may reach and read through the bridge.
+ *
+ * What a browser on the web interface may read of a configuration container.
+ * Pinned here: a Local Models endpoint's `apiKeyEnvVar` holds the NAME of an
+ * environment variable, never a key, so it survives sanitizing. Were it
+ * stripped, a browser that saves the endpoint list would write every endpoint
+ * back without it, and the host would stop sending the key.
  *
  * rc's bridge is an exact allowlist: a channel is reachable from a web client only when the
  * inventory names it, and host lifecycle channels are deliberately absent. Rolling back replaces
@@ -8,17 +14,85 @@
  * only the person at the desktop (or its CLI) may run it.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
 	conductorEnvArgs,
 	isRemoteEventAllowed,
 	isRemoteMethodAllowed,
+	isRemoteSecretField,
 	isRemoteSettingWritable,
 	remoteDeniedChannelError,
 	sanitizeRemoteConfiguration,
 	sanitizeRemoteResult,
 	withConductorEnv,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
+
+describe('context audit bridge availability', () => {
+	it('allows the same read-only audit method on web desktop without opening arbitrary context methods', () => {
+		expect(isRemoteMethodAllowed('context:getFootprint')).toBe(true);
+		expect(isRemoteMethodAllowed('context:getStartContext')).toBe(true);
+		expect(isRemoteMethodAllowed('context:writeFootprint')).toBe(false);
+	});
+});
+
+describe('voice bridge availability', () => {
+	it('opens voice settings, and no channel that runs a session, a key, or a device', () => {
+		for (const channel of ['get-send-wait', 'set-send-wait', 'apply-providers', 'list-voices']) {
+			expect(isRemoteMethodAllowed(`acappella:${channel}`)).toBe(true);
+		}
+		expect(isRemoteMethodAllowed('models:readiness')).toBe(true);
+		// A session channel here would act on the desktop's microphone.
+		for (const channel of [
+			'start-session',
+			'set-scope',
+			'set-listening',
+			'set-listen-mode',
+			'set-input-device',
+			'set-credential',
+			'set-turn-credential',
+			'start-pairing',
+			'approve-device',
+			'revoke-device',
+		]) {
+			expect(isRemoteMethodAllowed(`acappella:${channel}`)).toBe(false);
+		}
+	});
+});
+
+describe('isRemoteSecretField', () => {
+	it('keeps the name of the variable an endpoint reads its key from', () => {
+		expect(isRemoteSecretField('apiKeyEnvVar')).toBe(false);
+	});
+
+	it.each(['apiKey', 'api_key', 'openaiApiKey', 'customEnvVars', 'authToken', 'password'])(
+		'still treats %s as a secret',
+		(key) => {
+			expect(isRemoteSecretField(key)).toBe(true);
+		}
+	);
+});
+
+describe('sanitizeRemoteResult', () => {
+	it('returns the endpoint list with its key variable names intact', () => {
+		const endpoints = [
+			{
+				id: 'ollama',
+				name: 'Ollama',
+				kind: 'ollama',
+				baseUrl: 'http://127.0.0.1:11434',
+				apiKeyEnvVar: 'OLLAMA_API_KEY',
+				enabled: true,
+			},
+		];
+		const result = sanitizeRemoteResult('settings:getAll', {
+			localModelEndpoints: endpoints,
+			apiKey: 'sk-never',
+		}) as Record<string, unknown>;
+
+		expect(result.localModelEndpoints).toEqual(endpoints);
+		expect(result).not.toHaveProperty('apiKey');
+	});
+});
 
 describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
@@ -51,6 +125,15 @@ describe('remote method inventory', () => {
 	it('allows web-desktop file explorer remote tree listing methods', () => {
 		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
 		expect(isRemoteMethodAllowed('fs:listTreeBatchRemote')).toBe(true);
+	});
+	it('lets a browser client drop a queued Auto Drive message, but not run its model', () => {
+		expect(isRemoteMethodAllowed('autoDrive:release')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:getFilter')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:writeFilter')).toBe(true);
+		expect(isRemoteMethodAllowed('autoDrive:evaluate')).toBe(false);
+	});
+	it('leaves writing a delegation summary to the desktop that owns the agent', () => {
+		expect(isRemoteMethodAllowed('delegationSummary:write')).toBe(false);
 	});
 	it('lets a browser client count Auto Run tasks, or its Run button never enables', () => {
 		expect(isRemoteMethodAllowed('autorun:countTasks')).toBe(true);
@@ -109,6 +192,7 @@ describe('remote method inventory', () => {
 	it('keeps who reads finished turns, and whether a host answers them, out of generic web writes', () => {
 		expect(isRemoteSettingWritable('pianolaReader')).toBe(false);
 		expect(isRemoteSettingWritable('hostPianolaEnabled')).toBe(false);
+		expect(isRemoteSettingWritable('hostAutoDriveEnabled')).toBe(false);
 	});
 
 	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
@@ -130,6 +214,7 @@ describe('remote method inventory', () => {
 			'cuePolicy:listEscalations',
 			'cuePolicy:abortEscalation',
 			'cueSusFactor:listBlocks',
+			'cue:getScreenStatus',
 		])('allows remote-safe channel %s', (channel) => {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		});
@@ -158,10 +243,22 @@ describe('remote method inventory', () => {
 		});
 	});
 
+	it('lets a web client say what became of a refusal, and read the summary', () => {
+		expect(isRemoteMethodAllowed('stats:set-refusal-outcome')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:get-refusals')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:start-refusal-import')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:get-refusal-import')).toBe(true);
+		expect(isRemoteMethodAllowed('stats:cancel-refusal-import')).toBe(true);
+	});
+
 	describe('Round 3 allowlist and CoW sanitizer fast paths', () => {
 		it('allowlists git:statusSummaryBatch and logger:levelChanged', () => {
 			expect(isRemoteMethodAllowed('git:statusSummaryBatch')).toBe(true);
 			expect(isRemoteEventAllowed('logger:levelChanged')).toBe(true);
+		});
+
+		it('lets a web client that owns the agent hear a refused turn', () => {
+			expect(isRemoteEventAllowed('process:model-refusal')).toBe(true);
 		});
 
 		it('returns the exact same reference from sanitizeRemoteConfiguration when no secret keys exist (CoW)', () => {
@@ -254,6 +351,12 @@ describe('remote method inventory', () => {
 		it('blocks remote settings:set writes to federationHostedAgents and federationAutoMove', () => {
 			expect(isRemoteSettingWritable('federationHostedAgents')).toBe(false);
 			expect(isRemoteSettingWritable('federationAutoMove')).toBe(false);
+		});
+
+		it('lets a browser read the Maestro Pool, but not change who shares with whom', () => {
+			expect(isRemoteMethodAllowed('localModels:pool:report')).toBe(true);
+			expect(isRemoteMethodAllowed('localModels:pool:settings')).toBe(true);
+			expect(isRemoteMethodAllowed('localModels:pool:set')).toBe(false);
 		});
 
 		it('sanitizes secret fields out of federation:snapshot results', () => {

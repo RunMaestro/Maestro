@@ -50,6 +50,11 @@ describe('Sessions Preload API', () => {
 			api = createClaudeApi();
 		});
 
+		it('forwards the selected account when discovering Claude commands', async () => {
+			await api.getCommands('/project', '/accounts/work');
+			expect(mockInvoke).toHaveBeenCalledWith('claude:getCommands', '/project', '/accounts/work');
+		});
+
 		describe('getProjectStats', () => {
 			it('should invoke claude:getProjectStats and log deprecation warning', async () => {
 				mockInvoke.mockResolvedValue({ totalSessions: 5 });
@@ -324,6 +329,16 @@ describe('Sessions Preload API', () => {
 					undefined,
 					'agent-1'
 				);
+			});
+
+			it('passes how to look the message up after the owning agent', async () => {
+				mockInvoke.mockResolvedValue({ success: true });
+
+				await api.deleteMessagePair('claude-code', '/p', 's', 'uuid', 'text', undefined, 'a1', {
+					newest: true,
+				});
+
+				expect(mockInvoke.mock.calls[0].slice(-2)).toEqual(['a1', { newest: true }]);
 			});
 		});
 

@@ -15,13 +15,13 @@ describe('resolveQuickChatTurnSettings', () => {
 			model: 'haiku',
 			effort: 'low',
 		});
+		expect(resolveQuickChatTurnSettings('codex', none)).toEqual({
+			model: 'gpt-6-luna',
+			effort: 'low',
+		});
 	});
 
 	it("leaves the agent's own setting where the provider has no light one", () => {
-		expect(resolveQuickChatTurnSettings('codex', none)).toEqual({
-			model: undefined,
-			effort: 'low',
-		});
 		expect(resolveQuickChatTurnSettings('opencode', none).model).toBeUndefined();
 	});
 

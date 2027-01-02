@@ -53,12 +53,15 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 // ============================================================================
 // Mock the leaderboard service - the server accumulates deltas, so a delta that
 // is never sent is lost for good. The service decides the delta and queues it
-// whenever the submission answers false, so every completion path must hand its
+// whenever the submission did not land, so every completion path must hand its
 // run to shipAutoRunCredit and answer truthfully.
 // ============================================================================
 
 const mockShipAutoRunCredit = vi.fn(
-	(elapsedMs: number, post: (deltaMs: number) => Promise<boolean>) => post(elapsedMs)
+	(
+		elapsedMs: number,
+		post: Parameters<typeof import('../../../renderer/services/leaderboard').shipAutoRunCredit>[1]
+	) => post(elapsedMs, 'delta-1')
 );
 
 const mockRetireAutoRunTicks = vi.fn();
@@ -73,8 +76,8 @@ vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal
 vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	// Keeps the real payload builder: the submit tests assert on what it produces.
 	...(await importOriginal<typeof import('../../../renderer/services/leaderboard')>()),
-	shipAutoRunCredit: (elapsedMs: number, post: (deltaMs: number) => Promise<boolean>) =>
-		mockShipAutoRunCredit(elapsedMs, post),
+	shipAutoRunCredit: (...args: Parameters<typeof mockShipAutoRunCredit>) =>
+		mockShipAutoRunCredit(...args),
 	retireAutoRunTicks: (elapsedMs: number) => mockRetireAutoRunTicks(elapsedMs),
 }));
 
@@ -2082,8 +2085,8 @@ describe('useBatchHandlers', () => {
 			});
 		}
 
-		/** What the last completion told the service: false makes it queue the delta. */
-		const landed = () => mockShipAutoRunCredit.mock.results.at(-1)?.value;
+		/** What the last completion told the service: `landed: false` makes it queue the delta. */
+		const outcome = () => mockShipAutoRunCredit.mock.results.at(-1)?.value;
 
 		it('sends the run kind next to currentRunMs', async () => {
 			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
@@ -2127,7 +2130,7 @@ describe('useBatchHandlers', () => {
 			});
 
 			expect(window.maestro.leaderboard.submit).not.toHaveBeenCalled();
-			expect(await landed()).toBe(false);
+			expect(await outcome()).toEqual({ landed: false, posted: false });
 		});
 
 		it('submits every profile handle in the registration', async () => {
@@ -2163,7 +2166,7 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			expect(await landed()).toBe(false);
+			expect(await outcome()).toEqual({ landed: false, posted: true });
 		});
 
 		it('queues the delta when the submission throws', async () => {
@@ -2171,7 +2174,7 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			expect(await landed()).toBe(false);
+			expect(await outcome()).toEqual({ landed: false, posted: true });
 		});
 
 		it('does not queue when the submission succeeds', async () => {
@@ -2181,12 +2184,16 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
 
-			expect(await landed()).toBe(true);
+			expect(await outcome()).toEqual({ landed: true, posted: true });
+			// The id the service queues under is the one the server saw.
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({ deltaId: 'delta-1' })
+			);
 		});
 
 		it('submits the delta the service hands it, not the raw elapsed time', async () => {
 			// Part of the run was already pushed by hand while it was going.
-			mockShipAutoRunCredit.mockImplementationOnce((_elapsedMs, post) => post(15_000));
+			mockShipAutoRunCredit.mockImplementationOnce((_elapsedMs, post) => post(15_000, 'delta-1'));
 			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({ success: true } as never);
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
@@ -2214,7 +2221,7 @@ describe('useBatchHandlers', () => {
 		it('submits nothing when the user opted out while the submission waited its turn', async () => {
 			mockShipAutoRunCredit.mockImplementationOnce((elapsedMs, post) => {
 				useSettingsStore.setState({ leaderboardRegistration: null } as never);
-				return post(elapsedMs);
+				return post(elapsedMs, 'delta-1');
 			});
 
 			await completeRun({ leaderboardRegistration: REGISTRATION });
@@ -2239,7 +2246,7 @@ describe('useBatchHandlers', () => {
 
 			await completeRun({ leaderboardRegistration: REGISTRATION, setLeaderboardRegistration });
 
-			expect(await landed()).toBe(true);
+			expect(await outcome()).toEqual({ landed: true, posted: true });
 			expect(setLeaderboardRegistration).not.toHaveBeenCalled();
 		});
 
@@ -2292,9 +2299,9 @@ describe('useBatchHandlers', () => {
 
 					await completeRun({ leaderboardRegistration: registration }, resumed);
 
-					// The service queues what it was handed when the answer is false.
+					// The service queues what it was handed when it did not land.
 					expect(mockShipAutoRunCredit).toHaveBeenCalledWith(NEW_MS, expect.any(Function));
-					expect(await landed()).toBe(false);
+					expect(await outcome()).toMatchObject({ landed: false });
 				}
 			);
 

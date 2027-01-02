@@ -57,6 +57,7 @@ describe('progressToWire', () => {
 			loopIteration: 2,
 			startTime: 99,
 			worktreeBranch: 'wt',
+			currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
 			errorPaused: true,
 			errorMessage: 'rate limited',
 			errorType: 'rate_limit',
@@ -224,6 +225,21 @@ describe('framesForEvent', () => {
 		expect(framesForEvent({ type: 'agent.removed', agentId: 'a1' }, state)).toEqual([
 			{ type: 'session_removed', sessionId: 'a1' },
 		]);
+	});
+
+	it('says on an agent record that the host answers its turns, only while it does', () => {
+		const agent = { id: 'a1', name: 'Alpha', toolType: 'claude-code', aiTabs: [{ id: 't1' }] };
+		const sent = (autoDrives: boolean) =>
+			framesForEvent(
+				{ type: 'agent.updated', agent },
+				createFrameState(
+					() => new Map(),
+					undefined,
+					() => autoDrives
+				)
+			)[0];
+		expect(sent(true)).toMatchObject({ args: [{ added: [{ hostAutoDrives: true }] }] });
+		expect(JSON.stringify(sent(false))).not.toContain('hostAutoDrives');
 	});
 
 	it('pushes a run as autorun_state, output, and usage on its batch process', () => {

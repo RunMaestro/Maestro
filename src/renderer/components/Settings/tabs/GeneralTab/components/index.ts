@@ -1,14 +1,8 @@
-export { BrowserSection } from './BrowserSection';
 export { ConductorProfileSection } from './ConductorProfileSection';
-export { GitHubCliSection } from './GitHubCliSection';
 export { GlobalHotkeySection } from './GlobalHotkeySection';
-export { HistorySection } from './HistorySection';
-export { InputBehaviorSection } from './InputBehaviorSection';
 export { MaestroCliSection } from './MaestroCliSection';
 export { PowerSection } from './PowerSection';
 export { PrimaryAgentSection } from './PrimaryAgentSection';
 export { QuitConfirmationSection } from './QuitConfirmationSection';
-export { ShellSettingsSection } from './ShellSettingsSection';
 export { StorageLocationSection } from './StorageLocationSection';
 export { UpdatesSection } from './UpdatesSection';
-export { UtilityAgentSection } from './UtilityAgentSection';

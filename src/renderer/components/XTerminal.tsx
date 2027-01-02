@@ -27,6 +27,8 @@ import { findLogicalLineMatches, readLogicalLine } from '../utils/terminalBuffer
 import { parseOsc52 } from '../utils/terminalClipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { logger } from '../utils/logger';
+import { forwardKeyToMainHandler } from '../utils/keyForwarding';
+import { registerScrollDriver, terminalScrollDriver } from '../utils/scrollDrivers';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import {
 	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
@@ -42,6 +44,7 @@ import {
 	sessionJumpSlotDigit,
 } from '../utils/sessionJumpSlots';
 import { useSettingsStore } from '../stores/settingsStore';
+import { availableShortcuts } from '../utils/encoreShortcuts';
 import { useSessionStore } from '../stores/sessionStore';
 import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
 import type { Session } from '../types';
@@ -1019,10 +1022,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				}
 			}
 
-			const { shortcuts, tabShortcuts } = useSettingsStore.getState();
+			// A switched-off feature's chord does nothing in Maestro, so the shell keeps it.
+			const { shortcuts, tabShortcuts, encoreFeatures } = useSettingsStore.getState();
 			const action = evaluateCustomKeyEvent(e, [
-				...Object.values(shortcuts),
-				...Object.values(tabShortcuts),
+				...Object.values(availableShortcuts(shortcuts, encoreFeatures)),
+				...Object.values(availableShortcuts(tabShortcuts, encoreFeatures)),
 				...SESSION_JUMP_SHORTCUTS,
 			]);
 			if (typeof action === 'object' && action.action === 'write') {
@@ -1037,18 +1041,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			}
 			if (action === 'passthrough' && e.type === 'keydown') {
 				e.stopPropagation();
-				window.dispatchEvent(
-					new KeyboardEvent('keydown', {
-						key: e.key,
-						code: e.code,
-						metaKey: e.metaKey,
-						ctrlKey: e.ctrlKey,
-						altKey: e.altKey,
-						shiftKey: e.shiftKey,
-						bubbles: true,
-						cancelable: true,
-					})
-				);
+				forwardKeyToMainHandler(e);
 			}
 			if (
 				action === 'handle' &&
@@ -1177,6 +1170,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		const titleChangeDisposable = onTitleChange ? term.onTitleChange(onTitleChange) : null;
 
 		terminalRef.current = term;
+		// `maestro-cli nav scroll` and the voice Operator move it through its buffer.
+		const unregisterScrollDriver = registerScrollDriver(
+			containerRef.current,
+			terminalScrollDriver(term)
+		);
 		fitAddonRef.current = fitAddon;
 		searchAddonRef.current = searchAddon;
 
@@ -1194,6 +1192,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			linkProviderDisposable.dispose();
 			titleChangeDisposable?.dispose();
 			resizeObserver.disconnect();
+			unregisterScrollDriver();
 			if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
 			if (selectionCopyTimerRef.current) clearTimeout(selectionCopyTimerRef.current);
 			// Flush rather than drop a pending save: closing or snoozing the tab

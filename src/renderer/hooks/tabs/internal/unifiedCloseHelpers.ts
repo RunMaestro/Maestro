@@ -3,22 +3,18 @@ import {
 	addAiTabToUnifiedHistory,
 	agentHasVisibleTab,
 	closeBrowserTab,
+	closeSketchTab,
 	closeTab,
+	closeTerminalTab as closeTerminalTabHelper,
+	closedTabFocusPatch,
 	ensureAgentHasVisibleTab,
-	getNavigableUnifiedTabOrder,
 	getRepairedUnifiedTabOrder,
-	groupFocusFields,
 	hasActiveWizard,
 	hasDraft,
 	isAiTabHidden,
-} from '../../../utils/tabHelpers';
-import { closeTerminalTab as closeTerminalTabHelper } from '../../../utils/terminalTabHelpers';
-import {
-	collectLeafTabRefs,
-	dissolveGroup,
 	standaloneFocusPatch,
-	tabRefKey,
-} from '../../../utils/panelLayout';
+} from '../../../utils/tabHelpers';
+import { collectLeafTabRefs, dissolveGroup, tabRefKey } from '../../../utils/panelLayout';
 
 export function getActiveUnifiedRef(
 	session: Session
@@ -31,6 +27,9 @@ export function getActiveUnifiedRef(
 	}
 	if (session.activeBrowserTabId) {
 		return { type: 'browser', id: session.activeBrowserTabId };
+	}
+	if (session.activeSketchTabId) {
+		return { type: 'sketch', id: session.activeSketchTabId };
 	}
 	if (session.activeTabId) {
 		return { type: 'ai', id: session.activeTabId };
@@ -182,6 +181,8 @@ export function applyUnifiedTabClosures(session: Session, refsToClose: UnifiedTa
 			if (result) {
 				updatedSession = result.session;
 			}
+		} else if (tabRef.type === 'sketch') {
+			updatedSession = closeSketchTab(updatedSession, tabRef.id)?.session ?? updatedSession;
 		} else {
 			updatedSession = {
 				...updatedSession,
@@ -230,22 +231,12 @@ export function closeTabGroup(
 	if (!(session.tabGroups ?? []).some((g) => g.id === groupId)) return session;
 	const wasActive = session.activeGroupId === groupId;
 
-	// Neighbor to land on, resolved over the pre-close strip so the group still
-	// holds its slot. Members and the group itself are not candidates.
 	const closingKeys = new Set(refsToClose.map(tabRefKey));
-	const order = getNavigableUnifiedTabOrder(session, getRepairedUnifiedTabOrder(session));
-	const groupIndex = order.findIndex((ref) => ref.type === 'group' && ref.id === groupId);
-	const isSurvivor = (ref: UnifiedTabRef) =>
-		!(ref.type === 'group' && ref.id === groupId) && !closingKeys.has(tabRefKey(ref));
-	const left = groupIndex > 0 ? order.slice(0, groupIndex).filter(isSurvivor).pop() : undefined;
-	const right = order.slice(groupIndex + 1).find(isSurvivor);
-	const neighbor = left ?? right ?? null;
-
 	const ordered = [
 		...refsToClose.filter((ref) => ref.type !== 'ai'),
 		...refsToClose.filter((ref) => ref.type === 'ai'),
 	];
-	let next = applyUnifiedTabClosures(dissolveGroup(session, groupId), ordered);
+	const next = applyUnifiedTabClosures(dissolveGroup(session, groupId), ordered);
 
 	// Hidden consult tabs have no chip, so they do not keep the strip company.
 	if (!agentHasVisibleTab(next)) {
@@ -261,11 +252,6 @@ export function closeTabGroup(
 			: next;
 	}
 
-	if (neighbor?.type === 'group') {
-		const neighborGroup = next.tabGroups?.find((g) => g.id === neighbor.id);
-		if (neighborGroup) return { ...next, ...groupFocusFields(neighborGroup) };
-	} else if (neighbor) {
-		next = { ...next, ...standaloneFocusPatch(neighbor), activeGroupId: null };
-	}
-	return next;
+	const neighborPatch = closedTabFocusPatch(session, next, { type: 'group', id: groupId });
+	return neighborPatch ? { ...next, activeGroupId: null, ...neighborPatch } : next;
 }

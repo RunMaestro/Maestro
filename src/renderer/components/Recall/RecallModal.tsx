@@ -15,17 +15,22 @@
  * on its scrollbar the way the chat's Find bar marks them; a tab shows its
  * first and last turns. Enter opens the selection; Cmd+Enter or a right-click
  * opens the actions menu. The facet rail and the preview are resized by their
- * inner edge and remember their width. Design record: docs/recall-spec.md.
+ * inner edge and remember their width. While a Semantic search model is ready, a
+ * Semantic chip switches the message search from words to meaning; the rows are
+ * then best first and carry a score, and everything else works the same. Design record: docs/recall-spec.md.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerDownLeft, Minus, Regex, ScanSearch, CaseSensitive } from 'lucide-react';
 import type { Theme } from '../../types';
+import type { EmbeddingSourceType } from '../../../shared/local-models/embedding-index';
+import { MAX_WORK_SEARCH_LIMIT } from '../../../shared/local-models/work-search';
 import { Modal } from '../ui/Modal';
 import { HighlightSnippet } from '../ui/HighlightSnippet';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
 import { SearchScrollMarkers } from '../ui/SearchScrollMarkers';
 import { Markdown } from '../Markdown';
+import { SemanticMatchLine, SemanticSearchToggle } from '../SemanticSearch';
 import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -34,6 +39,7 @@ import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStor
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { useListNavigation } from '../../hooks/keyboard';
+import { useSemanticSearch, useSemanticSearchReady } from '../../hooks/localModels';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -70,6 +76,7 @@ import {
 	RECALL_TAB_STATE_LABELS,
 	cycleFacetFilter,
 	hasFacetFilters,
+	rankedRecall,
 	searchRecall,
 	type RecallFacetDimension,
 	type RecallFacetFilters,
@@ -116,6 +123,9 @@ const FACET_PREVIEW_COUNT = 8;
 /** Tab hits shown above the messages in the All scope; "Show all" switches to Tabs. */
 const ALL_SCOPE_TAB_ROWS = 3;
 
+/** What the Semantic mode searches: transcript turns, the messages this modal lists. */
+const SEMANTIC_SOURCES: readonly EmbeddingSourceType[] = ['transcript'];
+
 /** One row of the results list. */
 type RecallRow =
 	| { kind: 'tab'; key: string; hit: RecallTabHit }
@@ -129,6 +139,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** localStorage keys for how a search matches, remembered between searches. */
 const REGEX_MODE_KEY = 'maestro:recall:regex';
 const CASE_SENSITIVE_KEY = 'maestro:recall:caseSensitive';
+const SEMANTIC_MODE_KEY = 'maestro:recall:semantic';
 /**
  * The search box drives the modal: a click on a control acts but leaves the
  * caret in the box, so typing, Tab, Enter and the arrows keep working.
@@ -366,6 +377,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const { value: regexMode, toggle: toggleRegexMode } = usePersistedToggle(REGEX_MODE_KEY);
 	const { value: caseSensitive, toggle: toggleCaseSensitive } =
 		usePersistedToggle(CASE_SENSITIVE_KEY);
+	const { value: semanticMode, toggle: toggleSemanticMode } = usePersistedToggle(SEMANTIC_MODE_KEY);
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
@@ -445,18 +457,43 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const debouncedQuery = useDebouncedValue(query, 200);
 	const trimmedQuery = debouncedQuery.trim();
 
-	const result = useMemo(
-		() =>
-			searchRecall(corpus, debouncedQuery, {
-				regex: regexMode,
-				caseSensitive,
-				filters,
-				scope,
-				since: timeWindow?.since,
-				until: timeWindow?.until,
-			}),
-		[corpus, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow]
-	);
+	// By meaning, through the embedding index in the main process. Offered only
+	// while the Semantic search task would answer; it never falls back to text.
+	const semanticReady = useSemanticSearchReady();
+	const semanticActive = semanticMode && semanticReady;
+	const semantic = useSemanticSearch({
+		query,
+		enabled: semanticActive,
+		sourceTypes: SEMANTIC_SOURCES,
+		limit: MAX_WORK_SEARCH_LIMIT,
+	});
+
+	const result = useMemo(() => {
+		const narrowing = { filters, scope, since: timeWindow?.since, until: timeWindow?.until };
+		if (semanticActive) {
+			const matches = semantic.hits.flatMap(({ agentId, transcript, score, snippet }) =>
+				agentId && transcript
+					? [{ agentId, tabId: transcript.tabId, logId: transcript.turnId, score, snippet }]
+					: []
+			);
+			return rankedRecall(corpus, matches, narrowing);
+		}
+		return searchRecall(corpus, debouncedQuery, {
+			regex: regexMode,
+			caseSensitive,
+			...narrowing,
+		});
+	}, [
+		corpus,
+		debouncedQuery,
+		regexMode,
+		caseSensitive,
+		filters,
+		scope,
+		timeWindow,
+		semanticActive,
+		semantic.hits,
+	]);
 	const filtersOn = hasFacetFilters(filters);
 
 	// Three views under the search box. Home until a search has run; it stays up
@@ -574,7 +611,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 				agentId: item.agentId,
 				tabId: item.tabId,
 				logId: item.logId,
-				query: trimmedQuery,
+				// A hit by meaning need not contain the query, so the Find bar is left alone.
+				query: semanticActive ? '' : trimmedQuery,
 				regex: regexMode,
 			}).then((outcome) => {
 				if (!outcome.ok) {
@@ -586,7 +624,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 				}
 			});
 		},
-		[close, openTab, trimmedQuery, regexMode]
+		[close, openTab, trimmedQuery, regexMode, semanticActive]
 	);
 
 	const activateRow = useCallback(
@@ -629,8 +667,27 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	// selected row stays selected (by key) so arrowing through results works
 	// while agents stream, and only falls back to the top once it is gone.
 	const searchInputs = useMemo(
-		() => ({ showHome, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow }),
-		[showHome, debouncedQuery, regexMode, caseSensitive, filters, scope, timeWindow]
+		() => ({
+			showHome,
+			query: semanticActive ? semantic.searchedQuery : debouncedQuery,
+			semanticActive,
+			regexMode,
+			caseSensitive,
+			filters,
+			scope,
+			timeWindow,
+		}),
+		[
+			showHome,
+			debouncedQuery,
+			semanticActive,
+			semantic.searchedQuery,
+			regexMode,
+			caseSensitive,
+			filters,
+			scope,
+			timeWindow,
+		]
 	);
 	const lastSearchInputsRef = useRef(searchInputs);
 	const selectedKeyRef = useRef<string | undefined>(undefined);
@@ -713,7 +770,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		outputSearchOpen: selected !== undefined,
 		outputSearchRegex: regexMode,
 		caseSensitive,
-		debouncedSearchQuery: trimmedQuery,
+		debouncedSearchQuery: semanticActive ? '' : trimmedQuery,
 		contentRevision: selected ? `${selected.key}:${selected.text.length}` : null,
 		highlightNames: PREVIEW_HIGHLIGHTS,
 		rescanOnMutation: true,
@@ -742,6 +799,18 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	})();
 	const status = (() => {
 		if (result.error) return result.error;
+		if (semanticActive) {
+			if (semantic.loading) return 'Searching by meaning...';
+			if (semantic.notice) return semantic.notice;
+			const found = rows.length
+				? `${countText} by meaning`
+				: timeWindow
+					? 'Nothing matches in this time window.'
+					: scope === 'tabs'
+						? 'Tab names are searched as text, not by meaning.'
+						: 'No message is close to that.';
+			return semantic.indexNote ? `${found} · ${semantic.indexNote}` : found;
+		}
 		if (rows.length === 0) {
 			return timeWindow ? 'Nothing matches in this time window.' : 'Nothing matches.';
 		}
@@ -778,19 +847,32 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 						value={query}
 						onChange={(e) => changeQuery(e.target.value)}
 						onKeyDown={onInputKeyDown}
-						placeholder={searchPrompt}
+						placeholder={semanticActive ? 'Describe what you are looking for' : searchPrompt}
 						aria-label={searchPrompt}
 						data-testid="recall-input"
 						className="flex-1 min-w-0 bg-transparent outline-none text-base select-text"
 						style={{ color: theme.colors.textMain }}
 					/>
+					{semanticReady && (
+						<SemanticSearchToggle
+							theme={theme}
+							active={semanticActive}
+							onToggle={() => {
+								toggleSemanticMode();
+								inputRef.current?.focus();
+							}}
+							testId="recall-semantic-toggle"
+						/>
+					)}
+					{/* Case and patterns have nothing to act on in a search by meaning. */}
 					<button
 						type="button"
+						disabled={semanticActive}
 						onMouseDown={keepCaretInSearchBox}
 						onClick={toggleCaseSensitive}
 						title="Match case (Opt+Cmd+C)"
 						aria-pressed={caseSensitive}
-						className="p-1 rounded hover:bg-white/10"
+						className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
 						style={{
 							color: caseSensitive ? theme.colors.accent : theme.colors.textDim,
 							backgroundColor: caseSensitive ? theme.colors.accentDim : undefined,
@@ -800,11 +882,12 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 					</button>
 					<button
 						type="button"
+						disabled={semanticActive}
 						onMouseDown={keepCaretInSearchBox}
 						onClick={toggleRegexMode}
 						title="Regular expression (Opt+Cmd+R)"
 						aria-pressed={regexMode}
-						className="p-1 rounded hover:bg-white/10"
+						className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
 						style={{
 							color: regexMode ? theme.colors.accent : theme.colors.textDim,
 							backgroundColor: regexMode ? theme.colors.accentDim : undefined,
@@ -1092,7 +1175,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 											data-testid="recall-hit"
 											onDoubleClick={() => openItem(message)}
 											onContextMenu={onContextMenu}
-											className="w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
+											className="card-button w-full text-left px-3 py-2 border-b flex flex-col gap-0.5"
 										>
 											<div className="flex items-center gap-2 text-xs min-w-0">
 												{studio ? (
@@ -1125,13 +1208,23 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 													{speakerName(message.speaker)} · {formatRelativeTime(message.timestamp)}
 												</span>
 											</div>
-											<HighlightSnippet
-												snippet={message.snippet}
-												range={message.range}
-												truncatedStart={message.truncatedStart}
-												truncatedEnd={message.truncatedEnd}
-												theme={theme}
-											/>
+											{semanticActive ? (
+												<SemanticMatchLine
+													theme={theme}
+													score={message.score}
+													snippet={message.snippet}
+													query={semantic.searchedQuery}
+													maxLines={2}
+												/>
+											) : (
+												<HighlightSnippet
+													snippet={message.snippet}
+													range={message.range}
+													truncatedStart={message.truncatedStart}
+													truncatedEnd={message.truncatedEnd}
+													theme={theme}
+												/>
+											)}
 										</button>
 									</div>
 								);

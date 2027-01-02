@@ -18,7 +18,7 @@ import {
 	resolveDirectorNotesFormat,
 	type DirectorNotesOutputFormat,
 } from '../utils/director-notes-common';
-import { formatError, formatDirectorNotesHistory } from '../output/formatter';
+import { formatDirectorNotesHistory } from '../output/formatter';
 import type { HistoryEntry, HistoryEntryType } from '../../shared/types';
 import {
 	ALL_HISTORY_ENTRY_TYPES,
@@ -27,6 +27,7 @@ import {
 	missingHistoryEntries,
 } from '../../shared/history';
 import { formatDurationDecimal } from '../../shared/duration';
+import { failCommand } from '../services/session-command';
 
 interface DirectorNotesHistoryOptions {
 	days?: string;
@@ -284,11 +285,6 @@ function printHistory(options: DirectorNotesHistoryOptions, hosted: HostedAgentR
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (resolveDirectorNotesFormat(options) === 'json') {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(message));
-		}
-		process.exit(1);
+		failCommand(message, resolveDirectorNotesFormat(options) === 'json');
 	}
 }

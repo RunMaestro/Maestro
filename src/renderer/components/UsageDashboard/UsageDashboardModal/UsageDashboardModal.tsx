@@ -24,6 +24,7 @@ import { GroupDetailModal } from '../GroupDetailModal';
 import { AgentDetailModal } from '../AgentDetailModal';
 import { EmptyState } from '../EmptyState';
 import { DashboardSkeleton } from '../ChartSkeletons';
+import { RetryButton } from '../DashboardPanelState';
 import { CueStats } from '../CueStats';
 import { TokenSeriesProvider } from '../TokenSeriesContext';
 import { buildModalOwnedFooterSummary } from '../footerSummary';
@@ -63,8 +64,10 @@ import {
 	GroupsView,
 	AutoRunView,
 	DashboardTabPanel,
+	ModelsView,
 	OverviewView,
 	ProviderUsageView,
+	RefusalsView,
 	ShortcutsView,
 	TokensView,
 } from './views';
@@ -139,7 +142,7 @@ export function UsageDashboardModal({
 	});
 	const [detailSession, setDetailSession] = useState<Session | null>(null);
 	// Provider-profile filter for the Agents grid. Owned here (rather than
-	// inside the grid) so the Provider Usage "N agents" chips can select an account
+	// inside the grid) so the Providers "N agents" chips can select an account
 	// and send the user to the grid already narrowed to it.
 	const [agentProfileFilter, setAgentProfileFilter] = useState<string>(ALL_PROFILES_VALUE);
 	// Groups come straight from the store rather than a prop: the dashboard is
@@ -163,7 +166,7 @@ export function UsageDashboardModal({
 		);
 	}, [detailGroupId, groups, sessions, data]);
 
-	// Clicking an account's "N agents" chip on Provider Usage answers the question
+	// Clicking an account's "N agents" chip on Providers answers the question
 	// the chip raises - WHICH agents? - by opening the Agents grid narrowed to
 	// that account. The tab switch is the point here, unlike the group tiles
 	// below: the chip has no detail view of its own to open instead.
@@ -288,8 +291,10 @@ export function UsageDashboardModal({
 							? 'agents'
 							: viewMode === 'cue' ||
 								  viewMode === 'agent-overview' ||
+								  viewMode === 'refusals' ||
 								  viewMode === 'shortcuts' ||
 								  viewMode === 'tokens' ||
+								  viewMode === 'models' ||
 								  viewMode === 'provider-usage'
 								? 'overview'
 								: viewMode
@@ -308,16 +313,7 @@ export function UsageDashboardModal({
 					style={{ color: theme.colors.textDim }}
 				>
 					<p>Failed to load usage data</p>
-					<button
-						onClick={() => fetchStats()}
-						className="px-4 py-2 rounded text-sm"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-					>
-						Retry
-					</button>
+					<RetryButton theme={theme} onRetry={() => fetchStats()} className="px-4 py-2 text-sm" />
 				</div>
 			);
 		}
@@ -326,12 +322,30 @@ export function UsageDashboardModal({
 			return <ShortcutsView key={viewMode} timeRange={timeRange} theme={theme} />;
 		}
 
+		if (viewMode === 'refusals') {
+			return <RefusalsView key={viewMode} timeRange={timeRange} theme={theme} />;
+		}
+
 		// Token usage is read from each agent's on-disk transcripts, not the stats
 		// DB, so this tab has data even when no query events were recorded. Must
 		// stay above the `totalQueries === 0` empty-state gate below.
 		if (viewMode === 'tokens') {
 			return (
 				<TokensView
+					key={viewMode}
+					timeRange={timeRange}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+				/>
+			);
+		}
+
+		// Model usage has its own record too (local model runs, System One, the
+		// token proxy), and a housekeeping task on a local model leaves no query
+		// event. Must stay above the `totalQueries === 0` empty-state gate below.
+		if (viewMode === 'models') {
+			return (
+				<ModelsView
 					key={viewMode}
 					timeRange={timeRange}
 					theme={theme}

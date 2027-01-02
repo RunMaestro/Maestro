@@ -8,7 +8,6 @@
 import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
 import { MaestroNotRunningError } from './maestro-not-running';
 import { CallerRunUnavailableError } from './caller-run-unavailable';
-import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import { errorText } from '../../shared/serializeError';
 import type { DesktopSessionsSnapshot, DesktopTabEntry } from '../../shared/desktopTabs';
@@ -17,6 +16,7 @@ import { isAgentGuid } from '../../shared/group-chat-types';
 
 export type { DesktopTabEntry };
 import { formatError, formatSuccess } from '../output/formatter';
+import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { isQuiet } from '../output/verbosity';
 
 export interface SimpleResult {
@@ -65,34 +65,97 @@ export function errorFrameMessage(reply: unknown): string | null {
 	return null;
 }
 
-/** Print an error (JSON-aware) and exit non-zero. Never returns. */
-export function failCommand(message: string, json?: boolean): never {
+/**
+ * Print an error (JSON-aware) and exit non-zero. Never returns.
+ *
+ * `code` names the class of failure for a script: a bad invocation is
+ * `InvalidUsage`, a bridge call that failed takes `exitCodeForError(error)`.
+ * Left out, it is the general failure every caller of this had before.
+ * `extra` adds fields to the JSON error (a machine-readable `code`, say).
+ */
+export function failCommand(
+	message: string,
+	json?: boolean,
+	code: ExitCode = ExitCode.GeneralError,
+	extra?: Record<string, unknown>
+): never {
 	if (json) {
-		console.log(JSON.stringify({ success: false, error: message }));
+		console.log(JSON.stringify({ success: false, error: message, ...extra }));
 	} else {
 		console.error(formatError(message));
 	}
-	return process.exit(1);
+	return exitWith(code);
 }
 
-/** Print a plain `Error: <message>` (or `{ success: false, error }` in JSON) and exit 1. */
-export function failPlain(message: string, json?: boolean): never {
+/**
+ * Report a caught failure and exit with the code its class names: a closed app
+ * is `NotRunning`, an old build `Unsupported`, a hung renderer `Timeout`, and
+ * anything else the general failure. The one spelling of
+ * `catch (error) { failCommand(...) }` so no verb reports 1 for all of them.
+ */
+export function failFromError(error: unknown, json?: boolean): never {
+	exitIfMaestroNotRunning(error, { json });
+	exitIfCallerRunUnavailable(error, { json });
+	return failCommand(errorText(error), json, exitCodeForError(error));
+}
+
+/**
+ * One bridge round trip for a verb that needs the reply's fields.
+ *
+ * A transport failure exits with the code for it (an older app build, a hung
+ * renderer), and a reply the app marked `success: false` exits with its error,
+ * so the caller reads a reply that succeeded and nothing else.
+ * `failureFields` maps that error to extra JSON fields, such as the code a
+ * turned-off Encore Feature reports (`encoreRefusalFields()`).
+ */
+export async function sendBridgeCommand<T extends { success: boolean; error?: string }>(
+	payload: Record<string, unknown>,
+	responseType: string,
+	json: boolean | undefined,
+	timeoutMs?: number,
+	failureFields?: (error: string) => Record<string, unknown> | undefined
+): Promise<T> {
+	let reply: T;
+	try {
+		reply = await withMaestroClient((client) =>
+			client.sendCommand<T>(payload, responseType, timeoutMs)
+		);
+	} catch (error) {
+		failFromError(error, json);
+	}
+	if (!reply.success) {
+		const error = reply.error || errorFrameMessage(reply) || 'Request failed';
+		failCommand(error, json, ExitCode.GeneralError, failureFields?.(error));
+	}
+	return reply;
+}
+
+/** Print a plain `Error: <message>` (or `{ success: false, error }` in JSON) and exit with `code` (1 by default). */
+export function failPlain(
+	message: string,
+	json?: boolean,
+	code: ExitCode = ExitCode.GeneralError
+): never {
 	if (json) {
 		console.log(JSON.stringify({ success: false, error: message }));
 	} else {
 		console.error(`Error: ${message}`);
 	}
-	return process.exit(1);
+	return exitWith(code);
 }
 
-/** Print `<message>` without an `Error:` prefix (or `{ success: false, error }` in JSON) and exit 1. */
-export function failBare(message: string, json?: boolean): never {
+/** Print `<message>` without an `Error:` prefix (or `{ success: false, error }` in JSON) and exit with `code` (1 by default). */
+export function failBare(
+	message: string,
+	json?: boolean,
+	code: ExitCode = ExitCode.GeneralError
+): never {
 	if (json) {
 		console.log(JSON.stringify({ success: false, error: message }));
 	} else {
 		console.error(message);
 	}
-	return process.exit(1);
+	return exitWith(code);
 }
 
 export interface CodedErrorOptions {
@@ -231,20 +294,6 @@ export function diskFallbackPeer(error: unknown): DiskFallbackPeer | null {
 	return null;
 }
 
-/**
- * Report any failure from a bridge call and exit with its typed code: exit 3
- * for an absent app (via {@link exitIfMaestroNotRunning}), 4 for an old app
- * build, 5 for a renderer that never answered, 1 otherwise.
- */
-export function failFromError(error: unknown, json?: boolean): never {
-	exitIfMaestroNotRunning(error, { json });
-	exitIfCallerRunUnavailable(error, { json });
-	const message = errorText(error);
-	if (json) console.log(JSON.stringify({ success: false, error: message }));
-	else console.error(`Error: ${message}`);
-	return exitWith(exitCodeForError(error));
-}
-
 /** Report a `{ success }` result: success line, or error + exit(1) on failure. */
 export function reportResult(
 	result: Pick<SimpleResult, 'success' | 'error'>,
@@ -258,7 +307,7 @@ export function reportResult(
 ): void {
 	if (options.json && options.jsonResult) {
 		console.log(JSON.stringify(options.jsonResult));
-		if (!result.success) process.exit(1);
+		if (!result.success) exitWith(ExitCode.GeneralError);
 		return;
 	}
 	if (result.success) {
@@ -278,7 +327,7 @@ export function resolveAgentOrFail(agentId: string, json?: boolean): string {
 	try {
 		return resolveAgentId(agentId);
 	} catch (error) {
-		return failCommand(errorText(error), json);
+		return failFromError(error, json);
 	}
 }
 
@@ -363,24 +412,35 @@ const NEW_TAB_LISTING_POLL_MS = 300;
  * its saved state, which lands a few seconds after `tab new` prints the new ID,
  * so a command sent straight to that ID was refused as "Tab not found". Only a
  * full ID waits: a name or a prefix that matches nothing is a typo.
+ *
+ * The polls name the tab they wait for, so the desktop answers with an empty
+ * listing until it holds that tab. Building the full one blocks its main process
+ * (about 65ms and 4.5MB on an install with 2,700 tabs), every 300ms. The last
+ * read asks for the full listing, for the caller's own not-found message.
  */
 async function readListingWithTab(tabId: string): Promise<Required<DesktopTabListing>> {
-	const deadline = Date.now() + (isAgentGuid(tabId) ? NEW_TAB_LISTING_WAIT_MS : 0);
-	for (;;) {
-		const listing = await readDesktopTabListing();
-		if (listing.sessions.some((t) => t.tabId === tabId) || Date.now() >= deadline) return listing;
+	if (!isAgentGuid(tabId)) return readDesktopTabListing();
+	const deadline = Date.now() + NEW_TAB_LISTING_WAIT_MS;
+	while (Date.now() < deadline) {
+		const listing = await readDesktopTabListing(tabId);
+		if (listing.sessions.some((t) => t.tabId === tabId)) return listing;
 		await new Promise((resolve) => setTimeout(resolve, NEW_TAB_LISTING_POLL_MS));
 	}
+	return readDesktopTabListing();
 }
 
 /** The open tabs of a `list_desktop_sessions` reply. */
 type DesktopTabListing = Pick<DesktopSessionsSnapshot, 'sessions' | 'tabs'>;
 
-/** The whole listing: the AI tabs, plus the file, browser and terminal tabs. */
-async function readDesktopTabListing(): Promise<Required<DesktopTabListing>> {
+/**
+ * The whole listing: the AI tabs, plus the file, browser and terminal tabs. With
+ * `awaitTabId`, an empty one while the desktop does not hold that tab yet (a
+ * desktop older than the field sends the whole listing either way).
+ */
+async function readDesktopTabListing(awaitTabId?: string): Promise<Required<DesktopTabListing>> {
 	const res = await withMaestroClient((client) =>
 		client.sendCommand<Partial<DesktopTabListing>>(
-			{ type: 'list_desktop_sessions' },
+			{ type: 'list_desktop_sessions', ...(awaitTabId ? { awaitTabId } : {}) },
 			'desktop_sessions_list'
 		)
 	);
@@ -523,7 +583,7 @@ export async function runDesktopCommand<
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: spec.json });
 		exitIfCallerRunUnavailable(error, { json: spec.json });
-		return fail(errorText(error), spec.json);
+		return fail(errorText(error), spec.json, exitCodeForError(error));
 	}
 	if (spec.checkSuccess !== false && !result.success) {
 		return fail(
@@ -558,8 +618,6 @@ export async function runAgentCommand(
 		const result = await sendSimpleCommand({ type, sessionId, ...extraPayload }, responseType);
 		reportResult(result, { json: options.json, successMessage, jsonExtra: { sessionId } });
 	} catch (error) {
-		exitIfMaestroNotRunning(error, options);
-		exitIfCallerRunUnavailable(error, options);
-		failCommand(errorText(error), options.json);
+		failFromError(error, options.json);
 	}
 }

@@ -104,6 +104,7 @@ import {
 	type StoredRedactionCounts,
 } from '../../shared/computer-history/reredact';
 import { DigestScheduler, type DigestConsult, type DigestStatus } from './digests';
+import type { HistoryDigestWriter } from '../local-models/history-digests';
 import type { ObserverSupervisorDeps } from './observer-supervisor';
 
 /** The slice of ObserverSupervisor the service drives (injectable for tests). */
@@ -136,6 +137,8 @@ export interface ComputerHistoryServiceDeps {
 	getBlockPids?: () => number[];
 	onStatusChange?: (status: ComputerHistoryStatus) => void;
 	getConsult?: () => DigestConsult | null;
+	/** Writes digests while the digest source is the local model. */
+	getLocalDigestWriter?: () => HistoryDigestWriter | null;
 	log?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
@@ -209,6 +212,7 @@ export class ComputerHistoryService {
 			storeDir: this.storeDir,
 			getConfig: () => this.getConfig(),
 			getConsult: () => deps.getConsult?.() ?? null,
+			getLocalWriter: () => deps.getLocalDigestWriter?.() ?? null,
 			exclusive: (fn) => this.writer.exclusive(fn),
 			indexLeftoverSegments: () => this.writer.start(),
 			now: this.now,

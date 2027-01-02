@@ -74,6 +74,12 @@ export interface ProviderAccountDirsOptions {
 	agentLevelEnvVars?: Record<string, string>;
 	/** Settings -> Environment. None when not given. */
 	globalShellEnvVars?: Record<string, string>;
+	/**
+	 * Keep accounts that share one transcript pool apart. The default folds them
+	 * into one, which is right for reading transcripts and wrong for logins: each
+	 * directory still holds its own.
+	 */
+	separateSharedPools?: boolean;
 }
 
 /**
@@ -201,7 +207,9 @@ export async function findProviderAccountDirs(
 		const resolved = path.resolve(candidate);
 		let realSessionsDir: string;
 		try {
-			realSessionsDir = await fsp.realpath(path.join(resolved, config.sessionsSubdir));
+			realSessionsDir = await fsp.realpath(
+				options.separateSharedPools ? resolved : path.join(resolved, config.sessionsSubdir)
+			);
 		} catch (err) {
 			if (!isRecoverableFsError(err)) {
 				void captureException(err, {

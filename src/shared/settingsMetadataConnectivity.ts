@@ -7,6 +7,7 @@
  */
 
 import type { SettingMetadata } from './settingsMetadata';
+import { taskAssignmentLocation } from './local-models/settings-location';
 import { HARNESS_RULE_UPDATES_DEFAULT, HARNESS_RULE_UPDATES_SETTING } from './harness-rules/status';
 
 export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
@@ -94,6 +95,12 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Shell command to execute when Maestro becomes idle (no agents or Auto Runs running).',
 		type: 'string',
 		default: 'say Maestro is idle',
+		category: 'notifications',
+	},
+	spokenNotices: {
+		description: `Speak one line aloud when an agent finishes a turn, with a local voice. Options: off (default), unfocused (only while no Maestro window has focus), always. The line is "<agent name> finished" unless the Spoken notices task in ${taskAssignmentLocation('spoken-notices')} is assigned a model, which adds a short summary. Never speaks while a voice session is live.`,
+		type: 'string',
+		default: 'off',
 		category: 'notifications',
 	},
 

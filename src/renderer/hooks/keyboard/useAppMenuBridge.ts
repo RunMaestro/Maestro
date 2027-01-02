@@ -74,7 +74,7 @@ export function useAppMenuBridge(): void {
 		const app = window.maestro?.app;
 		if (!app?.onMenuOpenSurface) return;
 		return app.onMenuOpenSurface((surfaceId) => {
-			openUiSurface(surfaceId);
+			openUiSurface({ surface: surfaceId });
 		});
 	}, []);
 }

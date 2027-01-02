@@ -10,6 +10,7 @@ import {
 	hasWorkAheadOfNewMessage,
 	applyQueuedItemRelease,
 	getForceSendEligibility,
+	getForceSendTitle,
 	getQueueBusyContext,
 	shouldOfferForceSend,
 	describeSteerBlocked,
@@ -28,6 +29,7 @@ import {
 	findQueuedMergeTarget,
 	mergeQueuedItemIntoPrevious,
 	applyReplayDispatch,
+	releaseStoredTranslationHolds,
 } from '../../../renderer/utils/executionQueue';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import type { AITab, QueuedItem, Session } from '../../../renderer/types';
@@ -211,6 +213,18 @@ describe('mergeQueuedItemIntoPrevious', () => {
 		type: 'message',
 		text: `text ${id}`,
 		...overrides,
+	});
+
+	it.each([
+		[true, true, true],
+		[true, undefined, undefined],
+		[undefined, true, undefined],
+	])('reads as Auto Drive only when both halves are: %s + %s', (first, second, expected) => {
+		const result = mergeQueuedItemIntoPrevious(
+			[msg('a', { autoDrive: first }), msg('b', { autoDrive: second })],
+			'b'
+		);
+		expect(result?.queue[0].autoDrive).toBe(expected);
 	});
 
 	it('appends the text and images to the item above and keeps its id, place and settings', () => {
@@ -629,6 +643,11 @@ describe('applyQueuedItemEdit', () => {
 		expect(next[0].turnSettings).toEqual({ model: 'opus', effort: 'ultrathink' });
 	});
 
+	it("makes an edited Auto Drive message the user's", () => {
+		const next = applyQueuedItemEdit([{ ...item('a'), autoDrive: true }], 'a', patch());
+		expect(next[0]).not.toHaveProperty('autoDrive');
+	});
+
 	it('leaves every other item untouched', () => {
 		const queue = [item('a'), item('b')];
 
@@ -646,6 +665,79 @@ describe('applyQueuedItemEdit', () => {
 
 		expect(next[0].turnSettings).toEqual({ effort: 'ultrathink' });
 		expect(next[0].turnSettings?.model).toBeUndefined();
+	});
+
+	// The model router's answer is about the item's words. Edit the words and
+	// the answer is about something else, so it is dropped and the dispatch
+	// routes the message for what it now says.
+	describe('the answer the model router gave an item on Auto', () => {
+		const route = { tier: 'low', effort: 'low', engine: 'Embedding router', calibrated: false };
+		const routed = { model: 'auto', effort: 'high', route } as QueuedItem['turnSettings'];
+
+		it('is dropped when the text changed', () => {
+			const queue = [{ ...item('a'), turnSettings: routed }];
+
+			const next = applyQueuedItemEdit(queue, 'a', {
+				text: 'a rewritten request',
+				images: [],
+				turnSettings: routed!,
+			});
+
+			expect(next[0].turnSettings).toEqual({ model: 'auto', effort: 'high' });
+		});
+
+		it('is kept when only the settings or the images changed', () => {
+			const queue = [{ ...item('a'), turnSettings: routed }];
+
+			const next = applyQueuedItemEdit(queue, 'a', {
+				text: queue[0].text!,
+				images: ['data:image/png;base64,AAAA'],
+				turnSettings: { ...routed!, effort: 'low' },
+			});
+
+			expect(next[0].turnSettings).toEqual({ model: 'auto', effort: 'low', route });
+		});
+
+		// An answer means nothing on a named model: the edit took the item off
+		// Auto, so the answer goes even though the words are the same.
+		it('is dropped when the edit names a model, with the text unchanged', () => {
+			const queue = [{ ...item('a'), turnSettings: routed }];
+
+			const next = applyQueuedItemEdit(queue, 'a', {
+				text: queue[0].text!,
+				images: [],
+				turnSettings: { ...routed!, model: 'opus' },
+			});
+
+			expect(next[0].turnSettings).toEqual({ model: 'opus', effort: 'high' });
+			expect(next[0].turnSettings).not.toHaveProperty('route');
+		});
+
+		it('is dropped when the edit clears the model back to the default, with the text unchanged', () => {
+			const queue = [{ ...item('a'), turnSettings: routed }];
+
+			const next = applyQueuedItemEdit(queue, 'a', {
+				text: queue[0].text!,
+				images: [],
+				turnSettings: { ...routed!, model: undefined },
+			});
+
+			expect(next[0].turnSettings).not.toHaveProperty('route');
+			expect(next[0].turnSettings?.model).toBeUndefined();
+			expect(next[0].turnSettings?.effort).toBe('high');
+		});
+
+		it('is kept when the text is unchanged and the model is still Auto', () => {
+			const queue = [{ ...item('a'), turnSettings: routed }];
+
+			const next = applyQueuedItemEdit(queue, 'a', {
+				text: queue[0].text!,
+				images: [],
+				turnSettings: routed!,
+			});
+
+			expect(next[0].turnSettings).toEqual({ model: 'auto', effort: 'high', route });
+		});
 	});
 
 	it('preserves queue order and length', () => {
@@ -1105,7 +1197,13 @@ describe('getSteerEligibility', () => {
 		return createMockSession({
 			id: 's1',
 			toolType: 'claude-code',
-			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+			aiTabs: [
+				createMockAITab({
+					id: 'tab-1',
+					state: 'busy',
+					turnCodexTransport: overrides.codexTransport,
+				}),
+			],
 			activeTabId: 'tab-1',
 			enableMaestroP: true,
 			maestroPMode: 'interactive',
@@ -1114,6 +1212,20 @@ describe('getSteerEligibility', () => {
 		} as Partial<Session>);
 	}
 	const item = { tabId: 'tab-1', text: 'change course' };
+
+	it('cannot steer a queued provider capture into another running harness', () => {
+		const session = steerableSession();
+		expect(getSteerEligibility(session, { ...item, turnSettings: { provider: 'codex' } })).toEqual({
+			canSteer: false,
+			blockedReason: 'provider-mismatch',
+		});
+	});
+
+	it('uses the running provider rather than the next selected harness for steering', () => {
+		const session = steerableSession();
+		session.aiTabs[0] = { ...session.aiTabs[0], tabProvider: 'codex', turnProvider: 'claude-code' };
+		expect(getSteerEligibility(session, item).canSteer).toBe(true);
+	});
 
 	it('allows steering a Claude interactive turn that is running', () => {
 		const eligibility = getSteerEligibility(steerableSession(), item);
@@ -1238,8 +1350,27 @@ describe('getSteerEligibility', () => {
 		expect(shouldOfferSteer(eligibility)).toBe(true);
 	});
 
-	it('steers a Codex agent with no transport set, because app-server is the default', () => {
-		expect(getSteerEligibility(steerableSession({ toolType: 'codex' }), item).canSteer).toBe(true);
+	it.each(['exec', undefined] as const)(
+		'hides Steer when app-server was requested but the actual transport is %s',
+		(turnCodexTransport) => {
+			const session = steerableSession({
+				toolType: 'codex',
+				codexTransport: 'app-server',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', turnCodexTransport })],
+			});
+			const eligibility = getSteerEligibility(session, item);
+			expect(eligibility).toEqual({ canSteer: false, blockedReason: 'codex-exec' });
+			expect(shouldOfferSteer(eligibility)).toBe(false);
+		}
+	);
+
+	it('keeps the running transport when the preference changes mid-turn', () => {
+		const session = steerableSession({
+			toolType: 'codex',
+			codexTransport: 'exec',
+			aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy', turnCodexTransport: 'app-server' })],
+		});
+		expect(getSteerEligibility(session, item).canSteer).toBe(true);
 	});
 
 	it('refuses a Codex agent on exec with codex-exec', () => {
@@ -1615,7 +1746,7 @@ describe('describeSteerBlocked', () => {
 	});
 
 	it('names the remedy where there is one', () => {
-		expect(describeSteerBlocked('codex-exec')).toContain('app server');
+		expect(describeSteerBlocked('codex-exec')).toContain('exec fallbacks');
 		expect(describeSteerBlocked('too-long')).toContain('8 KB');
 	});
 
@@ -1647,5 +1778,26 @@ describe('host queue drain candidate selection', () => {
 		expect(nextQueueDrainItem([earlier, held])).toBe(earlier);
 		expect(nextQueueDrainItem([{ ...earlier, waitingForConnection: true }, held])).toBeUndefined();
 		expect(nextQueueDrainItem([{ ...earlier, awaitingConsult: 'consult' }, held])).toBeUndefined();
+	});
+});
+
+describe('releaseStoredTranslationHolds', () => {
+	it('runs the messages an older build held for a review, and leaves a user hold alone', () => {
+		const held = {
+			...tabItem('a', 'tab-1'),
+			images: ['ref'],
+			paused: true,
+			translationHold: { provider: 'codex', reason: 'Review it first.', unsupported: true },
+		};
+		const paused = { ...tabItem('b', 'tab-1'), paused: true };
+		expect(releaseStoredTranslationHolds([held, paused])).toEqual([
+			{ ...tabItem('a', 'tab-1'), images: ['ref'], paused: false },
+			paused,
+		]);
+	});
+
+	it('returns the same queue when it holds none', () => {
+		const queue = [tabItem('a', 'tab-1')];
+		expect(releaseStoredTranslationHolds(queue)).toBe(queue);
 	});
 });

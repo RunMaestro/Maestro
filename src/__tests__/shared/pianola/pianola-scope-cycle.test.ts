@@ -13,6 +13,7 @@ import { spawnSync, spawn } from 'child_process';
 import { buildSync } from 'esbuild';
 import { createPianolaFsStore } from '../../../shared/pianola/fs-store';
 import {
+	admitPianolaScopeReply,
 	runPianolaScopeCycle,
 	pianolaScopeSnapshotFromDesktop,
 	pianolaScopeConfigurationFingerprint,
@@ -685,6 +686,39 @@ describe('scope transcript and delivery safety', () => {
 		expect(f.checkpoint().tabs[0].unresolvedIntent?.messageId).toBe('fresh');
 		await f.cycle();
 		expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+	});
+
+	it('logs an ask and sends nothing while Auto Drive answers for the agent', async () => {
+		const f = fixture();
+		const tab = f.tab();
+		await f.cycle();
+		f.snapshot.owners[0].autoDrive = true;
+		f.history(tab, [message('fresh')]);
+		await f.cycle();
+		expect(f.deps.dispatch).not.toHaveBeenCalled();
+		expect(f.store.readDecisions()).toMatchObject([
+			{ dispatched: false, decision: { action: 'escalate', matchedRuleId: 'naming-rule' } },
+		]);
+	});
+
+	it('refuses admission when Auto Drive is switched on after the worker decided', async () => {
+		const f = fixture();
+		const tab = f.tab();
+		// Admission reads the saved rules, not the worker's copy.
+		f.store.writeRules(f.rules);
+		await f.cycle();
+		f.history(tab, [message('fresh')]);
+		vi.mocked(f.deps.dispatch).mockImplementation(async (_target, answer, guard) => {
+			f.snapshot.owners[0].autoDrive = true;
+			expect(() => admitPianolaScopeReply(guard, answer, f.snapshot, f.store)).toThrow(
+				'Auto Drive answers for this agent'
+			);
+			f.snapshot.owners[0].autoDrive = false;
+			expect(() => admitPianolaScopeReply(guard, answer, f.snapshot, f.store)).not.toThrow();
+			return { status: 'accepted' };
+		});
+		// A failed expectation above would surface as a refused dispatch.
+		expect((await f.cycle()).iterations[0].result.dispatched).toBe(true);
 	});
 
 	it('hands an uncovered ask to the manager once and preserves timeout progress across cycles', async () => {

@@ -55,6 +55,7 @@ function renderDialog(customEnvVars?: Record<string, string>, overrides: Partial
 			/>
 		</LayerStackProvider>
 	);
+	fireEvent.click(screen.getByTestId('edit-agent-tab-provider'));
 }
 
 async function openDialog(customEnvVars?: Record<string, string>, overrides?: Partial<Session>) {
@@ -154,7 +155,7 @@ it('saves the other fields when the env list cannot load', async () => {
 });
 
 async function pickClaude() {
-	fireEvent.click(screen.getByRole('button', { name: 'Agent Provider' }));
+	fireEvent.click(screen.getByRole('button', { name: 'Agent Harness' }));
 	fireEvent.click(await screen.findByRole('option', { name: /claude code/i }));
 }
 
@@ -185,6 +186,8 @@ it('refuses an env edit saved together with a provider switch', async () => {
 	const codexHome = await openDialog({ CODEX_HOME: '/Users/me/.codex-a' });
 	fireEvent.change(codexHome, { target: { value: '/Users/me/.codex-b' } });
 	await pickClaude();
+	// Saved from a tab that does not show the message.
+	fireEvent.click(screen.getByTestId('edit-agent-tab-general'));
 	save();
 	expect(await screen.findByText(/provider change separately/)).toBeInTheDocument();
 	expect(editEnvVars).not.toHaveBeenCalled();

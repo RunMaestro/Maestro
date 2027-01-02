@@ -17,7 +17,13 @@ const SLOT_WIDTH = INNER_WIDTH / 24;
 
 function describeHour(bucket: CueHourBucket): string {
 	const runs = `${formatNumber(bucket.occurrences)} ${bucket.occurrences === 1 ? 'run' : 'runs'}`;
-	return `${formatHourOfDay(bucket.hour)}: ${runs}${bucket.failureCount > 0 ? `, ${formatNumber(bucket.failureCount)} failed` : ''}`;
+	return [
+		`${formatHourOfDay(bucket.hour)}: ${runs}`,
+		bucket.failureCount > 0 && `${formatNumber(bucket.failureCount)} failed`,
+		bucket.refusedCount > 0 && `${formatNumber(bucket.refusedCount)} refused`,
+	]
+		.filter(Boolean)
+		.join(', ');
 }
 
 /**

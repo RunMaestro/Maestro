@@ -109,8 +109,8 @@ const TEST_TABS: TestTab[] = [
 
 /** `background`: a web client's own action moves the desktop's view. */
 const IN_VIEW = false;
-/** The rest of a plain send: no tab, not forced, no images, in view, no mention routing. */
-const PLAIN_SEND = [undefined, false, undefined, IN_VIEW, undefined];
+/** The rest of a plain send: no tab, not forced, no images, in view, no consult chain, no mention routing. */
+const PLAIN_SEND = [undefined, false, undefined, IN_VIEW, undefined, undefined];
 
 describe('Remote Control Integration Tests', () => {
 	let server: WebServer;

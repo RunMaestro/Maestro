@@ -63,6 +63,7 @@ import {
 	recordSteeringResponse,
 	takeSteeringNotesForDispatch,
 } from '../../../services/autoRunSteering';
+import { recordingAutoRunTurns } from '../../../services/autoRunTurn';
 import {
 	awaitDelegationsBeforeTurn,
 	beginAutoRunDelegations,
@@ -283,10 +284,11 @@ export function useBatchRunner({
 			// spawn uses the session's configured model, then the agent default.
 			// Nothing here is written back to the session.
 			const runOverrides: DocumentRunOverrides | undefined =
-				config.model || config.effort || config.ignoreModelHints
+				config.model || config.effort || config.runOn || config.ignoreModelHints
 					? {
 							...(config.model && { modelOverride: config.model }),
 							...(config.effort && { effortOverride: config.effort }),
+							...(config.runOn && { runOnOverride: config.runOn }),
 							...(config.ignoreModelHints && { ignoreModelHints: true }),
 						}
 					: undefined;
@@ -613,6 +615,9 @@ export function useBatchRunner({
 
 			// State machine: INITIALIZING -> RUNNING (initialization complete)
 			dispatch({ type: 'SET_RUNNING', sessionId });
+			const spawnTurn = recordingAutoRunTurns(onSpawnAgent, (sid, updater) =>
+				updateBatchStateAndBroadcastRef.current!(sid, updater)
+			);
 
 			// Prevent system sleep while Auto Run is active
 			window.maestro.power.addReason(`autorun:${sessionId}`);
@@ -1164,7 +1169,7 @@ export function useBatchRunner({
 								remainingTasks,
 								docContent,
 								{
-									onSpawnAgent,
+									onSpawnAgent: spawnTurn,
 								}
 							);
 

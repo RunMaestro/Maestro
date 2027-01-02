@@ -1514,6 +1514,18 @@ html[data-studio] [data-log-role='agent'] > [data-log-bubble] > button.absolute.
 	padding: 0.25rem;
 }
 
+/* A side-stepped refusal: the message asked again and the Refusal model's
+   answer keep their shared hue, so the detour still reads as a pair. */
+html[data-studio] [data-refusal-side-step] > [data-log-bubble] {
+	border-color: var(--side-step-border) !important;
+	background-color: var(--side-step-bg) !important;
+}
+
+html[data-studio] [data-log-role='agent'][data-refusal-side-step] > [data-log-bubble] {
+	padding: 0.5rem 0.75rem 1.5rem;
+	border-radius: 12px !important;
+}
+
 /* Thinking and tool activity: a quiet aside between replies, not a card of
    its own. Muted text on a hairline rail, with a neutral tag. */
 html[data-studio] [data-log-source='thinking'],
@@ -3494,13 +3506,11 @@ html[data-studio] [data-tour='remote-control'] > button {
 	font-weight: 500;
 }
 
-html[data-studio] [data-tour='remote-control'] > button[title='Click to enable web interface'] {
+html[data-studio] [data-tour='remote-control']:not([data-live]) > button {
 	color: color-mix(in srgb, var(--text-main) 75%, var(--bg-main));
 }
 
-html[data-studio][data-theme-mode='light']
-	[data-tour='remote-control']
-	> button[title^='Web interface active'] {
+html[data-studio][data-theme-mode='light'] [data-tour='remote-control'][data-live] > button {
 	color: color-mix(in srgb, var(--success) 48%, var(--text-main)) !important;
 }
 

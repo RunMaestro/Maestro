@@ -33,6 +33,14 @@ describe('a parked tab is never an empty one', () => {
 		expect(tabLastLogAt({ ...tab, logs: [row('c', 9)] })).toBe(9);
 	});
 
+	it('keeps the hand-offs its rows record', () => {
+		const handOff = { ...row('b', 2), delegation: { kind: 'dispatch', toSessionId: 'peer' } };
+		expect(describeParkedRows([row('a', 1), handOff]).dispatches).toEqual([
+			{ toSessionId: 'peer', at: 2 },
+		]);
+		expect(describeParkedRows([row('a', 1)])).not.toHaveProperty('dispatches');
+	});
+
 	it('stays parked behind a marker this build cannot read', () => {
 		for (const parkedTranscript of [marker({ v: 99 }), marker({ sha256: 'nope' }), {}, 'x']) {
 			const tab = { logs: [], parkedTranscript };

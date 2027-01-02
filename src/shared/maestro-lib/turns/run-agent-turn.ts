@@ -204,6 +204,8 @@ export interface RunAgentTurnOptions {
 	 * then runs with the provider refusing what needs one, as a Cue run does. A chat turn is refused.
 	 */
 	unattended?: boolean;
+	/** See `AgentLaunchInput.disableRefusalFallback`. */
+	disableRefusalFallback?: boolean;
 	/** The agent's Codex transport (`app-server` | `exec`). Resolved via `resolveCodexTransport`. */
 	codexTransport?: CodexTransport;
 	/** Client version reported in Codex `initialize` `clientInfo.version`. */
@@ -566,6 +568,7 @@ export async function runAgentTurn(
 			hasImages,
 			promptFileDestination,
 			sshStore: options.sshStore,
+			disableRefusalFallback: options.disableRefusalFallback,
 		});
 	// Grok's configuration refusals must precede every prompt artifact, including
 	// a system-prompt file. Grant validation stays solely in the shared planner.
@@ -695,6 +698,7 @@ export async function runAgentTurn(
 	let spec: TurnProcessSpec;
 	let steeringSocket: string | undefined;
 	let remote: RemoteAgentTarget | undefined;
+	let remotePrompt: string | undefined;
 	if (plan.target.kind === 'remote' && sshConfig) {
 		const plannedRemote = structuredClone(plan.target.remote);
 		// A remote TUI turn runs maestro-p on the remote host instead of `claude`.
@@ -723,6 +727,7 @@ export async function runAgentTurn(
 					promptArgs: provider.promptArgs,
 					noPromptSeparator: provider.noPromptSeparator,
 					querySource: launch.querySource,
+					projectKnowledge: plan.projectKnowledge,
 				},
 				sshConfig,
 				providerId === 'grok'
@@ -739,6 +744,7 @@ export async function runAgentTurn(
 			)
 				return abandon('grok-native-session-refused', 'The Grok SSH target changed during launch.');
 			// The script records the remote agent's pid, so Stop reaches it and not only the ssh client.
+			remotePrompt = wrapped.deliveredPrompt;
 			const recorded = recordRemoteAgent({
 				command: wrapped.command,
 				args: wrapped.args,
@@ -979,7 +985,7 @@ export async function runAgentTurn(
 		})
 	) {
 		const codexPrompt =
-			plan.target.kind === 'local' ? (plan.deliveredPrompt ?? launch.prompt) : launch.prompt;
+			(plan.target.kind === 'local' ? plan.deliveredPrompt : remotePrompt) ?? launch.prompt;
 		if (codexPrompt) {
 			const parsed = parseCodexExecArgs(nativeArgs, plan.cwd);
 			if (parsed.ok) {

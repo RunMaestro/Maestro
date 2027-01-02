@@ -1,3 +1,4 @@
+import { createMockAITab } from '../../../../helpers/mockTab';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook } from '@testing-library/react';
@@ -94,6 +95,23 @@ describe('useAgentUsageListener', () => {
 		// First call carries the tabId, second call carries null (session-level).
 		expect(batched.updateUsage).toHaveBeenNthCalledWith(1, 'sess-1', 'tab-1', usage);
 		expect(batched.updateUsage).toHaveBeenNthCalledWith(2, 'sess-1', null, usage);
+	});
+
+	it("bills a detached turn to the agent and leaves the tab's own reading alone", () => {
+		const tab = createMockAITab({ id: 'tab-1', turnDetached: {} });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1' })],
+		} as any);
+		const batched = makeBatched();
+		renderHook(() =>
+			useAgentUsageListener({ batchedUpdater: batched, contextWarningYellowThreshold: 80 })
+		);
+
+		const usage = { inputTokens: 900, outputTokens: 2, contextWindow: 1_000_000 };
+		handler!('sess-1-ai-tab-1', usage);
+
+		expect(batched.updateUsage.mock.calls).toEqual([['sess-1', null, usage]]);
+		expect(batched.updateContextUsage).not.toHaveBeenCalled();
 	});
 
 	it('skips when session is missing (orphan event)', () => {
@@ -624,4 +642,45 @@ describe('useAgentUsageListener', () => {
 			expect(points[0].percentage).toBe(30);
 		});
 	});
+});
+
+it('uses the captured running provider window after another provider is selected', () => {
+	const tab = createMockAITab({
+		id: 'pin',
+		tabProvider: 'opencode',
+		turnProvider: 'codex',
+		providerSessions: { codex: { agentSessionId: 'running-codex' } },
+	});
+	useSessionStore.setState({
+		sessions: [
+			createMockSession({
+				id: 'sess-1',
+				toolType: 'claude-code',
+				customContextWindow: 200000,
+				aiTabs: [tab],
+				providerOverrides: {
+					codex: { customContextWindow: 100000, contextWindowSource: 'user-edited' },
+				},
+			}),
+		],
+	});
+	const batched = makeBatched();
+	renderHook(() =>
+		useAgentUsageListener({ batchedUpdater: batched, contextWarningYellowThreshold: 80 })
+	);
+	handler!('sess-1-ai-pin', {
+		inputTokens: 10000,
+		outputTokens: 1000,
+		cacheReadInputTokens: 0,
+		cacheCreationInputTokens: 0,
+		totalCostUsd: 0,
+		contextWindow: 100000,
+	});
+	const points = useContextTimelineStore.getState().buffers['sess-1']?.points ?? [];
+	expect(points[0]?.contextWindow).toBe(100000);
+	expect(batched.updateUsage).toHaveBeenCalledWith(
+		'sess-1',
+		'pin',
+		expect.objectContaining({ inputTokens: 10000 })
+	);
 });

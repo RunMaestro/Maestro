@@ -9,15 +9,19 @@
  * Two scopes:
  * - Agent (no `tabId`): Classic Stop and the interrupt shortcut. Every busy tab, every live
  *   `{id}-ai-*` process (forced-parallel siblings and a turn the store records
- *   idle included), the agent's consults, retries and compactions, its pending
+ *   idle included), the agent's consults, retries and turn repairs, its pending
  *   synopsis, and a terminal-mode command.
  * - Tab: one AI tab (or an orphan still draining). Only that tab's process,
- *   retry, compaction, hand-off and consults; the agent's other tabs run on.
+ *   retry, turn repair, hand-off and consults; the agent's other tabs run on.
  *
  * Stop acts on AI turns whatever the input mode is. Terminal tabs are shells
  * (`send-terminal --control C`), and a `!` command has its own card Stop.
  */
 
+import {
+	isTurnStoppedNote,
+	TURN_FORCE_KILLED_NOTE,
+} from '../../shared/maestro-lib/turns/finished-turn';
 import { hostedTargetOf, interruptHostedTurn } from './hostedTurns';
 import type { MirroredStopAnswer } from './peerMirror';
 import {
@@ -34,7 +38,7 @@ import { useSessionStore, selectSessionById, updateSessionWith } from '../stores
 import { useBatchStore } from '../stores/batchStore';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { holdQueue } from './queueHold';
-import { cancelContextCompaction, stopRetriesForAgent } from '../stores/retryStore';
+import { cancelTurnRepair, stopRetriesForAgent } from '../stores/retryStore';
 import { dropMentionHandoffs } from './crossAgentHandoff';
 import { dropStoppedHostStartMentions, settleStoppedHostStartMentions } from './hostedQueuedTurn';
 import { cancelHostedConsults } from '../hooks/agent/useCrossAgentDispatch';
@@ -128,6 +132,8 @@ export interface InterruptTurnOptions {
 	confirmForceKill?: () => boolean;
 }
 
+export { isTurnStoppedNote, TURN_FORCE_KILLED_NOTE };
+
 /** The question the desktop asks before it force-kills a turn that ignored Stop. */
 const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
@@ -200,11 +206,11 @@ export async function interruptTurn(
 	// Ended first and synchronously, before any await, so no retry timer can
 	// resend the stopped prompt while the stop is still running: for a hosted
 	// agent too, whose message kept while its host was down waits on the same
-	// retry. A compaction is part of the turn being stopped: ending it first makes
-	// the kill below read as a cancel, not a failed compaction, and releases the
-	// prompt it held.
+	// retry. A repair (a compaction, a refusal side-step) is part of the turn being
+	// stopped: ending it first makes the kill below read as a cancel, not a failed
+	// repair, and releases the prompt it held.
 	const recoveriesEnded =
-		cancelContextCompaction(sessionId, scopeTabId) + stopRetriesForAgent(sessionId, scopeTabId);
+		cancelTurnRepair(sessionId, scopeTabId) + stopRetriesForAgent(sessionId, scopeTabId);
 
 	// A hosted agent's turns run on its Federation host: Stop goes there. A terminal command is
 	// this machine's own (it runs over SSH from here), so it keeps the local path below.
@@ -437,7 +443,7 @@ export async function interruptTurn(
 			targets.map((id) => window.maestro.process.kill(id))
 		);
 		if (killResults[0].status === 'rejected') throw killResults[0].reason;
-		settle(systemLog('Process forcefully terminated'), true);
+		settle(systemLog(TURN_FORCE_KILLED_NOTE), true);
 		return done(true);
 	} catch (killError: unknown) {
 		logger.error('Failed to kill process:', undefined, killError);

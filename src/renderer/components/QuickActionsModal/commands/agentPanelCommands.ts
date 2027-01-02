@@ -1,5 +1,7 @@
 import type React from 'react';
 import type { Group, RightPanelTab, Session } from '../../../types';
+import { groupWithSettings } from '../../../../shared/types';
+import { getModalActions } from '../../../stores/modalStore';
 import { getAllFolderPaths } from '../../../utils/fileExplorer';
 import { countHiddenGroups } from '../../../utils/sidebarMembership';
 import type { QuickAction, QuickActionMode } from '../types';
@@ -23,6 +25,7 @@ interface BuildAgentPanelCommandsArgs {
 	setMode: (mode: QuickActionMode) => void;
 	resetSelectionToFirst: () => void;
 	moveToGroupShortcut?: QuickAction['shortcut'];
+	groupSettingsShortcut?: QuickAction['shortcut'];
 	ungroupedCollapsed: boolean;
 	setUngroupedCollapsed: (collapsed: boolean) => void;
 	bookmarksCollapsed: boolean;
@@ -53,6 +56,7 @@ export function buildAgentPanelCommands({
 	setMode,
 	resetSelectionToFirst,
 	moveToGroupShortcut,
+	groupSettingsShortcut,
 	ungroupedCollapsed,
 	setUngroupedCollapsed,
 	bookmarksCollapsed,
@@ -79,6 +83,20 @@ export function buildAgentPanelCommands({
 					setRenameGroupModalOpen(true);
 					setQuickActionOpen(false);
 				}
+			},
+		});
+	}
+
+	const settingsGroup = groupWithSettings(activeSession, groups);
+	if (settingsGroup) {
+		commands.push({
+			id: 'groupSettings',
+			label: 'Group Settings',
+			shortcut: groupSettingsShortcut,
+			subtext: `Defaults for new agents in ${settingsGroup.emoji} ${settingsGroup.name}`,
+			action: () => {
+				getModalActions().openGroupSettings(settingsGroup.id);
+				setQuickActionOpen(false);
 			},
 		});
 	}

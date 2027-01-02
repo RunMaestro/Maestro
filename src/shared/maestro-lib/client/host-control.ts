@@ -60,6 +60,8 @@ export interface HostStatusReport {
 	clients: number;
 	work: HostWork;
 	cue: HostCueState;
+	/** The host answers the turns of its Auto Drive agents itself. Absent from a host that predates it. */
+	autoDrive?: boolean;
 	/**
 	 * The host holds the machine awake (`caffeinate` on macOS) while work is in flight. `false` when
 	 * idle, on another platform, or under `host start --no-prevent-sleep`. Absent from a host that

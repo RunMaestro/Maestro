@@ -8,7 +8,10 @@ import {
 	fakeTurnFromRecording,
 	writeFakeTurn,
 } from '../shared/maestro-lib/run/fakeAgent';
-import { createFakeGroupChatProvider } from '../shared/maestro-lib/run/fakeGroupChatProvider';
+import {
+	createFakeGroupChatProvider,
+	type FakeGroupChatProvider,
+} from '../shared/maestro-lib/run/fakeGroupChatProvider';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import type { ClientResult } from '../../shared/maestro-lib/client/types';
 import { runAgentTurn } from '../../shared/maestro-lib/turns/run-agent-turn';
@@ -24,6 +27,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const HEADLESS_T0 = Date.parse('2026-10-04T12:00:00Z');
 export const DEFAULT_BUNDLED_PROMPTS = path.resolve(__dirname, '../../shared/prompts');
 export const ROOT_BUNDLED_PROMPTS = path.resolve(__dirname, '../../prompts');
+
+/** What the fake provider answers a consult or a group chat turn with. */
+export const BACKGROUND_ANSWER = 'The fake answer.';
 
 export function unwrapClientResult<T>(result: ClientResult<T>): T {
 	if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
@@ -52,6 +58,7 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 	let dir = '';
 	let work = '';
 	let recordings: Record<string, string> = {};
+	let backgroundProvider: FakeGroupChatProvider;
 
 	const watchDirectory: WatchDirectory = () => ({ close: () => undefined });
 
@@ -88,11 +95,9 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 			watchDirectory,
 			probeBinary: async () => ({ exists: true, path: '/fake/bin/claude' }),
 			turns: { runAgentTurn: fakeProvider },
-			// A consult runs through the background turns. Without this it starts the real shell to
-			// look for a provider that is not there, seconds each time on a Windows runner.
-			background: {
-				runTurn: createFakeGroupChatProvider(work, () => ({ text: 'The answer.' })).runTurn,
-			},
+			// Consults and group chat turns start through a seam of their own. Left out, they launch the
+			// probe's `/fake/bin/claude` for real, which on Windows starts PowerShell for each one.
+			background: { runTurn: backgroundProvider.runTurn },
 		};
 	}
 
@@ -100,6 +105,7 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), `${options.prefix}-`));
 		work = fs.mkdtempSync(path.join(os.tmpdir(), `${options.prefix}-work-`));
 		recordings = {};
+		backgroundProvider = createFakeGroupChatProvider(work, () => ({ text: BACKGROUND_ANSWER }));
 		for (const [providerId, recordingKey] of Object.entries(recordingSpec)) {
 			if (!recordingKey) continue;
 			recordings[providerId] = writeFakeTurn(
@@ -151,6 +157,18 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 		return started.runtime;
 	}
 
+	/** Start a runtime on the data directory as the last one left it, without reseeding sessions. */
+	async function reopenRuntime(): Promise<MaestroRuntime> {
+		const started = await createMaestroRuntime({
+			dataDir: dir,
+			mode: 'tui',
+			deps: deps(),
+			turns: { bundledPromptsDir },
+		});
+		if (!started.ok) throw new Error(`refused: ${started.refusal.message}`);
+		return started.runtime;
+	}
+
 	function readStoredSessions(): { sessions: any[]; activeSessionId?: string } {
 		return JSON.parse(fs.readFileSync(path.join(dir, 'maestro-sessions.json'), 'utf8'));
 	}
@@ -170,6 +188,7 @@ export function createHeadlessHarness(options: HeadlessHarnessOptions) {
 		deps,
 		seedAgent,
 		startRuntime,
+		reopenRuntime,
 		readStoredSessions,
 	};
 }

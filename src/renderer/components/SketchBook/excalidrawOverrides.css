@@ -1,0 +1,66 @@
+/*
+ * Maestro's overrides of Excalidraw's own UI, loaded with it by
+ * `loadExcalidraw()`. Scoped under `.excalidraw` so nothing leaks into the
+ * rest of the app.
+ */
+
+/* The Help dialog's link row (Documentation, blog, GitHub issues, YouTube):
+ * a sketch is Maestro's surface, so it does not send the user to
+ * Excalidraw's channels. Excalidraw has no prop for this row. */
+.excalidraw .HelpDialog .HelpDialog__header {
+	display: none;
+}
+
+/* Library moves to the footer beside Help (`SketchLibraryTrigger`), so the
+ * top right corner belongs to Collaborate. Excalidraw always renders its
+ * default trigger into that corner and has no prop to place it elsewhere.
+ * Desktop only: the mobile toolbar keeps its own Library button. */
+.excalidraw
+	.layer-ui__wrapper__top-right
+	.sidebar-trigger__label-element:has(> .default-sidebar-trigger) {
+	display: none;
+}
+
+/* Maestro's canvas buttons (`SketchCanvasChrome.tsx`) take Excalidraw's
+ * `sidebar-trigger` styles; these only fill in what a <button> needs that
+ * the Library trigger's <div> did not, and keep the label on one line. */
+.excalidraw .sketch-chrome-button {
+	font-family: var(--ui-font);
+}
+
+.excalidraw .sketch-chrome-button .sidebar-trigger__label {
+	display: block;
+	white-space: nowrap;
+}
+
+/* A live room: icon and label in Excalidraw's own green. */
+.excalidraw .sketch-chrome-button--live {
+	color: var(--icon-green-fill-color);
+}
+
+/* The agent working pill beside Collaborate: a status, not a control. */
+.excalidraw .sketch-chrome-status {
+	cursor: default;
+	color: var(--color-primary);
+}
+
+/* The footer's middle zone, split in three: an empty start, the screening
+ * badge at the center, and Library at the end beside Help. */
+.excalidraw .sketch-chrome-footer {
+	display: grid;
+	grid-template-columns: 1fr auto 1fr;
+	align-items: center;
+	flex: 1;
+}
+
+/* Library's trigger, whatever root element Excalidraw draws it with. */
+.excalidraw .sketch-chrome-footer > :last-child {
+	grid-column: 3;
+	justify-self: end;
+}
+
+.excalidraw .sketch-chrome-badge {
+	grid-column: 2;
+	display: flex;
+	align-items: center;
+}

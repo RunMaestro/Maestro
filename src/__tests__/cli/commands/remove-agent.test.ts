@@ -14,6 +14,8 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 // Mock storage
 vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
+	getSessionById: vi.fn(() => undefined),
+	readGroups: vi.fn(() => []),
 }));
 
 // Mock formatter
@@ -30,7 +32,7 @@ vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
 import { removeAgent } from '../../../cli/commands/remove-agent';
 import { withPeerAgent } from '../../../cli/services/peer-resolver';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { resolveAgentId } from '../../../cli/services/storage';
+import { getSessionById, readGroups, resolveAgentId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('remove-agent command', () => {
@@ -71,6 +73,48 @@ describe('remove-agent command', () => {
 		const parsed = JSON.parse(output);
 		expect(parsed.success).toBe(true);
 		expect(parsed.agentId).toBe('agent-123');
+		expect(parsed.offboarding).toBeUndefined();
+	});
+
+	it("says removal waits on the group's Offboarding instead of claiming it is done", async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('wt-1');
+		vi.mocked(getSessionById).mockReturnValueOnce({
+			id: 'wt-1',
+			name: 'feature-x',
+			groupId: 'g-backend',
+			parentSessionId: 'parent-1',
+		} as never);
+		vi.mocked(readGroups).mockReturnValueOnce([
+			{
+				id: 'g-backend',
+				name: 'BACKEND',
+				emoji: '🛠',
+				collapsed: false,
+				lifecycle: {
+					offboarding: {
+						enabled: true,
+						prompt: 'Tear down',
+						triggers: ['worktree'],
+						timeoutMinutes: 10,
+					},
+				},
+			},
+		]);
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			const mockClient = {
+				sendCommand: vi.fn().mockResolvedValue({ type: 'delete_session_result', success: true }),
+			};
+			return action(mockClient as never);
+		});
+
+		await removeAgent('wt-1', { json: true });
+
+		const parsed = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
+		expect(parsed.offboarding).toEqual({
+			groupId: 'g-backend',
+			groupName: 'BACKEND',
+			timeoutMinutes: 10,
+		});
 	});
 
 	it('should error when agent ID not found', async () => {

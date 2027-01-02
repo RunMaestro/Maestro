@@ -301,6 +301,25 @@ describe('runWatchIteration - thought-based handoff', () => {
 		expect(req.promptText).toContain('count or total');
 	});
 
+	it('notifies the user, and hands nothing off, when Auto Drive answers for the agent', async () => {
+		const notify = vi.fn(async () => {});
+		const { deps, records, requestJudgment } = withHandoff({
+			autoDriveAnswers: ({ agentId }) => agentId === target.agentId,
+			notify,
+		});
+		const { result } = await runWatchIteration(
+			[assistant('Should I name it count or total?')],
+			target,
+			initialWatchState(),
+			deps,
+			{ dryRun: false }
+		);
+		expect(requestJudgment).not.toHaveBeenCalled();
+		expect(result.decision?.action).toBe('escalate');
+		expect(records).toHaveLength(1);
+		expect(notify).toHaveBeenCalledTimes(1);
+	});
+
 	it('uses the profile and escalates normally when memory recall fails', async () => {
 		const { deps, requestJudgment } = withHandoff({
 			resolveContext: async () => {

@@ -31,7 +31,7 @@ The **Safety** tab of the Cue modal shows what the rules found in your saved pip
 The tab has four parts, in this order:
 
 1. **Findings.** Every rule your saved pipelines break, worst first, with the agent and how to fix it. Click the pipeline name to open the Pipeline Graph on the node. **Review** opens the approval dialog for a risk or a critical finding. A finding you approved is not listed.
-2. **Limits.** The preset picker and the numbers the preset sets. The preset is the one setting most people need.
+2. **Limits.** The preset picker, the numbers the preset sets, and which screen GitHub and webhook events go through now. The preset is the one setting most people need.
 3. **Overrides in effect.** The rules you chose to waive, each with a **Revoke** button. **Revert All** revokes them all.
 4. **History.** The audit trail of every decision, folded away. Search it by text or receipt ID.
 
@@ -173,7 +173,7 @@ Revoke an override on the Safety tab (**Revoke**, or **Revert All**), from the C
 ## Who can approve
 
 - **Desktop app and `maestro-cli` on the same computer:** every action.
-- **Browser session (web interface):** can stop a held run, flex a guardrail, and revoke one override. It cannot approve a risk or a critical rule, change the preset, revoke all, or allow or dismiss a SusFactor item. Those buttons show **Copy CLI** with the command to run on the computer.
+- **Browser session (web interface):** can stop a held run, flex a guardrail, and revoke one override. It cannot approve a risk or a critical rule, change the preset, revoke all, or allow or dismiss a stopped event. Those buttons show **Copy CLI** with the command to run on the computer.
 
 ## Permission mode for external events
 
@@ -188,32 +188,95 @@ Each prompt run has a permission mode, set with `permission_mode` on the subscri
 - **Internal triggers** (files, timers, schedules, tasks, agent completions, startup, presence, `cli.trigger`) use `permission_mode` when you set it, and `full` when you do not.
 - **External triggers** (`github.*`, `webhook.received`, plugin events) carry text that someone else wrote. They use the preset's mode when you do not set one: `readonly` on Strict, `standard` on Balanced and Power User. `full` on an external trigger needs your approval once for that subscription. Without it, the run waits for you on the desktop and is blocked on a server.
 
+## Stopped events
+
+The [prompt-injection screen](./maestro-cue-advanced#screening-for-prompt-injection) scores GitHub and webhook text before an agent sees it. An event it stops waits on the Cue **Dashboard**, under **Waiting for you**:
+
+- **Quarantined:** the text scored at or above the threshold.
+- **Held:** nothing could score the text, for example because a model did not load.
+
+Text that you wrote on GitHub is not scored. "You" is the account `gh` is signed in as on this computer (`gh api user`), and Cue decides for each part of the event:
+
+| Text                                            | Scored                                             |
+| ----------------------------------------------- | -------------------------------------------------- |
+| Title, branch, and body of an item you opened   | No                                                 |
+| A new comment that you wrote                    | No                                                 |
+| Somebody else's comment on your item            | Yes                                                |
+| Somebody else's item that you commented on      | Yes, without your comment                          |
+| Labels, and the body of a review                | Yes, because the event does not say who wrote them |
+| Text from a bot, or from an author GitHub hides | Yes. For Greptile and CodeRabbit, see below        |
+| `webhook.received`                              | Yes, because a sender can put any name in the body |
+
+If `gh` is not signed in, or GitHub does not answer, everything is scored. The Activity Log says what was left out. An event that you wrote all of shows **Your own text: not scored**. After you switch accounts with `gh auth switch`, Cue can take 10 minutes to notice.
+
+<Note>
+Your account also covers what your agents post with it. If an agent quotes a contributor's text in a comment, that comment counts as yours. People with write access can edit your text on GitHub, and it still counts as yours.
+</Note>
+
+Comments by Greptile and CodeRabbit are scored, but a score on this computer alone does not stop a run on them. These bots quote code and prompts all day, and the classifiers often flag that. The Activity Log then shows **Review bot comment: a local hit alone does not stop it**. If you turn on the [second opinion](#second-opinion) and it confirms the hit, the run stops, because both bots also quote text that a contributor can write. Three limits apply:
+
+- Cue goes by the account id and type that GitHub gives, not by the name. A person can hold a bot's name.
+- Bot comments are scored apart from the comments of people. A person's comment beside one keeps the full rule, and so do the title, branch, and body.
+- When GitHub does not confirm the account, or the item is not on github.com, the comment is treated like any other.
+
+### Second opinion
+
+The classifiers sometimes flag ordinary text with the highest score, so a higher threshold does not remove the false alarms. With the second opinion on, Cue shows a flagged text to your [System One](./local-models#system-one) engine before it stops the run. The run starts only if the answer is a clear no.
+
+It is off by default, because the flagged text then goes to that engine. Turn on **Second opinion** in Settings > Plugins > Maestro Cue, under **Prompt-Injection Screen**, or run:
+
+```bash
+maestro-cli cue settings set --injection-second-opinion true
+maestro-cli cue settings get     # read it back
+```
+
+| Answer                                                                | What happens                                                             |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Nothing is wrong                                                      | The run starts. The Activity Log shows **Cleared by the second opinion** |
+| It confirms the hit                                                   | The run stops, also on a review bot's comment                            |
+| No answer: System One is off, over its daily budget, or did not reply | The hit stands. A review bot's comment goes ahead                        |
+| Part of the text looked like a secret and was not sent                | The hit stands. A review bot's comment goes ahead                        |
+
+The Activity Log and the card show both scores, or why there is only one.
+
+- **What leaves your computer.** Jev and OpenJev are sent only text from a repository on github.com that GitHub says is public. Cue asks each time. Text from a private repository, a webhook, or a file in your workspace is never sent, so a hit on it stands.
+- **Which engine.** Jev or OpenJev. The local judge gives no calibrated probability, so it cannot clear a hit.
+- **What it costs.** It uses the daily System One budget, and only when a text is flagged.
+- **What it does not do.** It never stops a text the classifiers passed, and it does not look again at events that already wait for you.
+
+While anything waits here, a shield with a count shows with the other icons at the top of the Left Bar, open or collapsed. It stays until you decide on each item or the item is 7 days old, and no notification setting turns it off. Click it to open this list. A stopped event also raises a toast, if you have toasts on.
+
+Each stopped text has one card: why it was stopped, a link to the pull request or issue, and every automation it was held back from. **Read the full text** shows the whole event, new comments first, with hidden characters marked. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue quarantine list` still shows it. **Allow once** runs the event one time, for that automation and that exact text. If one character changes, the text is screened again. **Dismiss** keeps it from running, and **Dismiss All** does so for every automation on the card. From the CLI:
+
+```bash
+maestro-cli cue quarantine list
+maestro-cli cue quarantine allow <subscription-id> <content-hash> --reason "Reviewed by hand" --dispatch
+maestro-cli cue quarantine dismiss <subscription-id> <content-hash>
+maestro-cli cue quarantine status   # which screen is in force now
+```
+
+The **External events** card under **Limits** says which of these applies now: **Screened**, **Held for you**, or **Not screened** (no classifier is installed).
+
 In `standard` mode the provider asks before a tool call its own rules do not allow, and an unattended run has nobody to answer. Claude then refuses the call and carries on. Cue records such a run as **failed** and names the refused tool, so it counts toward [`failure_alert_threshold`](./maestro-cue-configuration#failure_alert_threshold). A call that a deny rule or a hook blocked does not fail the run, and neither does a file write that a `readonly` run refused.
 
 ## SusFactor screening
 
-SusFactor, from 0DIN.ai, scores text from outside (GitHub issue and pull request bodies, comments and reviews, and `webhook.received` bodies) for prompt injection before an agent sees it.
+SusFactor, from 0DIN.ai, is a second, hosted check of the same text. It is off by default. Turn it on with `settings.susfactor_enabled: true` in a project's `cue.yaml`, or with `maestro-cli cue settings set --susfactor-enabled true`. The local screen still runs after it.
 
-**Connect it.** Set `ODIN_API_TOKEN` in the environment. The desktop app also reads the token from the OS credential store (service `ODIN_API_TOKEN`, account = your OS user name). Screening sends the scored text, private repositories included, to `defense.0din.ai`.
+**Connect it.** Set `ODIN_API_TOKEN` in the environment. The desktop app also reads the token from the OS credential store (service `ODIN_API_TOKEN`, account = your OS user name). SusFactor sends the scored text, private repositories included, to `defense.0din.ai`.
 
-**What it does:**
+**What it does when it is on:**
 
 - A score at or above `settings.susfactor_threshold` (default `0.95`) blocks the item. The item goes to quarantine and you get a notice. This always applies, whatever the fail mode.
 - Text longer than `settings.susfactor_max_chars` (default 20,000) is cut before it is scored, and the agent gets only the scored part.
-- When SusFactor is not connected (no token, 0DIN refuses the token, or the service cannot be reached), the event runs unscreened. The log says so, and the run's event data carries `susfactorUnscreened` with the reason. A managed policy that requires the scan blocks the event instead.
+- When SusFactor is not connected (no token, 0DIN refuses the token, or the service cannot be reached), the event goes on without a SusFactor verdict. The log says so, and the run's event data carries `susfactorUnscreened` with the reason. A managed policy that requires the scan blocks the event instead.
 - When SusFactor is connected but gives no usable score, `settings.susfactor_fail_mode` decides: `closed` blocks the item, `escalate` holds it (a server blocks it), and `open` lets it run with a loud warning. The default comes from the preset.
 
 With `escalate`, a GitHub item needs nothing from you: Cue checks it again at the next poll and runs it when it has a score. A webhook delivery is held for you, because its sender does not send it again.
 
-**Held texts.** The Dashboard shows one card for each held text: its score, a link to the pull request or issue, the text itself (new comments first, hidden characters marked), and every automation it was held back from. **Allow once** runs it one time for that automation and that exact text. **Dismiss** keeps it blocked, and **Dismiss All** does so for every automation on the card. A text you do not answer leaves the Dashboard after 7 days and stays blocked; `cue susfactor list` still shows it. From the CLI:
+An item SusFactor blocks waits with the other [stopped events](#stopped-events).
 
-```bash
-maestro-cli cue susfactor list
-maestro-cli cue susfactor allow <subscription-id> <content-hash> --reason "Reviewed by hand" --dispatch
-maestro-cli cue susfactor dismiss <subscription-id> <content-hash>
-```
-
-Set `settings.susfactor_enabled: false` to turn screening off for a project. Lowering `susfactor_threshold` below about 0.9 starts to block ordinary security text.
+Lowering `susfactor_threshold` below about 0.9 starts to block ordinary security text.
 
 ## Bundles
 
@@ -271,14 +334,14 @@ With the desktop app running, these commands go through the app. With the app cl
 
 ## Troubleshooting
 
-| What you see                                      | Why                                                                                            | What to do                                                                                        |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Save is off, "Hard Floor (blocks save)"           | A value is out of range or a rule cannot be waived                                             | Use **Jump** and the safe fix, or change the value                                                |
-| A consent dialog opens on Save                    | The file has a risk or a critical rule                                                         | Approve with a scope, or apply the safe fix                                                       |
-| A run waits for you                               | Its job needs full access, or a webhook got no injection verdict                               | Allow it or keep it blocked on the Dashboard                                                      |
-| A run stays in the queue                          | A limit holds it (runs per hour, daily spend, or failures in a row)                            | Nothing; it starts by itself. To run more, raise the limit                                        |
-| A subscription stops running after failures       | The failure limit holds it for 15 minutes                                                      | Fix the cause, then use **Run Now**; a successful run resets it                                   |
-| A GitHub or webhook event never reaches the agent | SusFactor held it, or gives no score                                                           | Check the Dashboard or `cue susfactor list`; allow once or dismiss. The log names a missing score |
-| A server run is blocked, never held               | Headless hosts block instead of asking                                                         | Grant the override first with `cue policy waive --data-dir <dir>`                                 |
-| A CLI command exits `6`                           | A safety rule refused it                                                                       | Read the rule in the output; add `--acknowledge-risk` or `--override`, or change the config       |
-| An approval stopped working                       | The subscription changed, the override expired, or a new managed policy revision was installed | Approve the new version                                                                           |
+| What you see                                      | Why                                                                                            | What to do                                                                                         |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Save is off, "Hard Floor (blocks save)"           | A value is out of range or a rule cannot be waived                                             | Use **Jump** and the safe fix, or change the value                                                 |
+| A consent dialog opens on Save                    | The file has a risk or a critical rule                                                         | Approve with a scope, or apply the safe fix                                                        |
+| A run waits for you                               | Its job needs full access, or a webhook got no injection verdict                               | Allow it or keep it blocked on the Dashboard                                                       |
+| A run stays in the queue                          | A limit holds it (runs per hour, daily spend, or failures in a row)                            | Nothing; it starts by itself. To run more, raise the limit                                         |
+| A subscription stops running after failures       | The failure limit holds it for 15 minutes                                                      | Fix the cause, then use **Run Now**; a successful run resets it                                    |
+| A GitHub or webhook event never reaches the agent | The prompt-injection screen or SusFactor stopped it, or SusFactor gives no score               | Check the Dashboard or `cue quarantine list`; allow once or dismiss. The log names a missing score |
+| A server run is blocked, never held               | Headless hosts block instead of asking                                                         | Grant the override first with `cue policy waive --data-dir <dir>`                                  |
+| A CLI command exits `6`                           | A safety rule refused it                                                                       | Read the rule in the output; add `--acknowledge-risk` or `--override`, or change the config        |
+| An approval stopped working                       | The subscription changed, the override expired, or a new managed policy revision was installed | Approve the new version                                                                            |

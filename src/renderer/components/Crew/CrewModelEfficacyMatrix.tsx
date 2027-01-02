@@ -436,12 +436,12 @@ export function CrewModelEfficacyMatrix({
 							{
 								value: 'heatmap',
 								label: 'Heatmap',
-								icon: <Grid3X3 className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: Grid3X3,
 							},
 							{
 								value: 'table',
 								label: 'Table',
-								icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
+								icon: Table2,
 							},
 						]}
 					/>

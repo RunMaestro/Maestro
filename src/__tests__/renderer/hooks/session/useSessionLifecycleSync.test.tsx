@@ -1,6 +1,7 @@
 import { resumeDeferredProviderTranslations } from '../../../../renderer/services/providerTranslation';
 vi.mock('../../../../renderer/services/providerTranslation', () => ({
 	resumeDeferredProviderTranslations: vi.fn(),
+	settleInterruptedProviderTranslations: vi.fn(),
 }));
 /**
  * Tests for useSessionLifecycleSync.

@@ -185,7 +185,7 @@ describe('Codex skill discovery protocol', () => {
 		reply = false;
 		const result = discoverCodexSkills('codex', cwd, {});
 		finish({} as TurnExit);
-		await expect(result).rejects.toThrow('Codex skill discovery exited');
+		await expect(result).rejects.toThrow('codex-skill-discovery exited');
 		expect(terminate).toHaveBeenCalledOnce();
 	});
 });

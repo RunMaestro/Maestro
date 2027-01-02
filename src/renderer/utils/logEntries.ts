@@ -20,61 +20,16 @@
  * agent text got concatenated into a command card's terminal output because the
  * card was the newest `stdout` entry when the next chunk arrived.
  *
- * So the rule lives here, once, expressed positively. Adding a new card kind
+ * So the rule lives once, expressed positively, in `maestro-lib/turns/finished-turn.ts`. Adding a new card kind
  * means adding its marker to `isSelfContainedCard` and every coalescing site is
  * correct by construction - rather than each site growing its own exclusion.
  */
 
 import { isClaudeLimitNotice } from '../../shared/agentErrorPatterns';
+import { isAnswerEntry, isSelfContainedCard } from '../../shared/maestro-lib/turns/finished-turn';
 import type { LogEntry } from '../types';
 
-/**
- * True when the entry is a self-contained card rather than an open stream.
- *
- * ADD NEW CARD MARKERS HERE. If a new `LogEntry` field means "this entry is a
- * widget with its own body", list it below, or streamed output will start
- * getting appended to it wherever coalescing happens.
- */
-export function isSelfContainedCard(entry: LogEntry): boolean {
-	return Boolean(
-		// `!` command output card - text owned by services/shellCommand.ts
-		entry.shellCommand ||
-		// Agent Resilience outage card - driven by retryStore
-		entry.retryOutageId ||
-		// "Create new session from prior context" prompt
-		entry.recoveryAction ||
-		// Custom AI command chip on a user message
-		entry.aiCommand ||
-		// "Back from snooze" marker - text owned by utils/snoozeHelpers.ts
-		entry.snoozeReturn ||
-		// Agent-to-agent hand-off pill - owned by services/agentDelegation.ts
-		entry.delegation ||
-		// Automatic context compaction pill - owned by services/contextCompaction.ts
-		entry.contextCompaction ||
-		// Tool call card / hidden-progress placeholder
-		entry.metadata?.hiddenProgress ||
-		entry.metadata?.toolState ||
-		// Claude's plan-limit banner. Unlike every other kind above, this one has
-		// no marker field to key off: Claude forwards the banner as ordinary
-		// assistant output on the `result` envelope, AFTER the synthetic
-		// `assistant` message before it already raised the failure that started
-		// the retry. So the transcript holds a plain `stdout` entry whose entire
-		// body is the notice, sitting right under the outage card that says the
-		// same thing.
-		//
-		// It is a standalone notice, never the head of a reply, and the answer the
-		// retry eventually produces lands as the NEXT `stdout` entry - half an
-		// hour later, but still the next one in the same response group. Without
-		// this the transcript renders that answer with "You've hit your session
-		// limit - resets ..." glued to its front. Recognizing the text rather than
-		// a marker also fixes transcripts already on disk.
-		//
-		// Anchored and length-capped by isClaudeLimitNotice, so an agent
-		// *discussing* limits (which Maestro's own agents do constantly) carries
-		// surrounding prose and does not match.
-		isClaudeLimitNotice(entry.text)
-	);
-}
+export { isAnswerEntry, isSelfContainedCard };
 
 /**
  * The failure an Agent Resilience outage recovered from, as `dropRecoveredOutageNotices`

@@ -48,6 +48,8 @@ export const NowPlayingIndicator = memo(function NowPlayingIndicator({
 	const playing = useMediaPlaybackStore((s) => s.playing);
 	const restore = useMediaPlaybackStore((s) => s.restore);
 	const requestToggle = useMediaPlaybackStore((s) => s.requestToggle);
+	// Click handlers must call these without the event: desktop replicas forward
+	// every argument over IPC, which cannot serialize a React event.
 
 	if (!minimized || !active) return null;
 
@@ -55,43 +57,31 @@ export const NowPlayingIndicator = memo(function NowPlayingIndicator({
 	// read as the minimized player rather than as unrelated header icons that
 	// happen to sit together.
 	//
-	// This pill is the header row's shrink target of last resort. The row
-	// neither wraps nor scrolls, so something has to yield, and the filename
-	// inside is the only thing here that can be clipped without reading as a
-	// bug: a truncated filename is ordinary, a truncated brand is not. The
-	// wordmark drops out whole instead (see SessionList's width gate), so it is
-	// no longer available to squeeze.
-	//
-	// The filename is the ONLY thing that yields. The pill used to be
-	// `min-w-0 overflow-hidden`, which let a squeezed header band shrink it past
-	// its own transport and clip the restore button in half. Now the pill keeps
-	// its automatic minimum (no overflow clip, no `min-w-0`), and that minimum is
-	// exactly the transport: the toggle is a grid whose label track is
-	// `minmax(0, max-content)`, so the label contributes nothing to the pill's
-	// min-content while still taking its natural width when there is room. The
-	// hover backgrounds carry their own corner radius, since without the clip on
-	// the pill they would otherwise square off its rounded ends.
+	// The pill never shrinks. The Left Bar header drops the filename whole when
+	// the row is out of room (`useSidebarHeaderForm`), and the transport stays at
+	// every width. Nothing clips the pill, so its hover backgrounds carry their
+	// own corner radius.
 	return (
 		<div
 			data-testid="now-playing-indicator"
-			className="flex items-stretch rounded border"
+			className="flex items-stretch shrink-0 rounded border"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<button
 				type="button"
 				data-testid="now-playing-toggle"
-				onClick={requestToggle}
-				className={`items-center gap-1 rounded-l-[3px] text-2xs font-bold transition-colors hover:bg-white/10 ${
-					compact
-						? 'flex justify-center px-2 py-1'
-						: 'grid grid-cols-[auto_minmax(0,max-content)] pl-2 pr-2 py-0.5'
+				onClick={() => requestToggle()}
+				className={`flex items-center justify-center gap-1 rounded-l-[3px] px-2 text-2xs font-bold transition-colors hover:bg-white/10 ${
+					compact ? 'py-1' : 'py-0.5'
 				}`}
 				style={{ color: playing ? theme.colors.accent : theme.colors.textDim }}
 				title={`${active.name} - click to ${playing ? 'pause' : 'play'}`}
 				aria-label={playing ? `Pause ${active.name}` : `Play ${active.name}`}
 			>
 				{playing ? <Pause className="w-3 h-3 shrink-0" /> : <Play className="w-3 h-3 shrink-0" />}
-				{!compact && <span className="max-w-[7rem] truncate font-normal">{active.name}</span>}
+				{!compact && (
+					<span className="max-w-[7rem] shrink-0 truncate font-normal">{active.name}</span>
+				)}
 			</button>
 
 			{/* The divider is what makes the pill read as two controls rather than
@@ -105,7 +95,7 @@ export const NowPlayingIndicator = memo(function NowPlayingIndicator({
 			<button
 				type="button"
 				data-testid="now-playing-restore"
-				onClick={restore}
+				onClick={() => restore()}
 				className="flex items-center justify-center shrink-0 px-2 rounded-r-[3px] transition-colors hover:bg-white/10"
 				style={{ color: theme.colors.textDim }}
 				title="Show the media player"

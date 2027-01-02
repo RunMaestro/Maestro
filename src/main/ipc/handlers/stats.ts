@@ -15,9 +15,16 @@ import { isStatsCollectionEnabled } from '../../stats/utils';
 import {
 	getDelegationByDay,
 	getDelegationTotals,
+	getRefusalStats,
 	getSeasonReview,
 } from '../../stats/usage-dashboard-reads';
 import type { SeasonReviewStats } from '../../../shared/seasonReview';
+import { setRefusalRecordedListener } from '../../stats/record-refusal';
+import {
+	cancelRefusalImport,
+	getRefusalImport,
+	startRefusalImport,
+} from '../../stats/refusal-import';
 import { flushQueryEventsSync, setQueryEventsFlushListener } from '../../stats/query-events-buffer';
 import { recordQueryEvent } from '../../stats/record-query';
 import type {
@@ -25,6 +32,8 @@ import type {
 	AutoRunSession,
 	AutoRunTask,
 	SessionLifecycleEvent,
+	AutoDriveEvent,
+	RefusalOutcome,
 	ResilienceEvent,
 	WizardRun,
 	PianolaEvent,
@@ -38,6 +47,7 @@ import type { DelegationDay, DelegationTotals } from '../../../shared/delegation
 import type { AgentTypeTokenTotals } from '../../../shared/leaderboardActivity';
 import type { TokenUsageQuery } from '../../../shared/tokenUsage';
 import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
+import { readModelUsage } from '../../local-models/model-usage';
 import {
 	STATS_INDEXING_CHANNEL,
 	getStatsIndexingState,
@@ -90,6 +100,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	// Query events are buffered, so the update is announced when the batch is
 	// committed: a dashboard that refetches on the event then reads the new rows.
 	setQueryEventsFlushListener(() => broadcastStatsUpdate(safeSend, 'query_events'));
+	setRefusalRecordedListener(() => broadcastStatsUpdate(safeSend, 'refusals'));
 
 	app.on('before-quit', () => {
 		try {
@@ -259,6 +270,25 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	});
 
 	registerStatsWrite({
+		channel: 'stats:record-auto-drive',
+		op: 'recordAutoDrive',
+		table: 'auto_drive',
+		disabledLabel: 'Auto Drive event',
+		run: (db, event: AutoDriveEvent) => db.recordAutoDriveEvent(event),
+	});
+
+	// The refusal itself is written in main when its turn ends; only the renderer
+	// that asks the message again knows what came of that.
+	registerStatsWrite({
+		channel: 'stats:set-refusal-outcome',
+		op: 'setRefusalOutcome',
+		table: 'refusals',
+		requireReady: true,
+		skipResult: false,
+		run: (db, id: string, outcome: RefusalOutcome) => db.setRefusalOutcome(id, outcome),
+	});
+
+	registerStatsWrite({
 		channel: 'stats:record-wizard-run',
 		op: 'recordWizardRun',
 		table: 'wizard_runs',
@@ -316,6 +346,11 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	registerStatsRead('stats:get-aggregation', 'getAggregation', (range: StatsTimeRange) =>
 		getStatsDB().getAggregatedStats(range)
 	);
+	// What every model other than a provider's own did in a range: the Models
+	// tab's one read, and the same record `maestro-cli stats models` prints.
+	registerStatsRead('stats:get-model-usage', 'getModelUsage', (range?: StatsTimeRange) =>
+		readModelUsage(range)
+	);
 	// Lifetime token totals per provider, over every recorded turn. The same
 	// rows the leaderboard submits; the share card's Total Tokens reads them.
 	registerStatsRead(
@@ -371,6 +406,18 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	registerStatsRead('stats:get-resilience', 'getResilience', (range: StatsTimeRange) =>
 		getStatsDB().getResilienceEvents(range)
 	);
+	registerStatsRead('stats:get-auto-drive', 'getAutoDrive', (range: StatsTimeRange) =>
+		getStatsDB().getAutoDriveEvents(range)
+	);
+	registerStatsRead('stats:get-refusals', 'getRefusals', (range: StatsTimeRange) =>
+		getRefusalStats(range)
+	);
+	// Past refusals, read from the transcripts. A person starts it; nothing else does.
+	registerStatsRead('stats:start-refusal-import', 'startRefusalImport', (days: number) =>
+		startRefusalImport(days, settingsStore)
+	);
+	registerStatsRead('stats:get-refusal-import', 'getRefusalImport', getRefusalImport);
+	registerStatsRead('stats:cancel-refusal-import', 'cancelRefusalImport', cancelRefusalImport);
 	registerStatsRead('stats:get-wizard-runs', 'getWizardRuns', (range: StatsTimeRange) =>
 		getStatsDB().getWizardRuns(range)
 	);

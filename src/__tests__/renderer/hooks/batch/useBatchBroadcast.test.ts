@@ -42,6 +42,7 @@ describe('useBatchBroadcast', () => {
 					startTime: 1_700_000_000_000,
 					loopEnabled: true,
 					loopIteration: 2,
+					currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
 				})
 			);
 		});
@@ -58,6 +59,7 @@ describe('useBatchBroadcast', () => {
 				startTime: 1_700_000_000_000,
 				loopEnabled: true,
 				loopIteration: 2,
+				currentTurn: { model: 'claude-opus-5-6', effort: 'high' },
 			})
 		);
 	});

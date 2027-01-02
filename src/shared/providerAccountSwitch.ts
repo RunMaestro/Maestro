@@ -104,7 +104,7 @@ export function accountSwitchBlocker(input: {
 	toolType: string;
 	env: Record<string, string>;
 	agentName: string;
-	/** True when the agent runs over SSH. */
+	/** True when the agent's turns run on another machine: over SSH, or on its Federation host. */
 	remote: boolean;
 }): string | null {
 	const { toolType, env, agentName } = input;
@@ -113,7 +113,7 @@ export function accountSwitchBlocker(input: {
 		return `${getAgentDisplayName(toolType)} keeps a single credential store, so there is no other account to switch ${agentName} to.`;
 	}
 	if (input.remote) {
-		return `${agentName} runs over SSH. Its accounts live on the remote host, which Maestro cannot list from here.`;
+		return `${agentName} runs on another machine (over SSH or on a Federation host). Its accounts live there, and Maestro cannot list them from here.`;
 	}
 	return credentialKindBlocksSwitch(classifyCredentialKind(toolType, env), agentName);
 }

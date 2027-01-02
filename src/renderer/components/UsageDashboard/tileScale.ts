@@ -1,7 +1,7 @@
 /**
  * Tile zoom for the Usage Dashboard's card grids.
  *
- * Both grids are `auto-fill` grids over a minimum column width, so the one
+ * Both zoomable grids are `auto-fill` grids over a minimum column width, so the one
  * number that decides how big a tile is - and therefore how much of an agent
  * name survives - is that floor. The scale multiplies it: `+` widens the tiles
  * and drops a column, `-` narrows them and gains one, `0` returns to the
@@ -52,7 +52,12 @@ export const AGENT_TILE_MIN_WIDTH = 260;
 export const GROUP_TILE_MIN_WIDTH = 440;
 
 /**
- * `grid-template-columns` for an auto-fill tile grid at the given zoom.
+ * `grid-template-columns` for a tile grid at the given zoom.
+ *
+ * `repeat` decides what happens to columns no tile fills. `auto-fill` (the
+ * default) keeps them, so a tile stays the same width however many there are.
+ * That is what a zoomable or filtered grid needs. `auto-fit` collapses them, so
+ * a short row of tiles shares the full width. Both wrap at the same floor.
  *
  * The floor is `min(<floor>, 100%)`, never the bare floor: `minmax(440px, 1fr)`
  * in a container narrower than 440px produces a 440px column that overflows,
@@ -60,6 +65,10 @@ export const GROUP_TILE_MIN_WIDTH = 440;
  * tab into a horizontal scroll. `min(...)` lets the single column collapse to
  * the container instead, and changes nothing at any width that can hold a tile.
  */
-export function tileGridColumns(minWidth: number, scale: number): string {
-	return `repeat(auto-fill, minmax(min(${Math.round(minWidth * scale)}px, 100%), 1fr))`;
+export function tileGridColumns(
+	minWidth: number,
+	scale: number,
+	{ repeat = 'auto-fill' }: { repeat?: 'auto-fill' | 'auto-fit' } = {}
+): string {
+	return `repeat(${repeat}, minmax(min(${Math.round(minWidth * scale)}px, 100%), 1fr))`;
 }

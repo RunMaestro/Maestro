@@ -3,7 +3,7 @@ import { QUOTA_SOURCES } from '../../quota/quotaSources';
 
 /**
  * Samples plan quota once per open for every source in `QUOTA_SOURCES` with no
- * usable reading, so the Provider Usage tab and its groups can appear.
+ * usable reading, so the Providers tab and its groups can appear.
  */
 export function useQuotaTabDiscovery(isOpen: boolean, usageStatsTabEnabled: boolean): void {
 	const quotaSampledForOpenRef = useRef(false);

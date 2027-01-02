@@ -6,9 +6,13 @@
  */
 
 import { lazy, Suspense } from 'react';
+import { RELAY_PLUGIN_ID } from '../../../../../shared/plugins/relay-identity';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import { CoworkingSetup } from '../../CoworkingSetup';
+import { ACappellaSettingsBody } from '../../ACappella';
+import { useSettingsStore } from '../../../../stores/settingsStore';
+import { ENCORE_SETTINGS } from '../../searchableSettingsEncore';
 import {
 	ComputerHistorySection,
 	CueSettingsSection,
@@ -18,6 +22,8 @@ import {
 	OmpWorkbenchSection,
 	PianolaSection,
 	QuickChatSection,
+	RelaySection,
+	SketchBookSection,
 	SymphonyRegistrySection,
 	ThroughputGaugeSection,
 	UsageStatsSection,
@@ -63,6 +69,21 @@ function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
 }
 
 /**
+ * A Cappella's whole configuration is one body. It renders while the feature is
+ * off too: the Models page's reclaim-disk offer exists for the moment after A
+ * Cappella is switched off. The search still shows it inline only while on.
+ */
+function ACappella({ theme }: SettingsSectionProps) {
+	const enabled = useSettingsStore((s) => s.encoreFeatures.aCappella === true);
+	return <ACappellaSettingsBody theme={theme} enabled={enabled} />;
+}
+
+/** Every A Cappella search entry: the one body above renders them all. */
+const A_CAPPELLA_SETTING_IDS = ENCORE_SETTINGS.map((setting) => setting.id).filter(
+	(id) => id === 'encore-a-cappella' || id.startsWith('encore-a-cappella-')
+);
+
+/**
  * Features absent from this list have no inline config - the detail pane falls
  * back to their own affordance.
  */
@@ -72,7 +93,13 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 	encoreSection('symphony', ['encore-symphony'], SymphonyRegistrySection),
 	encoreSection(
 		'maestroCue',
-		['encore-cue', 'encore-cue-safety', 'encore-cue-command-lane'],
+		[
+			'encore-cue',
+			'encore-cue-safety',
+			'encore-cue-command-lane',
+			'encore-cue-second-opinion',
+			'encore-cue-save-battery',
+		],
 		CueSettingsSection
 	),
 	encoreSection(
@@ -96,6 +123,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		Coworking
 	),
 	encoreSection('computerHistory', ['encore-computer-history'], ComputerHistorySection),
+	encoreSection('sketchBook', ['encore-sketch-book'], SketchBookSection),
 	encoreSection('maestroRun', ['encore-maestro-run'], MaestroRunSection),
 	encoreSection(
 		'quickChat',
@@ -152,4 +180,21 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		],
 		OmpWorkbenchSection
 	),
+	encoreSection('aCappella', A_CAPPELLA_SETTING_IDS, ACappella),
+];
+
+export interface PluginSettingsSectionDef extends SettingsSectionDef {
+	/** The installed plugin whose details pane shows this section. */
+	pluginId: string;
+}
+
+/** Settings Maestro itself owns for one installed plugin, shown on that plugin's page. */
+export const PLUGIN_SECTIONS: readonly PluginSettingsSectionDef[] = [
+	{
+		key: 'relay',
+		pluginId: RELAY_PLUGIN_ID,
+		settingIds: ['general-relay-archive'],
+		Component: RelaySection,
+		isAvailable: (settings) => Boolean(settings.encoreFeatures.plugins),
+	},
 ];

@@ -675,13 +675,14 @@ Closing the main window takes the same path first: its `close` event calls `quit
 
 The `performCleanup()` function runs synchronously from `before-quit` (async operations are fire-and-forget):
 
-1. **Stop history manager watcher** - `historyManager.stopWatching()`
-2. **Stop CLI activity watcher** - `cliWatcher.stop()`
-3. **Clean up grooming sessions** - Kill any active context merge/transfer operations
-4. **Kill all processes** - `processManager.killAll()`
-5. **Stop tunnel** - `tunnelManager.stop()` (fire and forget)
-6. **Stop web server** - `webServer.stop()` (fire and forget)
-7. **Close stats database** - `closeStatsDB()` (synchronous)
+1. **Take Sketch Book rooms offline** - `notifySketchRoomsQuitting()` pushes `sketch:presence {online:false}`; each window sends `bot.presence {online:false}` and closes its room sockets (`src/main/sketch/sketch-presence.ts`)
+2. **Stop history manager watcher** - `historyManager.stopWatching()`
+3. **Stop CLI activity watcher** - `cliWatcher.stop()`
+4. **Clean up grooming sessions** - Kill any active context merge/transfer operations
+5. **Kill all processes** - `processManager.killAll()`
+6. **Stop tunnel** - `tunnelManager.stop()` (fire and forget)
+7. **Stop web server** - `webServer.stop()` (fire and forget)
+8. **Close stats database** - `closeStatsDB()` (synchronous)
 
 Before cleanup, the quit also starts `flushPendingRemoteWrites` (`flushRemoteCopyWriteBack()`): it tries to send each change saved in an opened remote copy that has not reached the remote yet. Those writes go over SSH and cannot land synchronously, so the hard exit waits for them, at most `REMOTE_WRITE_FLUSH_MAX_MS` (5 s); a re-entrant `before-quit` is held behind the same wait. A Windows or Linux update install, which keeps the graceful teardown, is held the same way: `before-quit` is prevented until the writes settle (same bound), then `app.quit()` runs again and the `cleanupStarted` guard lets it through (the installer was already spawned by `quitAndInstall()` and only waits for the process to exit). A change can still stay unsent: a copy that stopped saving back (a conflict, the size cap, a failed watcher), a failed write, or the 5 s bound running out. When the bound runs out, the quit logs the copies whose change is not on the remote (`listPendingRemoteWrites`, `pendingRemoteCopyWrites()`): a save still waiting out its debounce or being sent, a copy whose last send failed, a copy whose save grew past the size cap, and a copy saved again after it stopped saving back. A copy stopped at a conflict and not saved since is not listed: its change was kept beside it and the user was told where. Sentry gets a message with the count only, and the hard exit waits for it to be sent, at most `REMOTE_WRITE_REPORT_MAX_MS` (1 s). Such a change stays in the copy on this computer, and the next Open of that file keeps it beside the fetched copy, even after a restart.
 
@@ -790,9 +791,9 @@ Use this checklist any time Electron jumps majors (it last did so for the 28 →
 - [ ] Watch Sentry for any new top-N renderer crash signature attributable to the new Electron major
 - [ ] Watch for new `node-pty` / `better-sqlite3` loader errors in user logs (would indicate `electron-rebuild` shipped wrong artifacts in the packaged build)
 
-## Commonly-reimplemented functions: main process stores, persistence, and platform
+## Commonly-reimplemented functions: main-process stores, persistence, and platform
 
-These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md).
 
 #### Main process: stores, persistence, platform
 
@@ -823,6 +824,7 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **Context and grouping on Sentry events:** `v8OomFingerprint()` in `src/shared/sentryGrouping.ts`; `sentryUserForInstallation()`, `workContextTags()`, `agentInventoryTags()` in `src/shared/sentryContext.ts`; `setSentryScopeTags()`, `noteSentryWorkReasons()`, `noteSentryAgentInventory()` in `src/main/utils/sentry.ts`
 - **Sealing a file with the key the OS holds for the app:** `safeStorageSeal(safeStorage)`, `obscuringSeal()`, `SealProvider`, `SafeStorageLike` in `src/main/utils/safe-storage-seal.ts`
 - **Proving a sealed file is the newest one (rollback and deletion):** `createKeyringAnchor(service, account)`, `AnchorStore`, `keyringAnchor()`, `noAnchor()` in `src/main/utils/keyring-anchor.ts`
+- **A per-device state file that holds a secret:** `createPrivateStateFile()`, `sealSecret()`, `unsealSecret()`, `isStoredSecret()`, `SealedSecretError` in `src/main/utils/sealed-state-file.ts`; `SecretStorage`, `describeSecretStorage()` in `src/shared/secretStorage.ts`
 - **Writing a Claude session's origin record:** `setClaudeSessionOrigin()`, `mergeClaudeSessionOrigin()` in `src/main/storage/claude-session-origins.ts`
 - **Starring or unstarring a session from the renderer:** `persistSessionStarred(ref, starred)`, `persistTabStarred()` in `src/renderer/utils/starredSessions.ts`
 - **Which store holds a provider session's origin record:** `sessionOriginStoreFor()` in `src/shared/sessionOriginStore.ts`
@@ -833,10 +835,11 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **A `--since` / `--until` time the user typed (`30m`, `2h`, `1w`, ISO, epoch):** `parseTimeInput()`, `parseDurationInput()` in `src/shared/timeInput.ts`
 - **Serializing async work on one entity:** `createKeyedWriteQueue()` in `src/shared/keyedWriteQueue.ts` (main imports it via `src/main/utils/atomic-json-store.ts`)
 - **Capping stored tool output:** `compactToolOutput()`, `compactToolInput()`, `compactSessionToolOutputs()`, `compactLogToolOutputs()` in `src/shared/toolOutput.ts`
+- **Capping a stored AI tab transcript (a document chat keeps all of it):** `trimPersistedTabLogs(tab, logs)`, over `trimPersistedLogs()` in `src/shared/deferredSessionContent.ts`
 - **Turning Live mode (the web interface) or Remote Control (its tunnel) on or off:** `getLiveModeController()`, `createLiveModeController()` in `src/main/web-server/live-mode.ts`; wire types in `src/shared/liveMode.ts`
 - **Whether a new quick tunnel's address works yet:** `waitForTunnelAddress(origin, { onPending, isCancelled })` in `src/main/web-server/tunnel-address.ts`
 - **Asking a renderer window a question from main (request, reply, timeout):** `requestFromRenderer(win, channel, { fallback, parse, timeoutMs, args })` in `src/main/web-server/callbacks/remoteRequest.ts`
-- **HTTP request from the main process:** `fetchWithTimeout()`, `fetchWithBodyTimeout()`, `isFetchTimeoutError()`, `isFetchUnreachableError()` in `src/main/utils/fetchWithTimeout.ts` (never a bare `fetch()`)
+- **The delivery receipt of a remote command (claim, outcome, handover):** `requestRemoteCommandReceipt(win, args, { outcomeTimeoutMs })` in `src/main/web-server/callbacks/remoteCommandReceipt.ts`; `RemoteCommandReceipt`, `parseRemoteCommandReceipt()` in `src/shared/remoteCommandReceipt.ts`
 - **Sampling the main process's runtime to disk (opt-in, macOS):** `startMainRuntimeDiagnostics()` in `src/main/utils/main-runtime-diagnostics.ts`
 - **Async results cached by key for a window (in-flight shared, failures dropped):** `createTtlPromiseCache(ttlMs, keep?, { failureTtlMs }?)` in `src/main/utils/ttl-promise-cache.ts`
 - **A git query the UI polls in the background:** `execGitReadOnly()`, `isGitTimeout()`, `READ_ONLY_GIT_TIMEOUT_MS` in `src/main/utils/remote-git.ts`
@@ -844,9 +847,8 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 - **SSH remote lookup:** `getSshRemoteById()` in `src/main/stores/getters.ts`
 - **CPU and memory of a managed process, descendants included:** `sampleProcessUsage(pids)` in `src/main/process-manager/utils/processUsage.ts`
 - **Yielding to the event loop during long main-process work:** `yieldToEventLoop()` in `src/main/utils/concurrency.ts`
-- **Starting a worker thread or a Node child process from main (heap caps, the shared 4 GB cage):** `startWorkerThread()`, `forkNodeChild()` in `src/main/utils/worker-isolation.ts` (never a bare `new Worker()`)
 - **Capping how many async tasks run at once (a semaphore):** `ConcurrencyLimiter`, `mapWithConcurrency()`, `createSingleFlight()` in `src/main/utils/concurrency.ts`
-- **Platform detection:** `isWindows()`, `isMacOS()`, `isLinux()` in `src/shared/platformDetection.ts`; renderer-only `isWindowsPlatform()` and siblings in `src/renderer/utils/platformUtils.ts` (never `process.platform` in the renderer)
+- **Starting a worker thread or a Node child process from main (heap caps, the shared 4 GB cage):** `startWorkerThread()`, `forkNodeChild()` in `src/main/utils/worker-isolation.ts` (never a bare `new Worker()`)
 - **Whether the browser drawing the page is WebKit (Safari, every iOS browser):** `isWebKitEngine()` in `src/renderer/utils/platformUtils.ts`
 - **AppImage executable path:** `resolveAppImagePath()` in `src/main/utils/app-image.ts`
 - **Maestro protocol URL check (argv filtering and cold-start deep links):** `isMaestroDeepLinkUrl()`, `redactDeepLinkUrl()` in `src/shared/deep-link-urls.ts`

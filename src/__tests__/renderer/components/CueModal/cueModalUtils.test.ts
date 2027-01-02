@@ -3,8 +3,25 @@ import {
 	agentCueState,
 	agentRunNowPlan,
 	cleanStderrForDisplay,
+	pipelineHealthColors,
 } from '../../../../renderer/components/CueModal/cueModalUtils';
+import { AA_CONTRAST, contrastRatio } from '../../../../shared/colorContrast';
 import type { CueSubscription } from '../../../../shared/cue/contracts';
+import { THEMES } from '../../../../shared/themes';
+
+describe('pipelineHealthColors', () => {
+	it('keeps every health verdict readable on the badge and its detail row', () => {
+		for (const { id, colors } of Object.values(THEMES)) {
+			for (const [status, { fill, text }] of Object.entries(pipelineHealthColors(colors))) {
+				const context = `${id} ${status}`;
+				expect(contrastRatio(text, fill), `${context} badge`).toBeGreaterThanOrEqual(AA_CONTRAST);
+				expect(contrastRatio(text, colors.bgActivity), `${context} detail`).toBeGreaterThanOrEqual(
+					AA_CONTRAST
+				);
+			}
+		}
+	});
+});
 
 describe('cleanStderrForDisplay', () => {
 	it('returns empty input unchanged', () => {

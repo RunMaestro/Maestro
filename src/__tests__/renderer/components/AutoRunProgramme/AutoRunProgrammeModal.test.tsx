@@ -323,7 +323,7 @@ describe('the banner and the Conductor', () => {
 		expect(window.maestro.settings.set).toHaveBeenCalledWith('autoRunProgrammeAutoOpen', false);
 		expect(title()).toContain('Alpha');
 		expect(screen.getByTestId('auto-run-programme-auto-open').textContent).toContain(
-			'Settings > General'
+			'Settings > Automation'
 		);
 
 		fireEvent.click(toggle());

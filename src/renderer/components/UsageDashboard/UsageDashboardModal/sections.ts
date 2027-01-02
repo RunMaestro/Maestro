@@ -35,6 +35,7 @@ export const TOKENS_SECTIONS = ['token-stats', 'resilience'] as const;
 export const ACTIVITY_SECTIONS = [
 	'prompt-cadence',
 	'delegation-trend',
+	'auto-drive',
 	'pianola',
 	'activity-heatmap',
 	'duration-trends',
@@ -49,6 +50,7 @@ export const AUTORUN_SECTIONS = [
 	'longest-autoruns',
 ] as const;
 export const CUE_SECTIONS = ['cue-stats'] as const;
+export const REFUSALS_SECTIONS = ['refusal-stats'] as const;
 export const SHORTCUTS_SECTIONS = ['keyboard-stats'] as const;
 export const PROVIDER_USAGE_SECTIONS: readonly QuotaSectionId[] = QUOTA_SOURCES.map(
 	(source) => source.sectionId
@@ -63,6 +65,7 @@ export type SectionId =
 	| (typeof TOKENS_SECTIONS)[number]
 	| (typeof ACTIVITY_SECTIONS)[number]
 	| (typeof CUE_SECTIONS)[number]
+	| (typeof REFUSALS_SECTIONS)[number]
 	| (typeof SHORTCUTS_SECTIONS)[number]
 	| (typeof AUTORUN_SECTIONS)[number]
 	| QuotaSectionId;
@@ -74,6 +77,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'delegation-score': 'Delegation Score',
 	'prompt-cadence': 'Prompts',
 	'delegation-trend': 'Interactive vs Delegated Trend',
+	'auto-drive': 'Auto Drive',
 	pianola: 'Pianola',
 	'query-percentiles': 'Query Duration Percentiles',
 	'autorun-task-percentiles': 'Auto Run Agent Turn Duration Percentiles',
@@ -83,6 +87,7 @@ const SECTION_LABELS: Record<SectionId, string> = {
 	'token-stats': 'Token Usage',
 	resilience: 'Resilience',
 	'cue-stats': 'Cue Statistics',
+	'refusal-stats': 'Refusals',
 	'keyboard-stats': 'Keyboard Shortcuts',
 	'agent-count-trend': 'Agents Over Time',
 	'worktree-analytics': 'Worktree Analytics',
@@ -134,10 +139,16 @@ export function getSectionsForViewMode(
 			return AUTORUN_SECTIONS;
 		case 'provider-usage':
 			return PROVIDER_USAGE_SECTIONS;
+		// Panels that load for themselves have no fixed section list to walk:
+		// what they draw comes and goes with their own data.
 		case 'cue':
 			return CUE_SECTIONS;
+		case 'refusals':
+			return REFUSALS_SECTIONS;
 		case 'shortcuts':
 			return SHORTCUTS_SECTIONS;
+		case 'models':
+			return [];
 		default:
 			return OVERVIEW_SECTIONS;
 	}

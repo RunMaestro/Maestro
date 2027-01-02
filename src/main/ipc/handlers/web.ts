@@ -42,6 +42,7 @@ import {
 	parseCliServerInfo,
 } from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
+import { getWebUserStore } from '../../web-server/auth/web-user-store';
 import {
 	createLiveModeController,
 	enablePersistentWebLink,
@@ -563,6 +564,11 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		// userData, never the synced Storage Location: Remote Control's restart
 		// memory must stay on the machine that turned it on.
 		machineLocalStore: deps.machineLocalStore,
+		accessRevokers: [
+			() => getWebUserStore().logoutAll(),
+			// Loaded on demand: A Cappella is off by default and must cost nothing then.
+			async () => (await import('../../acappella')).getACappellaTransport()?.revokeAllDevices(),
+		],
 		onStateChanged: (state) => {
 			// Each window draws its own Left Bar with its own LIVE pill.
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -590,8 +596,12 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			)
 	);
 
-	// The LIVE panel's HTTPS row; `maestro-cli live https` reaches the same call.
+	// The Remote Control modal's HTTPS row; `maestro-cli live https` reaches the same call.
 	ipcMain.handle('live:setHttps', async (_, change: WebHttpsChange) => liveMode.setHttps(change));
+
+	// The Remote Control modal's "Disconnect Everyone"; `maestro-cli live disconnect-all`
+	// reaches the same call. Not on the web bridge, like every other switch here.
+	ipcMain.handle('live:disconnectAll', async () => liveMode.disconnectAll());
 
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.

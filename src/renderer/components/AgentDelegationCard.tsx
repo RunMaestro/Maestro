@@ -96,14 +96,14 @@ export function AgentDelegationCard({
 			<button
 				type="button"
 				onClick={jump}
-				className="inline-flex items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
+				className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-semibold hover:underline outline-none focus-visible:ring-2 rounded"
 				style={{ color: accent, ...ringStyle }}
 				title={`Open "${delegation.toAgentName}"`}
 			>
 				<span className="shrink-0 leading-none" aria-hidden>
 					{getAgentIcon(delegation.toToolType)}
 				</span>
-				<span className="break-words" data-testid="agent-delegation-target">
+				<span className="truncate" data-testid="agent-delegation-target">
 					{delegation.toAgentName}
 				</span>
 			</button>

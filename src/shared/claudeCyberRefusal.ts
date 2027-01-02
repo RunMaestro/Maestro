@@ -16,8 +16,10 @@
  * absent status, or `inactive` with no reason, means UNKNOWN, not "no access",
  * so the wording here never claims the account lacks a grant.
  *
- * Pure and dependency-free.
+ * The refusal itself, of any category, is read by `modelRefusal.ts`.
  */
+
+import { parseClaudeRefusalMessage, refusalText } from './modelRefusal';
 
 export const CLAUDE_CVP_APPLY_URL =
 	'https://support.claude.com/en/articles/14604842-cyber-verification-program';
@@ -37,49 +39,28 @@ export interface ClaudeCyberRefusal {
 	verification?: ClaudeCyberVerification;
 }
 
-function str(value: unknown): string | undefined {
-	return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
 /**
  * The cyber refusal carried by a raw Claude stream-json / transcript event,
  * or `null`. Only `category: "cyber"` refusals count; other refusals are not
  * about CVP.
  */
 export function parseClaudeCyberRefusal(raw: unknown): ClaudeCyberRefusal | null {
-	const event = raw as { type?: unknown; message?: unknown } | null;
-	if (!event || event.type !== 'assistant') return null;
-	const message = event.message as {
-		id?: unknown;
-		model?: unknown;
-		stop_reason?: unknown;
-		stop_details?: unknown;
-	} | null;
-	if (!message || message.stop_reason !== 'refusal') return null;
-	const details = message.stop_details as {
-		category?: unknown;
-		explanation?: unknown;
-		cyber_verification?: unknown;
-	} | null;
-	if (!details || details.category !== 'cyber') return null;
-	const cv = details.cyber_verification as {
+	const refusal = parseClaudeRefusalMessage(raw);
+	if (refusal?.category !== 'cyber') return null;
+	const cv = refusal.details.cyber_verification as {
 		type?: unknown;
 		tier?: unknown;
 		reason?: unknown;
 	} | null;
-	const cvType = str(cv?.type);
+	const type = refusalText(cv?.type);
+	const tier = refusalText(cv?.tier);
+	const reason = refusalText(cv?.reason);
 	return {
-		messageId: str(message.id),
-		model: str(message.model),
-		explanation: str(details.explanation),
-		...(cvType
-			? {
-					verification: {
-						type: cvType,
-						...(str(cv?.tier) ? { tier: str(cv?.tier) } : {}),
-						...(str(cv?.reason) ? { reason: str(cv?.reason) } : {}),
-					},
-				}
+		messageId: refusal.messageId,
+		model: refusal.model,
+		explanation: refusal.explanation,
+		...(type
+			? { verification: { type, ...(tier ? { tier } : {}), ...(reason ? { reason } : {}) } }
 			: {}),
 	};
 }

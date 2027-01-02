@@ -15,7 +15,6 @@ import {
 	Globe,
 	BookOpen,
 	BarChart3,
-	Bot,
 	Music,
 	Command,
 	Zap,
@@ -24,6 +23,7 @@ import {
 	MessageCircle,
 	MessageSquarePlus,
 	Gauge,
+	Radio,
 	Link2,
 	Network,
 	ScanSearch,
@@ -31,12 +31,15 @@ import {
 	Terminal,
 	Layers,
 	PencilLine,
+	PenTool,
 	Puzzle,
 	ListChecks,
 	type LucideIcon,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { CornerCountBadge } from '../ui/CornerCountBadge';
+import { AA_LARGE_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
+import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { HoverTooltip } from '../ui/HoverTooltip';
@@ -48,11 +51,12 @@ import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { selectWaitingAgentModals, useAgentModalStore } from '../../stores/agentModalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
+import { newSketchBookInActiveAgent } from '../../services/sketchTabs';
 import { openUrl } from '../../utils/openUrl';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
@@ -83,11 +87,29 @@ interface HamburgerMenuContentProps {
 	/** Studio keeps Feedback here; Classic has a button for it under the list. */
 	openFeedback?: () => void;
 }
+
+/** A row's colors, readable on the surface under it and on its hover fill. */
+interface RowColors {
+	labelColor: string;
+	descriptionColor: string;
+	iconColor: string;
+}
+
+function rowColorsOn(theme: Theme, surface: string): RowColors {
+	// A hovered row takes the sidebar fill, which also backs the phone sheet.
+	const surfaces = [surface, theme.colors.bgSidebar];
+	return {
+		labelColor: readableTextOn(theme.colors.textMain, surfaces),
+		descriptionColor: readableTextOn(theme.colors.textDim, surfaces),
+		iconColor: readableTextOn(theme.colors.accent, surfaces, AA_LARGE_CONTRAST),
+	};
+}
+
 /**
  * One clickable row of the menu: icon, label and chord. The description is a
  * tooltip, except on a phone, which has no hover and prints it under the label.
  */
-interface MenuRowProps {
+interface MenuRowProps extends RowColors {
 	theme: Theme;
 	icon: LucideIcon;
 	label: string;
@@ -102,6 +124,9 @@ interface MenuRowProps {
 
 function MenuRow({
 	theme,
+	labelColor,
+	descriptionColor,
+	iconColor,
 	icon: Icon,
 	label,
 	description,
@@ -125,23 +150,20 @@ function MenuRow({
 			<button
 				data-testid={testId}
 				onClick={onSelect}
-				className={`card-button w-full flex items-center gap-3 px-3 rounded-md hover:bg-white/10 transition-colors text-left ${
+				className={`card-button w-full flex items-center gap-3 px-3 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors text-left focus-ring-inset ${
 					phone ? 'py-2.5' : 'py-1.5'
 				}`}
 			>
 				<span className="relative shrink-0">
-					<Icon className="w-4 h-4" style={{ color: theme.colors.accent }} />
+					<Icon className="w-4 h-4" style={{ color: iconColor }} />
 					{iconBadge}
 				</span>
 				<span className="flex-1 min-w-0">
-					<span
-						className="block truncate text-sm font-medium"
-						style={{ color: theme.colors.textMain }}
-					>
+					<span className="block truncate text-sm font-medium" style={{ color: labelColor }}>
 						{label}
 					</span>
 					{phone && (
-						<span className="block text-xs" style={{ color: theme.colors.textDim }}>
+						<span className="block text-xs" style={{ color: descriptionColor }}>
 							{description}
 						</span>
 					)}
@@ -155,6 +177,8 @@ function MenuRow({
 /** One icon-over-label link in the menu's footer. */
 function FooterLink({
 	theme,
+	labelColor,
+	iconColor,
 	icon: Icon,
 	label,
 	description,
@@ -174,10 +198,10 @@ function FooterLink({
 		>
 			<button
 				onClick={onSelect}
-				className="w-full flex flex-col items-center gap-1 px-1 py-1.5 rounded-md hover:bg-white/10 transition-colors"
+				className="w-full flex flex-col items-center gap-1 px-1 py-1.5 rounded-md hover:bg-[var(--bg-sidebar)] transition-colors focus-ring-inset"
 			>
-				<Icon className="w-4 h-4" style={{ color: theme.colors.accent }} />
-				<span className="max-w-full truncate text-2xs" style={{ color: theme.colors.textMain }}>
+				<Icon className="w-4 h-4" style={{ color: iconColor }} />
+				<span className="max-w-full truncate text-2xs" style={{ color: labelColor }}>
 					{label}
 				</span>
 			</button>
@@ -185,7 +209,7 @@ function FooterLink({
 	);
 }
 
-type FeatureEntry = Omit<MenuRowProps, 'theme'>;
+type FeatureEntry = Omit<MenuRowProps, 'theme' | keyof RowColors>;
 
 /**
  * The Plugins section fills in from whichever Encore Features (plugins) are
@@ -226,7 +250,6 @@ export function HamburgerMenuContent({
 	// The same drafts the Draft Messages review lists, so the row never opens an
 	// empty review and its count never disagrees with the review's header.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const waitingAgentModalCount = useAgentModalStore((s) => selectWaitingAgentModals(s).length);
 	const draftCount = useSessionStore(
 		(s) => collectDraftMessages(scopeSessionsToOwningWindow(s.sessions, ownsSession)).length
 	);
@@ -238,6 +261,11 @@ export function HamburgerMenuContent({
 		action();
 		setMenuOpen(false);
 	};
+	// Resolve once per menu. The dropdown floats above the sidebar.
+	const menuSurface = getElevatedSurfaceColors(theme.colors).background;
+	const rowProps = { theme, ...rowColorsOn(theme, menuSurface) };
+	const footerProps = { theme, ...rowColorsOn(theme, theme.colors.bgActivity) };
+	const headingColor = readableTextOn(theme.colors.accent, [menuSurface, theme.colors.bgSidebar]);
 	const openPluginSettings = select(() => openModal('settings', { tab: 'encore' }));
 	const appStartedAt = useAppStartedAt();
 	const uptime = appStartedAt === undefined ? null : describeAppUptime(appStartedAt);
@@ -378,6 +406,24 @@ export function HamburgerMenuContent({
 			}
 		);
 	}
+	if (canUseSketchBook(encoreFeatures)) {
+		features.push(
+			{
+				icon: PenTool,
+				label: 'New Sketch Book',
+				description: 'Excalidraw canvas for the active agent',
+				onSelect: select(() => void newSketchBookInActiveAgent()),
+				shortcut: shortcuts.newSketchBook?.keys,
+			},
+			{
+				icon: BookOpen,
+				label: 'Sketch Books',
+				description: 'Search, reopen, rename, or delete every sketch',
+				onSelect: select(() => openModal('sketchBooks')),
+				shortcut: shortcuts.showSketchBooks?.keys,
+			}
+		);
+	}
 	if (encoreFeatures.dataview) {
 		features.push({
 			icon: ListChecks,
@@ -408,10 +454,10 @@ export function HamburgerMenuContent({
 
 	return (
 		<div className="p-1">
-			<SectionHeader label="AGENTS" color={theme.colors.accent} padding={HEADER_PADDING} />
+			<SectionHeader label="AGENTS" color={headingColor} padding={HEADER_PADDING} />
 			{onNewAgentSession && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Plus}
 					label="New Agent"
 					description="Create a new agent session"
@@ -421,7 +467,7 @@ export function HamburgerMenuContent({
 			)}
 			{openWizard && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Wand2}
 					label="New Agent Wizard"
 					description="Get started with AI"
@@ -429,31 +475,13 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.openWizard?.keys}
 				/>
 			)}
-			<MenuRow
-				theme={theme}
-				icon={Bot}
-				label="Agent Modals"
-				description="Reports and forms from your agents"
-				onSelect={select(() => openModal('agentModals'))}
-				shortcut={shortcuts.agentModals?.keys}
-				iconBadge={
-					waitingAgentModalCount > 0 && (
-						<CornerCountBadge
-							count={waitingAgentModalCount}
-							theme={theme}
-							ariaLabel={`${waitingAgentModalCount} waiting`}
-							data-testid="hamburger-agent-modal-count"
-						/>
-					)
-				}
-			/>
 			{draftCount > 0 && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={PencilLine}
 					label="Draft Messages"
 					description="Review and send unsent drafts"
-					onSelect={select(() => openUiSurface('draft-messages'))}
+					onSelect={select(() => openUiSurface({ surface: 'draft-messages' }))}
 					shortcut={shortcuts.sendAllDrafts?.keys}
 					iconBadge={
 						<CornerCountBadge
@@ -465,9 +493,19 @@ export function HamburgerMenuContent({
 					}
 				/>
 			)}
-			<SectionHeader label="NAVIGATE" color={theme.colors.accent} padding={HEADER_PADDING} />
+			{!isWebDesktop() && (
+				<MenuRow
+					{...rowProps}
+					icon={Radio}
+					label="Remote Control"
+					description="Open Maestro on a phone or another computer"
+					onSelect={select(() => openModal('remoteControl'))}
+					shortcut={shortcuts.remoteControl?.keys}
+				/>
+			)}
+			<SectionHeader label="NAVIGATE" color={headingColor} padding={HEADER_PADDING} />
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Command}
 				label="Command Palette"
 				description="Quick actions and navigation"
@@ -475,7 +513,7 @@ export function HamburgerMenuContent({
 				shortcut={shortcuts.quickAction?.keys}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={ScanSearch}
 				label="Search"
 				description="Search every agent's conversations"
@@ -484,17 +522,17 @@ export function HamburgerMenuContent({
 			/>
 			{notificationCenterEnabled && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Bell}
 					label="Notification Center"
 					description="Unread notifications and history"
-					onSelect={select(() => openUiSurface('notification-center'))}
+					onSelect={select(() => openUiSurface({ surface: 'notification-center' }))}
 					shortcut={shortcuts.openNotificationCenter?.keys}
 				/>
 			)}
 			{!phone && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Keyboard}
 					label="Keyboard Shortcuts"
 					description="View all available shortcuts"
@@ -502,9 +540,9 @@ export function HamburgerMenuContent({
 					shortcut={shortcuts.help?.keys}
 				/>
 			)}
-			<SectionHeader label="SYSTEM" color={theme.colors.accent} padding={HEADER_PADDING} />
+			<SectionHeader label="SYSTEM" color={headingColor} padding={HEADER_PADDING} />
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Settings}
 				label="Settings"
 				description="Configure preferences"
@@ -512,7 +550,7 @@ export function HamburgerMenuContent({
 				shortcut={shortcuts.settings?.keys}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={Cpu}
 				label="Process Monitor"
 				description="View running processes"
@@ -520,7 +558,7 @@ export function HamburgerMenuContent({
 				shortcut={shortcuts.processMonitor?.keys}
 			/>
 			<MenuRow
-				theme={theme}
+				{...rowProps}
 				icon={ScrollText}
 				label="System Logs"
 				description="View application logs"
@@ -529,14 +567,14 @@ export function HamburgerMenuContent({
 			/>
 			<SectionHeader
 				label="PLUGINS"
-				color={theme.colors.accent}
+				color={headingColor}
 				padding={HEADER_PADDING}
 				trailing={
 					<HoverTooltip theme={theme} label="Plugin settings" closeOnClick>
 						<GhostIconButton
 							onClick={openPluginSettings}
 							ariaLabel="Plugin settings"
-							color={theme.colors.textDim}
+							color={rowProps.descriptionColor}
 							testId="hamburger-plugin-settings"
 						>
 							<Settings className="w-3.5 h-3.5" />
@@ -546,7 +584,7 @@ export function HamburgerMenuContent({
 			/>
 			{features.length === 0 && (
 				<MenuRow
-					theme={theme}
+					{...rowProps}
 					icon={Puzzle}
 					label="Browse Plugins"
 					description="Turn on Maestro's optional features"
@@ -554,7 +592,7 @@ export function HamburgerMenuContent({
 				/>
 			)}
 			{sortFeatureEntries(features).map((entry) => (
-				<MenuRow key={entry.label} theme={theme} {...entry} />
+				<MenuRow key={entry.label} {...rowProps} {...entry} />
 			))}
 			<div
 				className="mt-2 px-3 pt-2.5 pb-1.5 rounded-md"
@@ -563,10 +601,10 @@ export function HamburgerMenuContent({
 			>
 				<div className="flex items-center gap-3">
 					<div className="flex-1 min-w-0">
-						<div className="truncate text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						<div className="truncate text-sm font-medium" style={{ color: footerProps.labelColor }}>
 							Maestro
 						</div>
-						<div className="truncate text-xs" style={{ color: theme.colors.textDim }}>
+						<div className="truncate text-xs" style={{ color: footerProps.descriptionColor }}>
 							v{__APP_VERSION__}
 							{uptime && ` · up ${uptime.duration}`}
 						</div>
@@ -606,30 +644,30 @@ export function HamburgerMenuContent({
 				</div>
 				<div className="mt-1.5 -mx-1 flex">
 					<FooterLink
-						theme={theme}
+						{...footerProps}
 						icon={Globe}
 						label="Website"
 						description="Visit runmaestro.ai"
 						onSelect={select(() => openUrl(buildMaestroUrl('https://runmaestro.ai')))}
 					/>
 					<FooterLink
-						theme={theme}
+						{...footerProps}
 						icon={BookOpen}
 						label="Docs"
 						description="See usage docs on docs.runmaestro.ai"
 						onSelect={select(() => openUrl(buildMaestroUrl('https://docs.runmaestro.ai')))}
 					/>
 					<FooterLink
-						theme={theme}
+						{...footerProps}
 						icon={Lightbulb}
 						label="Tips"
 						description="Did You Know? Discover a Maestro feature"
-						onSelect={select(() => openUiSurface('did-you-know'))}
+						onSelect={select(() => openUiSurface({ surface: 'did-you-know' }))}
 						shortcut={shortcuts.didYouKnow?.keys}
 					/>
 					{startTour && !phone && (
 						<FooterLink
-							theme={theme}
+							{...footerProps}
 							icon={Compass}
 							label="Tour"
 							description="Learn how to use Maestro"
@@ -638,7 +676,7 @@ export function HamburgerMenuContent({
 					)}
 					{openFeedback && (
 						<FooterLink
-							theme={theme}
+							{...footerProps}
 							icon={MessageSquarePlus}
 							label="Feedback"
 							description={
@@ -650,7 +688,7 @@ export function HamburgerMenuContent({
 						/>
 					)}
 					<FooterLink
-						theme={theme}
+						{...footerProps}
 						icon={Info}
 						label="About"
 						description="Version, credits, stats"

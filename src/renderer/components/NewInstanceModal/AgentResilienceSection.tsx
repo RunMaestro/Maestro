@@ -14,7 +14,7 @@ import React from 'react';
 import type { Theme } from '../../types';
 import { Checkbox } from '../ui/Checkbox';
 
-interface AgentResilienceSectionProps {
+export interface AgentResilienceSectionProps {
 	theme: Theme;
 	retryOnAvailabilityErrors: boolean;
 	retryOnTokenExhaustion: boolean;

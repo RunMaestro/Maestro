@@ -6,8 +6,9 @@
  * - a job that wants full access: one approval covers all of its runs;
  * - a delivery the injection check could not score, on a source that does not
  *   send it again: Review & Allow in the escalation drawer;
- * - a text the injection check held, with every automation it was held back
- *   from: allow it once, or dismiss it (`CueQuarantineCard`).
+ * - a text the prompt-injection screen blocked, or held because nothing could
+ *   score it, with every automation it was held back from: allow it once, or
+ *   dismiss it (`CueQuarantineCard`).
  *
  * An item nobody answers leaves the list after `CUE_HELD_ITEM_TTL_MS` and stays
  * blocked.
@@ -36,6 +37,7 @@ import type { Theme } from '../../../types';
 import { useCueSafetyAction } from '../../../hooks/cue/useCueSafetyAction';
 import {
 	groupOpenQuarantines,
+	leadQuarantineBlock,
 	quarantineText,
 	readQuarantineDetails,
 } from '../../../utils/cueQuarantine';
@@ -58,28 +60,36 @@ export function cuePolicyTitle(policyId: string): string {
 	return getCuePolicyRule(policyId)?.title ?? policyId;
 }
 
+/** Why the event is here, in one or two sentences. */
 function describeQuarantine(block: CueSusFactorBlock): string {
-	return `It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`;
+	if (block.detector === 'susfactor') {
+		return `It looks like a prompt injection: SusFactor scored it ${formatSusFactorScore(block.score)}.`;
+	}
+	return (
+		block.reason ??
+		(block.outcome === 'held'
+			? 'The prompt-injection screen could not run, so nothing checked this text.'
+			: `It looks like a prompt injection: the local screen scored it ${formatSusFactorScore(block.score)}.`)
+	);
 }
 
 function quarantineAllowCommand(block: CueSusFactorBlock): string {
-	return `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
+	return `maestro-cli cue quarantine allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
 }
 
-function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
-	const scorePct = formatSusFactorScore(block.score);
+function buildQuarantineViolation(block: CueSusFactorBlock): CuePolicyViolation {
 	return {
 		policyId: 'cue.risk.susfactor-bypass',
 		tier: 2,
 		outcome: 'escalate',
 		code: 'CUE_POLICY_BLOCKED',
-		message: `SusFactor quarantined "${block.subscriptionName}" (${block.itemRef}) with prompt-injection score ${scorePct}.`,
+		message: describeQuarantine(block),
 		overridable: true,
 		allowedScopes: ['once'],
 		maxDurationMs: null,
 		requireConfirmPhrase: false,
 		requireReason: false,
-		currentValue: block.score,
+		...(block.score !== null ? { currentValue: block.score } : {}),
 		limitValue: block.threshold,
 		enterpriseLocked: false,
 		contentHash: block.contentHash,
@@ -90,8 +100,7 @@ function buildSusFactorViolation(block: CueSusFactorBlock): CuePolicyViolation {
 			triggerSource: `${block.eventType} (${block.itemRef})`,
 		},
 		remediation: {
-			summary:
-				'Inspect the flagged excerpt before allowing once, or dismiss to keep this delivery quarantined.',
+			summary: 'Read the text before you allow it once, or dismiss it to keep it from running.',
 			cliCommand: quarantineAllowCommand(block),
 		},
 	};
@@ -319,7 +328,7 @@ function CueSafetyAttentionInner({
 						key={group.key}
 						theme={theme}
 						group={group}
-						why={describeQuarantine(group.blocks[0])}
+						why={describeQuarantine(leadQuarantineBlock(group))}
 						expanded={expandedQuarantines.has(group.key)}
 						onToggleExpanded={() => toggleQuarantine(group.key)}
 						webDesktop={webDesktop}
@@ -335,9 +344,11 @@ function CueSafetyAttentionInner({
 			{reviewingBlock && (
 				<CuePolicyRiskModal
 					theme={theme}
-					violations={[buildSusFactorViolation(reviewingBlock)]}
+					violations={[buildQuarantineViolation(reviewingBlock)]}
 					targetLabel={`${reviewingBlock.subscriptionName} · ${reviewingBlock.itemRef}`}
 					susFactor={{
+						screenLabel:
+							reviewingBlock.detector === 'susfactor' ? 'SusFactor score' : 'Local screen score',
 						score: reviewingBlock.score,
 						threshold: reviewingBlock.threshold,
 						detectorSource: reviewingBlock.eventType,
@@ -346,12 +357,14 @@ function CueSafetyAttentionInner({
 					}}
 					webDesktopOverride={webDesktopOverride}
 					onConfirm={async (requests) => {
-						await onAllowSusFactorBlock({
+						const result = await onAllowSusFactorBlock({
 							subscriptionId: reviewingBlock.subscriptionId,
 							contentHash: reviewingBlock.contentHash,
 							reason: requests[0]?.reason ?? 'Allowed once from the Cue Dashboard',
 							dispatch: true,
 						});
+						// The modal shows a thrown message; closing on a refusal would hide it.
+						if (!result.ok) throw new Error(result.error ?? 'The event could not be allowed.');
 						setReviewingBlock(null);
 					}}
 					onClose={() => setReviewingBlock(null)}

@@ -30,13 +30,14 @@ import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
 	mergeDeferredLogs,
-	trimPersistedLogs,
+	trimPersistedTabLogs,
 	type DeferredSessionContent,
 } from '../../shared/deferredSessionContent';
 
 type StoredAiTab = {
 	id: string;
 	logs: { id?: string; timestamp?: number; source?: string; shellCommand?: unknown }[];
+	documentOrigin?: { path: string };
 	/** Where the rows are while the tab is idle and hidden (`src/shared/parkedTranscript.ts`). */
 	parkedTranscript?: unknown;
 };
@@ -58,6 +59,7 @@ export interface DeferredContentPayload {
 	logs?: StoredAiTab['logs'];
 	shellLogs?: unknown[];
 	agentCommands?: unknown[];
+	agentCommandsScope?: string;
 	aiCommandHistory?: string[];
 	transcriptSnapshots?: SessionRuntimeSnapshot[];
 }
@@ -486,6 +488,7 @@ export function readDeferredContent(
 			? {
 					shellLogs: session.shellLogs ?? [],
 					agentCommands: session.agentCommands ?? [],
+					agentCommandsScope: session.agentCommandsScope,
 					aiCommandHistory: session.aiCommandHistory ?? [],
 				}
 			: {}),
@@ -729,7 +732,7 @@ export function mergeDeferredSessionContent(
 		}
 		return {
 			...keepHostParkedMarker(tab, previousTab),
-			logs: trimPersistedLogs(mergeDeferredLogs(previousTab.logs, tab.logs)),
+			logs: trimPersistedTabLogs(tab, mergeDeferredLogs(previousTab.logs, tab.logs)),
 		};
 	});
 	const { deferredContent: _deferredContent, ...complete } = merged;
@@ -753,11 +756,14 @@ export function mergeDeferredSessionContent(
 			incoming.shellLogs,
 			(log: { id?: string }) => log.id
 		);
-		complete.agentCommands = mergeDeferredItems(
-			stored.agentCommands,
-			incoming.agentCommands,
-			(command: { command: string }) => command.command
-		);
+		complete.agentCommands =
+			stored.agentCommandsScope === incoming.agentCommandsScope
+				? mergeDeferredItems(
+						stored.agentCommands,
+						incoming.agentCommands,
+						(command: { command: string }) => command.command
+					)
+				: (incoming.agentCommands ?? []);
 		complete.aiCommandHistory = mergeDeferredItems(
 			stored.aiCommandHistory,
 			incoming.aiCommandHistory,

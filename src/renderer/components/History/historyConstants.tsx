@@ -1,7 +1,8 @@
-import { Bot, User, Zap, MessagesSquare } from 'lucide-react';
+import { Bot, User, Zap, MessagesSquare, RadioTower } from 'lucide-react';
 import type { Theme, HistoryEntryType } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
+import { tintedPillColors } from '../../../shared/colorContrast';
 
 // Lookback period options for the activity graph
 export type LookbackPeriod = {
@@ -29,35 +30,36 @@ export { CUE_COLOR };
 export { AGENT_COLOR };
 
 /**
- * Tinted pill scheme from one hex color: faint fill, full-strength text, and a
- * border between the two. Every history type pill (AI and group chat) uses it.
+ * Display color for Relay (Discord and Slack) history entries. A fixed hue like
+ * CUE_COLOR and AGENT_COLOR: lime stays apart from all four other pills in every
+ * theme, where blue, teal and orange each match some theme's accent or warning.
  */
-export const tintedPillColors = (color: string) => ({
-	bg: color + '20',
-	text: color,
-	border: color + '40',
-});
+export const RELAY_COLOR = '#84cc16';
 
-/** Get pill color scheme based on entry type */
+export { tintedPillColors };
+
+// A row selection or hover must not change the contrast of its type label.
+// Share the opaque fills across the filters, virtualized rows and detail modal.
+const historyPills = new WeakMap<
+	Theme['colors'],
+	Record<HistoryEntryType, ReturnType<typeof tintedPillColors>>
+>();
+
 export const getPillColor = (type: HistoryEntryType, theme: Theme) => {
-	switch (type) {
-		case 'AUTO':
-			return tintedPillColors(theme.colors.warning);
-		case 'USER':
-			return tintedPillColors(theme.colors.accent);
-		case 'CUE':
-			return tintedPillColors(CUE_COLOR);
-		case 'AGENT':
-			return tintedPillColors(AGENT_COLOR);
-		case 'RELAY':
-			return tintedPillColors(theme.colors.accent);
-		default:
-			return {
-				bg: theme.colors.bgActivity,
-				text: theme.colors.textDim,
-				border: theme.colors.border,
-			};
+	const { colors } = theme;
+	let pills = historyPills.get(colors);
+	if (!pills) {
+		const pill = (tint: string) => tintedPillColors(tint, colors.bgSidebar);
+		pills = {
+			USER: pill(colors.accent),
+			RELAY: pill(RELAY_COLOR),
+			AUTO: pill(colors.warning),
+			CUE: pill(CUE_COLOR),
+			AGENT: pill(AGENT_COLOR),
+		};
+		historyPills.set(colors, pills);
 	}
+	return pills[type] ?? { bg: colors.bgActivity, text: colors.textDim, border: colors.border };
 };
 
 /** Get icon component for entry type */
@@ -72,7 +74,7 @@ export const getEntryIcon = (type: HistoryEntryType) => {
 		case 'AGENT':
 			return MessagesSquare;
 		case 'RELAY':
-			return MessagesSquare;
+			return RadioTower;
 		default:
 			return Bot;
 	}

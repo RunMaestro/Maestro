@@ -16,6 +16,7 @@ import {
 	studioResolvedModelParts,
 } from '../../../utils/modelFamily';
 import { DaybreakSwitchRow } from '../../shared/CodexDaybreak';
+import type { ModelSourceMenuBinding } from '../../shared/ModelSourceDetails';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
 import { ModelChoices } from './ModelChoices';
 import {
@@ -152,6 +153,12 @@ interface StudioRunPickerProps {
 	offersModel: boolean;
 	loading?: boolean;
 	currentModel?: string;
+	/** Where the model runs when a model source is in force: named instead of the provider's model. */
+	runOn?: string;
+	/** The tab's model source, to list and pick source models under the provider's. */
+	modelSources?: ModelSourceMenuBinding;
+	/** Tooltip for the Auto model choice, when `availableModels` offers it. */
+	autoModelTitle?: string;
 	currentEffort?: string;
 	lastReportedModel?: string;
 	cliDefaultModel?: string;
@@ -183,6 +190,9 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 	offersModel,
 	loading,
 	currentModel,
+	runOn,
+	modelSources,
+	autoModelTitle,
 	currentEffort,
 	lastReportedModel,
 	cliDefaultModel,
@@ -236,18 +246,19 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 	const agentName = provider ? getAgentDisplayName(provider) : '';
 	const inheritedModel = lastReportedModel || cliDefaultModel;
 	const picksModel = offersModel && !!onModelChange;
+	// A source names where the model runs, so it stands alone, with no provider before it.
 	const modelParts =
-		picksModel && (currentModel || inheritedModel)
+		!runOn && picksModel && (currentModel || inheritedModel)
 			? studioResolvedModelParts(currentModel, inheritedModel)
 			: null;
-	const model = modelParts?.model ?? '';
+	const model = runOn ?? modelParts?.model ?? '';
 	const modelProvider = modelParts?.provider ?? null;
 	const hasEfforts = offersModel && !!onEffortChange && availableEfforts.some((e) => e !== '');
 	const effort = hasEfforts ? currentEffort || cliDefaultEffort : '';
-	if (!canSwitch && !picksModel && !hasEfforts) return null;
+	if (!canSwitch && !picksModel && !hasEfforts && !runOn) return null;
 
 	const says = [
-		`${agentName}${model ? ` runs ${currentModel || inheritedModel}` : ' picks its own model'}`,
+		`${agentName}${model ? ` runs ${runOn ?? (currentModel || inheritedModel)}` : ' picks its own model'}`,
 		hasEfforts && (effort ? `${studioEffortName(effort)} effort` : 'default effort'),
 	]
 		.filter(Boolean)
@@ -277,6 +288,11 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 							</button>
 						)}
 					</h3>
+					{runOn && !modelSources && (
+						<p className="px-3 py-2 text-xs">
+							This source overrides the models below. Change it in Edit Agent &gt; Models.
+						</p>
+					)}
 					{daybreak && (
 						<DaybreakSwitchRow
 							theme={theme}
@@ -298,7 +314,9 @@ export const StudioRunPicker = memo(function StudioRunPicker({
 								? `${studioModelName(inheritedModel)}, as ${agentName} last ran`
 								: `${agentName} decides`
 						}
+						autoModelTitle={autoModelTitle}
 						daybreak={daybreak}
+						modelSources={modelSources}
 						onListedChange={setListedModels}
 						onPick={onModelChange}
 						onKeyboardClose={close}

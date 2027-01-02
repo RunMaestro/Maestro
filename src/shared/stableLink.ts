@@ -47,18 +47,18 @@ export interface StableLinkSummary {
 	addressPending: boolean;
 }
 
-/** What the LIVE panel and the CLI say while `addressPending`. */
+/** What the Remote Control modal and the CLI say while `addressPending`. */
 export const STABLE_LINK_ADDRESS_PENDING_TEXT =
 	'Starting: Cloudflare needs a few minutes to make the new address work. The link opens Maestro as soon as it does.';
 
-/** What the CLI and the LIVE panel can ask for. */
+/** What the CLI and the Remote Control modal can ask for. */
 export type StableLinkAction = 'on' | 'off' | 'rotate';
 
 export function isStableLinkAction(value: unknown): value is StableLinkAction {
 	return value === 'on' || value === 'off' || value === 'rotate';
 }
 
-/** One sentence on why the link cannot forward yet, for the LIVE panel and the CLI. */
+/** One sentence on why the link cannot forward yet, for the Remote Control modal and the CLI. */
 export function describeStableLinkBlocker(blocker: StableLinkBlocker): string | null {
 	switch (blocker) {
 		case 'persistent-link-off':

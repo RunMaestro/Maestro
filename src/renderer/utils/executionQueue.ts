@@ -1,3 +1,4 @@
+import { projectTabProvider, resolveTurnProvider } from './providerTabSessions';
 /**
  * Helpers for the per-session AI execution queue, centralizing the rules for
  * user-paused items and connection-held items.
@@ -23,12 +24,12 @@ import type {
 	SessionState,
 } from '../types';
 import { generateId } from './ids';
+import { isAutoModel } from '../../shared/autoModel';
 import {
 	STEERING_TOO_LONG_DETAIL,
 	readsAsTuiCommand,
 	steeringTextTooLong,
 } from '../../shared/chatSteering';
-import { resolveCodexTransport } from '../../shared/codexTransport';
 import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
 import { supportsNativeSteering } from '../../shared/maestro-lib/providers/native-control';
 import {
@@ -64,6 +65,13 @@ import {
  * settings it was displaying, so clearing a picker back to "Default" has to
  * clear the stored field rather than leave the previous value behind.
  *
+ * The model router's answer (`turnSettings.route`, on an item queued on the
+ * Auto model) is an answer about the item's TEXT. When the text changed it is
+ * dropped, so the edited message is routed for what it now says when it is
+ * dispatched, and never launched on a decision made about other words. It is
+ * dropped too when the edit took the item off Auto: an answer means nothing on
+ * a named model.
+ *
  * `crossAgent` is optional and carries the `@mention` fields, re-derived by
  * the caller from the EDITED text. It is a parameter rather than something this
  * function works out for itself because deriving it needs `planCrossAgentMentions`,
@@ -88,11 +96,16 @@ export function applyQueuedItemEdit(
 	return queue.map((item) => {
 		// An item still waiting on admission is not the user's to edit yet.
 		if (item.id !== itemId || item.pendingAdmissionId) return item;
+		let turnSettings = patch.turnSettings;
+		if (turnSettings?.route && (item.text !== patch.text || !isAutoModel(turnSettings.model))) {
+			const { route: _staleRoute, ...withoutRoute } = turnSettings;
+			turnSettings = withoutRoute;
+		}
 		const edited: QueuedItem = {
 			...item,
 			text: patch.text,
 			images: patch.images,
-			turnSettings: patch.turnSettings,
+			turnSettings,
 			// A script may move a message, but what it writes is not what the person typed. A page
 			// that came with a message stays out of their words, also when they edit around it.
 			typed:
@@ -111,6 +124,8 @@ export function applyQueuedItemEdit(
 				? { keptEntryId: generateId() }
 				: {}),
 		};
+		// The words are the user's now, so the message no longer reads as Auto Drive's.
+		delete edited.autoDrive;
 		if (!slashCommand) {
 			if (edited.type !== 'command') return edited;
 			// A command edited into ordinary text is a message again: the drain reads `command`
@@ -418,7 +433,10 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean; waitForConnection?: boolean }
+	opts: {
+		collision: boolean;
+		waitForConnection?: boolean;
+	}
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -445,6 +463,23 @@ export function applyQueuedItemDispatchFailure(
 		: [restored, ...queue];
 
 	return { ...released, executionQueue };
+}
+
+/**
+ * A loaded queue with the messages an older build held for a context translation review running
+ * again: a send converts or carries its context by itself now (`prepareTabForSend()`). The same
+ * array when it holds none.
+ */
+export function releaseStoredTranslationHolds(queue: QueuedItem[]): QueuedItem[] {
+	const isHeld = (item: QueuedItem) => 'translationHold' in item;
+	if (!queue.some(isHeld)) return queue;
+	return queue.map((item) => {
+		if (!isHeld(item)) return item;
+		const { translationHold: _hold, ...released } = item as QueuedItem & {
+			translationHold?: unknown;
+		};
+		return { ...released, paused: false };
+	});
 }
 
 /**
@@ -649,6 +684,8 @@ export function mergeQueuedItemIntoPrevious(
 		crossAgentMention: target.crossAgentMention || item.crossAgentMention || undefined,
 		mentionRouting: target.mentionRouting ?? item.mentionRouting,
 	};
+	// One of the user's messages in the mix makes the whole of it the user's.
+	if (!item.autoDrive) delete merged.autoDrive;
 	return {
 		queue: queue.filter((i) => i.id !== itemId).map((i) => (i.id === target.id ? merged : i)),
 		targetId: target.id,
@@ -883,6 +920,7 @@ export type SteerBlockedReason =
 	| 'no-target-tab'
 	| 'tab-not-working'
 	| 'not-claude'
+	| 'provider-mismatch'
 	| 'grok-no-input-op'
 	| 'codex-exec'
 	| 'api-token-source'
@@ -1009,6 +1047,7 @@ export function getSteerEligibility(
 	item: Pick<
 		QueuedItem,
 		| 'tabId'
+		| 'turnSettings'
 		| 'text'
 		| 'images'
 		| 'awaitingConsult'
@@ -1026,7 +1065,7 @@ export function getSteerEligibility(
 ): SteerEligibility {
 	// A hosted agent's message waits on its host, which runs the turn on its own machine: it is
 	// judged as the host judges it, not as an SSH agent's.
-	const session = item.hostQueued ? hostRunView(agent) : agent;
+	let session = item.hostQueued ? hostRunView(agent) : agent;
 	if (item.pendingAdmissionId) return { canSteer: false, blockedReason: 'pending-admission' };
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) {
@@ -1044,6 +1083,12 @@ export function getSteerEligibility(
 	if (!getQueueBusyContext(session, item).targetTabBusy) {
 		return { canSteer: false, blockedReason: 'tab-not-working' };
 	}
+	const runningTab = findQueueTargetTab(session, target.tabId);
+	const provider = resolveTurnProvider(runningTab, session);
+	if (item.turnSettings?.provider && item.turnSettings.provider !== provider)
+		return { canSteer: false, blockedReason: 'provider-mismatch' };
+	const runningClaudeMode = session.claudeInteractive?.mode;
+	session = projectTabProvider(session, runningTab, resolveTurnProvider(runningTab, session)).agent;
 	if (session.toolType === 'grok') {
 		// Same answer main gives (refused, `this turn is not steerable - ...`), so the
 		// control is never offered for a steer the active transport would refuse. A
@@ -1063,18 +1108,12 @@ export function getSteerEligibility(
 		// transport's limit, which the agent settings can change, not as a mode rule.
 		if (isSessionRemote(session)) return { canSteer: false, blockedReason: 'native-local-only' };
 	} else if (session.toolType === 'codex') {
-		// A Codex turn is steerable only on the app-server transport (the default),
-		// which accepts `turn/steer` while a turn runs, locally or over SSH (the
-		// protocol rides the ssh client's stdio). `codex exec` (an explicit opt-out)
-		// accepts nothing once the turn has started. An app-server agent can still
-		// run a given turn on exec (images, an unsupported arg); main answers that
-		// steer `refused` with `not-running`, so the routing is not re-derived here.
-		if (resolveCodexTransport(session) !== 'app-server') {
+		if (runningTab?.turnCodexTransport !== 'app-server') {
 			return { canSteer: false, blockedReason: 'codex-exec' };
 		}
 	} else if (session.toolType !== 'claude-code') {
 		return { canSteer: false, blockedReason: 'not-claude' };
-	} else if (session.claudeInteractive?.mode !== 'interactive') {
+	} else if (runningClaudeMode !== 'interactive') {
 		return { canSteer: false, blockedReason: 'api-token-source' };
 	} else if (remoteMaestroPCannotSteer(session)) {
 		// A Claude TUI steers wherever it runs: on an SSH remote the spawn names a
@@ -1182,10 +1221,12 @@ const STEER_BLOCKED_DETAILS: Record<SteerBlockedReason, string> = {
 	'no-target-tab': 'The tab this message was queued on is gone.',
 	'tab-not-working': 'No turn is running on this tab, so there is nothing to steer.',
 	'not-claude': 'This provider cannot take a message while a turn is running.',
+	'provider-mismatch':
+		'This message was queued for another provider and must wait for its own turn.',
 	'grok-no-input-op':
 		'Grok offers no way to add a message to a running turn, on either of its transports.',
 	'codex-exec':
-		'This Codex agent runs on the exec transport. Set Codex Transport to app server to steer it.',
+		'This Codex turn has no confirmed app-server transport. Image turns and other exec fallbacks must finish before queued messages run.',
 	'api-token-source':
 		'This turn is running on the API token source, which takes no input until it ends.',
 	'nothing-to-type': 'The message has no text to steer with.',

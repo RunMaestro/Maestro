@@ -23,6 +23,8 @@ export interface TabBarProps {
 	onUnifiedTabReorder?: (sourceTabId: string, targetTabId: string) => void;
 	onTabStar?: (tabId: string, starred: boolean) => void;
 	onTabMarkUnread?: (tabId: string) => void;
+	/** Handler to open the read-only continuity preview of this tab */
+	onPreviewContinuity?: (tabId: string) => void;
 	/** Handler to open merge session modal with this tab as source */
 	onMergeWith?: (tabId: string) => void;
 	/** Handler to open send to agent modal with this tab as source */
@@ -82,6 +84,11 @@ export interface TabBarProps {
 	onBrowserTabRename?: (tabId: string) => void;
 	/** Handler to clear a browser tab's user-assigned name */
 	onBrowserTabResetName?: (tabId: string) => void;
+	/**
+	 * Currently active Sketch Book tab ID. Sketch chips act through
+	 * `services/sketchTabs` with `sessionId`, so no per-action handlers are needed.
+	 */
+	activeSketchTabId?: string | null;
 
 	// === Terminal Tab Props (Phase 8) ===
 	/** Currently active terminal tab ID (null if no terminal tab is active) */

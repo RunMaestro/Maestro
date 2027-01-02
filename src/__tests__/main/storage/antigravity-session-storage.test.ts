@@ -11,6 +11,12 @@ import { tmpdir } from 'os';
 import { pathToFileURL } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/nodeSqlite';
+import {
+	AGY_USER_STEP,
+	agyUserStep,
+	writeAgyConversation,
+} from '../../helpers/antigravityStoreFixture';
+import { bytes, field, num } from '../../helpers/protobufFixture';
 
 const home = vi.hoisted(() => ({ dir: '' }));
 /** Every store the storage opened, so a test can prove a cache hit never touched one. */
@@ -41,6 +47,7 @@ vi.mock('os', async (importOriginal) => {
 import {
 	AntigravitySessionStorage,
 	parseConversationSteps,
+	readAntigravityConversation,
 } from '../../../main/storage/antigravity-session-storage';
 import {
 	SessionInfoCache,
@@ -57,21 +64,6 @@ const BY_COMMAND_CWD = '33333333-3333-4333-8333-333333333333';
 const OTHER_PROJECT = '44444444-4444-4444-8444-444444444444';
 const SUBAGENT = '55555555-5555-4555-8555-555555555555';
 
-function varint(value: number): number[] {
-	const out: number[] = [];
-	while (value > 0x7f) {
-		out.push((value & 0x7f) | 0x80);
-		value = Math.floor(value / 128);
-	}
-	out.push(value);
-	return out;
-}
-const bytes = (...parts: number[][]) => new Uint8Array(parts.flat());
-function field(n: number, body: Uint8Array | string): number[] {
-	const b = typeof body === 'string' ? Array.from(new TextEncoder().encode(body)) : [...body];
-	return [...varint(n * 8 + 2), ...varint(b.length), ...b];
-}
-const num = (n: number, value: number) => [...varint(n * 8), ...varint(value)];
 /** Step metadata (field 5): created time, plus whatever else the caller adds. */
 const meta = (seconds: number, ...extra: number[][]) =>
 	field(5, bytes(field(1, bytes(num(1, seconds), num(2, 500_000_000))), ...extra));
@@ -443,5 +435,36 @@ describe('parseConversationSteps', () => {
 				},
 			},
 		]);
+	});
+});
+
+describe.skipIf(!canLoadNodeSqlite())('readAntigravityConversation', () => {
+	let agyHome: string;
+	beforeEach(() => {
+		agyHome = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'agy-snapshot-')));
+	});
+	afterEach(() => fs.rmSync(agyHome, { recursive: true, force: true }));
+
+	it('hands over every step with its original bytes and the folder it ran in', async () => {
+		const step = agyUserStep(1, 'hello');
+		writeAgyConversation(agyHome, INDEXED, [step], agyHome);
+		const snapshot = JSON.parse((await readAntigravityConversation(INDEXED, agyHome))!.toString());
+		expect(snapshot).toMatchObject({ conversationId: INDEXED, workspace: agyHome });
+		expect(snapshot.steps).toEqual([
+			{
+				idx: 0,
+				type: AGY_USER_STEP,
+				status: 3,
+				payloadBase64: Buffer.from(step[1]).toString('base64'),
+			},
+		]);
+	});
+
+	it('calls only an absent store missing, never one it cannot read', async () => {
+		expect(await readAntigravityConversation(OTHER_PROJECT, agyHome)).toBeNull();
+		expect(await readAntigravityConversation('../escape', agyHome)).toBeNull();
+		fs.mkdirSync(path.join(agyHome, 'conversations'), { recursive: true });
+		fs.writeFileSync(path.join(agyHome, 'conversations', `${INDEXED}.db`), 'not a database');
+		await expect(readAntigravityConversation(INDEXED, agyHome)).rejects.toThrow();
 	});
 });

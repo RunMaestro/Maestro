@@ -5,10 +5,11 @@ import type { Session, AITab, LogEntry, ThinkingMode, UnifiedTabRef } from '../.
  *
  * The main window renders exactly one tab type using this precedence:
  *   terminal (inputMode==='terminal') > file (activeFileTabId) > browser
- *   (activeBrowserTabId, while inputMode==='ai') > ai (activeTabId).
- * See findActiveUnifiedTabIndex in unifiedTabOrderUtils.ts. Because browser, file,
- * and terminal all outrank the AI tab, ANY code that wants to land the user on an
- * AI tab must clear all three active-tab ids as well as set inputMode:'ai'. Leaving
+ *   (activeBrowserTabId, while inputMode==='ai') > sketch (activeSketchTabId,
+ *   while inputMode==='ai') > ai (activeTabId).
+ * See findActiveUnifiedTabIndex in unifiedTabOrderUtils.ts. Because sketch, browser,
+ * file, and terminal all outrank the AI tab, ANY code that wants to land the user on
+ * an AI tab must clear all four active-tab ids as well as set inputMode:'ai'. Leaving
  * even one dangling keeps the previous view on screen (e.g. clicking a toast while a
  * browser tab is active silently leaves the user on the browser tab).
  *
@@ -25,6 +26,7 @@ export function aiTabFocusFields(tabId?: string): Partial<Session> {
 		activeFileTabId: null,
 		activeTerminalTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		inputMode: 'ai',
 		// Landing on a standalone AI tab always leaves any active tiled group so the
 		// group's layout stops taking over the panel. A no-op when no group is active.
@@ -132,6 +134,7 @@ export function fileTabFocusFields(tabId: string): Partial<Session> {
 		activeFileTabId: tabId,
 		activeTerminalTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		inputMode: 'ai',
 		// A standalone file tab takes over the panel, so it must leave any active
 		// tiled group - otherwise the group keeps winning render precedence and the
@@ -153,9 +156,31 @@ export function fileTabFocusFields(tabId: string): Partial<Session> {
 export function browserTabFocusFields(tabId: string): Partial<Session> {
 	return {
 		activeBrowserTabId: tabId,
+		activeSketchTabId: null,
 		activeFileTabId: null,
 		activeTerminalTabId: null,
 		inputMode: 'ai',
+	};
+}
+
+/**
+ * Session patch that lands on a specific Sketch Book tab.
+ *
+ * Same contract as {@link browserTabFocusFields}: a sketch tab renders in AI
+ * mode below file and browser in the render precedence, so every selection
+ * that outranks it is cleared or the previous view stays on screen. Like the
+ * other standalone tabs it leaves any active tiled group.
+ *
+ * @param tabId - The sketch tab to activate.
+ */
+export function sketchTabFocusFields(tabId: string): Partial<Session> {
+	return {
+		activeSketchTabId: tabId,
+		activeBrowserTabId: null,
+		activeFileTabId: null,
+		activeTerminalTabId: null,
+		inputMode: 'ai',
+		activeGroupId: null,
 	};
 }
 
@@ -174,6 +199,7 @@ export function terminalTabFocusFields(tabId: string): Partial<Session> {
 		activeTerminalTabId: tabId,
 		activeFileTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		inputMode: 'terminal',
 		// A standalone terminal takes over the panel, so it must leave any active
 		// tiled group (mirrors selectTerminalTab). Without this the group stays
@@ -198,6 +224,7 @@ export function focusFieldsForTabRef(
 				activeTabId: ref.id,
 				activeFileTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 				...groupPatch,
@@ -206,6 +233,7 @@ export function focusFieldsForTabRef(
 			return {
 				activeFileTabId: ref.id,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 				...groupPatch,
@@ -214,6 +242,16 @@ export function focusFieldsForTabRef(
 			return {
 				activeFileTabId: null,
 				activeBrowserTabId: ref.id,
+				activeSketchTabId: null,
+				activeTerminalTabId: null,
+				inputMode: 'ai',
+				...groupPatch,
+			};
+		case 'sketch':
+			return {
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeSketchTabId: ref.id,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
 				...groupPatch,
@@ -222,6 +260,7 @@ export function focusFieldsForTabRef(
 			return {
 				activeFileTabId: null,
 				activeBrowserTabId: null,
+				activeSketchTabId: null,
 				activeTerminalTabId: ref.id,
 				inputMode: 'terminal',
 				...groupPatch,
@@ -229,4 +268,14 @@ export function focusFieldsForTabRef(
 		default:
 			return {};
 	}
+}
+
+/**
+ * Field patch that makes `ref` the active standalone tab, without touching
+ * activeGroupId (callers clear it as part of a dissolve). Same patch as
+ * {@link focusFieldsForTabRef} with no options; kept for the dissolve and close
+ * paths that name it. A `group` ref yields an empty patch.
+ */
+export function standaloneFocusPatch(ref: UnifiedTabRef): Partial<Session> {
+	return focusFieldsForTabRef(ref);
 }

@@ -30,11 +30,19 @@
  *   later through `onChunk`.
  */
 
+import { admitConsult, type ConsultBudgetStoreOptions } from './consult-budget';
+import {
+	buildConsultChainEnv,
+	normalizeMaxConsultationsPerTurn,
+	type ConsultChain,
+} from '../../consultBudget';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { getClaudeTokenMode } from '../../claudeTokenMode';
+import type { CodexCyberAccessProgram } from '../../codexCyberAccess';
 import type { CrossAgentRequest, CrossAgentResponseChunk } from '../../crossAgentTypes';
 import { CROSS_AGENT_SESSION_PREFIX } from '../../crossAgentTypes';
 import type { AgentSshRemoteConfig, ToolType } from '../../types';
+import { readProjectKnowledge } from '../translation/knowledge-binding';
 import { createIdleWatchdog, type IdleWatchdog } from '../control/idle-watchdog';
 import type { GroupChatSpawn } from '../groupchat/types';
 import { captureException, logger } from '../host';
@@ -44,6 +52,11 @@ import { withEffortSupport } from '../launch/opencode-effort';
 import type { SshRemoteSettingsStore } from '../launch/ssh-remote-resolver';
 import type { AgentConfig } from '../providers/definitions';
 import { buildCrossAgentPrompt } from './consult-prompt';
+import {
+	projectTabProvider,
+	type ProviderAgentOverrides,
+	type ProviderSwitchTab,
+} from './providerSwap';
 
 const LOG_CONTEXT = '[CrossAgentConsult]';
 
@@ -94,11 +107,13 @@ function consultExitError(
  * The subset of a target agent's stored session config a consult needs to spawn. Resolved by
  * the caller from its own session store.
  */
-export interface CrossAgentTargetSession {
+export interface CrossAgentTargetSession extends ProviderAgentOverrides {
 	id: string;
 	name: string;
 	toolType: ToolType;
 	cwd: string;
+	providerOverrides?: Partial<Record<ToolType, ProviderAgentOverrides>>;
+	aiTabs?: Array<ProviderSwitchTab & { id: string }>;
 	/**
 	 * Per-agent binary override. Honored ahead of detection, exactly like the tab spawn and the
 	 * Group Chat moderator: a consult that ignores it runs a DIFFERENT binary than the tab does
@@ -112,7 +127,7 @@ export interface CrossAgentTargetSession {
 	/** Per-session reasoning/effort override (threaded through like model/args). */
 	customEffort?: string;
 	/** Codex Cyber access program (Daybreak); unset is Off. */
-	cyberAccessProgram?: string;
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Per-session context-window override (folded into agentConfigValues.contextWindow). */
 	customContextWindow?: number;
 	/** Claude token-source opt-in (Claude Code targets only). */
@@ -165,6 +180,8 @@ export interface ConsultRunner {
 }
 
 export interface ConsultStartOptions {
+	maxConsultationsPerTurn?: number;
+	consultBudgetStore?: ConsultBudgetStoreOptions;
 	/** Host-only proof: preparation failed or was canceled before invoking the runner. */
 	onNotStarted?: () => void;
 	runner: ConsultRunner;
@@ -189,7 +206,10 @@ export interface ConsultStartOptions {
 	 * its own tabs carry. Optional: a host that cannot build one passes none and
 	 * the consult starts without it.
 	 */
-	getSystemPrompt?: (target: CrossAgentTargetSession) => Promise<string | undefined>;
+	getSystemPrompt?: (
+		target: CrossAgentTargetSession,
+		chain?: ConsultChain
+	) => Promise<string | undefined>;
 	/** Called with each response chunk; `done: true` marks completion/failure. */
 	onChunk: (chunk: CrossAgentResponseChunk) => void;
 }
@@ -235,7 +255,7 @@ interface ConsultThread {
 /** A chunk for this request with the fields every chunk shares filled in. */
 function buildChunk(
 	request: CrossAgentRequest,
-	target: CrossAgentTargetSession | null,
+	target: CrossAgentTargetSession | null | undefined,
 	overrides: Partial<CrossAgentResponseChunk>
 ): CrossAgentResponseChunk {
 	return {
@@ -246,7 +266,7 @@ function buildChunk(
 		targetTabId: request.targetTabId,
 		// Fall back to the raw id when the session can't be resolved.
 		targetAgentName: target?.name ?? request.targetSessionId,
-		targetToolType: (target?.toolType ?? 'claude-code') as ToolType,
+		targetToolType: target?.toolType ?? request.targetProvider ?? 'claude-code',
 		chunk: '',
 		done: false,
 		...overrides,
@@ -482,7 +502,25 @@ export function createConsultService() {
 		const { runner, sshStore, getTargetSession, onChunk } = opts;
 		const writable = opts.writable ?? false;
 
-		const target = getTargetSession(request.targetSessionId);
+		const storedTarget = getTargetSession(request.targetSessionId);
+		const consultTab = storedTarget?.aiTabs?.find((tab) => tab.id === request.targetTabId);
+		const projected = storedTarget
+			? projectTabProvider(storedTarget, consultTab, request.targetProvider)
+			: undefined;
+		const target = projected
+			? {
+					...projected.agent,
+					customModel: projected.tab?.customModel ?? projected.agent.customModel,
+					customEffort: projected.tab?.customEffort ?? projected.agent.customEffort,
+				}
+			: undefined;
+		// Renderer requests capture the destination before IPC/persistence can race a switch.
+		// Library callers without that snapshot resolve the named consult tab here.
+		const resumeAgentSessionId = request.targetProvider
+			? request.resumeAgentSessionId
+			: projected?.tab
+				? (projected.tab.agentSessionId ?? undefined)
+				: request.resumeAgentSessionId;
 
 		const baseChunk = (overrides: Partial<CrossAgentResponseChunk>): CrossAgentResponseChunk =>
 			buildChunk(request, target, overrides);
@@ -515,6 +553,10 @@ export function createConsultService() {
 
 		if (!target) {
 			emitError(`Target agent not found for session ${request.targetSessionId}`);
+			return;
+		}
+		if (consultTab?.pendingTranslation && consultTab.pendingTranslation !== target.toolType) {
+			emitError('The consult conversation needs context translation before it can run.');
 			return;
 		}
 
@@ -569,7 +611,7 @@ export function createConsultService() {
 		// buildAgentArgs append the agent's resume flag (`--resume <id>` etc.), so the target keeps
 		// memory of prior consults from the same source tab. Absent on the first mention (fresh
 		// session), exactly like a Group Chat participant's first turn.
-		const resolveConfig = (resumeAgentSessionId: string | undefined) => {
+		const resolveConfig = (sessionToResume: string | undefined) => {
 			const baseArgs = buildAgentArgs(agent, {
 				baseArgs: [...agent.args],
 				prompt: fullPrompt,
@@ -587,7 +629,7 @@ export function createConsultService() {
 				// `permissionMode` is therefore stated explicitly at both ends, keeping the args in
 				// agreement with the cwdGrant text.
 				permissionMode: writable ? 'full' : 'readonly',
-				agentSessionId: resumeAgentSessionId,
+				agentSessionId: sessionToResume,
 			});
 			return applyAgentConfigOverrides(agent, baseArgs, overrides);
 		};
@@ -598,9 +640,9 @@ export function createConsultService() {
 		// The target's own provider session id, captured from its output stream. Forwarded on the
 		// terminal chunk so the caller stores it on the consult tab and resumes it on the next
 		// mention from this source tab.
-		let capturedAgentSessionId: string | undefined = request.resumeAgentSessionId;
+		let capturedAgentSessionId: string | undefined = resumeAgentSessionId;
 		// The session the current attempt resumes; unset once the consult started over on a fresh one.
-		let resumedSessionId = request.resumeAgentSessionId;
+		let resumedSessionId = resumeAgentSessionId;
 		// Sticky once a lost session was seen, so a failed fresh retry still names it.
 		let recoveredFromLostSession = false;
 		// Assigned once the consult is actually under way (see below). Held on a const object so
@@ -728,10 +770,13 @@ export function createConsultService() {
 			);
 		};
 
+		// Admitted once, below: starting over on a fresh session spends no second consult.
+		let targetChain = request.consultChain;
+
 		/** Start the target's process, resuming `resumedSessionId` when it is set. */
 		const launch = async (configResolution: ReturnType<typeof resolveConfig>): Promise<void> => {
 			try {
-				const appendSystemPrompt = await opts.getSystemPrompt?.(target);
+				const appendSystemPrompt = await opts.getSystemPrompt?.(target, targetChain);
 				if (settled) return;
 				const spawnResult = await runner.start(
 					{
@@ -742,8 +787,14 @@ export function createConsultService() {
 						args: configResolution.args,
 						cwd: target.cwd,
 						prompt: fullPrompt,
-						customEnvVars:
-							configResolution.effectiveCustomEnvVars ?? opts.getCustomEnvVars?.(target.toolType),
+						customEnvVars: {
+							...(configResolution.effectiveCustomEnvVars ??
+								opts.getCustomEnvVars?.(target.toolType) ??
+								{}),
+							...(targetChain ? buildConsultChainEnv(targetChain) : {}),
+						},
+						projectKnowledge: readProjectKnowledge(target.projectKnowledge),
+						maestroAgentId: target.id,
 						agentConfigValues,
 						sshRemoteConfig: target.sshRemoteConfig,
 						tokenMode: getClaudeTokenMode(target, {
@@ -835,7 +886,24 @@ export function createConsultService() {
 			return;
 		}
 
-		await launch(resolveConfig(request.resumeAgentSessionId));
+		if (!targetChain) {
+			const admission = admitConsult(
+				{
+					chain: request.sourceConsultChain,
+					fromAgent: false,
+					limit: normalizeMaxConsultationsPerTurn(opts.maxConsultationsPerTurn),
+				},
+				opts.consultBudgetStore
+			);
+			if (!admission.allowed) {
+				settled = true;
+				release();
+				emitError(admission.message);
+				return;
+			}
+			targetChain = admission.chain;
+		}
+		await launch(resolveConfig(resumeAgentSessionId));
 	}
 
 	/**

@@ -8,7 +8,11 @@ import {
 } from '../../shared/pianola/judge-answers';
 import { nativeCurrentTurns } from './current-turn';
 import { pianolaNewTabSpawns } from './pianola-new-tab-dispatch';
-import { decide } from '../../shared/pianola/pianola-policy';
+import {
+	AUTO_DRIVE_ANSWERS_REASON,
+	autoDriveOwnsAsk,
+	decide,
+} from '../../shared/pianola/pianola-policy';
 import * as defaultStore from './pianola-store-main';
 import type { MessageHandlerCallbacks } from '../web-server/handlers/messageHandlers/types';
 import {
@@ -271,6 +275,7 @@ async function sendClaimedDecision(
 				false,
 				undefined,
 				true,
+				undefined,
 				undefined,
 				true,
 				...(native ? [record.id] : []),
@@ -723,6 +728,14 @@ export async function resolvePianolaDecision(
 			snapshot.owners.find((owner) => owner.id === actor.agentId)?.remote !== false
 		)
 			throw new Error('Assigned manager tab is no longer eligible');
+		if (
+			request.answer !== undefined &&
+			autoDriveOwnsAsk(
+				snapshot.owners.find((owner) => owner.id === record.agentId),
+				life.guard.nativeQuestion
+			)
+		)
+			throw new Error(AUTO_DRIVE_ANSWERS_REASON);
 	}
 	const { classification, messages } = currentAsk(callbacks, record);
 	if (

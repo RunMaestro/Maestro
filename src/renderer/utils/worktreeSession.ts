@@ -35,11 +35,11 @@ export function getWorktreeSshRemoteId(
  *
  * Two modes determined by the presence of `worktreeParentPath`:
  * - New model: sets `parentSessionId`, `worktreeBranch`, `customContextWindow`,
- *   `nudgeMessage`, `autoRunFolderPath`. Shell log says "Worktree Session Ready."
+ *   `nudgeMessage`, `autoDrive`, `autoRunFolderPath`. Shell log says "Worktree Session Ready."
  *   `inputMode` derived from `toolType`.
  * - Legacy model: sets `worktreeParentPath` (no `parentSessionId`). Shell log says
  *   "Shell Session Ready." `inputMode` copied directly from parent. Does NOT set
- *   `customContextWindow`, `nudgeMessage`, `autoRunFolderPath`.
+ *   `customContextWindow`, `nudgeMessage`, `autoDrive`, `autoRunFolderPath`.
  */
 export interface BuildWorktreeSessionParams {
 	parentSession: Session;
@@ -127,6 +127,24 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		customEnvVarsDisabled: params.parentSession.customEnvVarsDisabled
 			? { ...params.parentSession.customEnvVarsDisabled }
 			: undefined,
+		// Same provider, same environment, so the same gateway: a worktree agent
+		// that went direct while its parent was proxied would be a silent change.
+		gatewayUrl: params.parentSession.gatewayUrl,
+		tokenProxyMode: params.parentSession.tokenProxyMode,
+		tokenProxyRetrieval: params.parentSession.tokenProxyRetrieval,
+		// And the same model source: a worktree agent on the provider's cloud
+		// model while its parent runs on a local one would spend money the user
+		// chose not to spend.
+		runOn: params.parentSession.runOn,
+		// And the same tier targets, for the same reason: a `low` task the parent
+		// sends to a local model must not reach the cloud from its worktree.
+		tierTargets: params.parentSession.tierTargets,
+		// And the same background requests target: it is read with the gateway
+		// and the proxy mode above, which the worktree agent already shares.
+		backgroundRequests: params.parentSession.backgroundRequests,
+		// And the same System One switch: an agent the user switched off must not
+		// start asking, and spending, from a worktree of the same project.
+		systemOneOptOut: params.parentSession.systemOneOptOut,
 		customModel: params.parentSession.customModel,
 		customEffort: params.parentSession.customEffort,
 		// Travels with the model: a model without Daybreak needs the parent's
@@ -141,6 +159,7 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// timeline and compaction threshold disagreeing across a worktree split.
 		contextWindowSource: isLegacy ? undefined : params.parentSession.contextWindowSource,
 		nudgeMessage: isLegacy ? undefined : params.parentSession.nudgeMessage,
+		autoDrive: isLegacy ? undefined : params.parentSession.autoDrive,
 		newSessionMessage: isLegacy ? undefined : params.parentSession.newSessionMessage,
 		autoRunFolderPath: isLegacy ? undefined : params.parentSession.autoRunFolderPath,
 	} as Session;

@@ -335,7 +335,7 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **Evidence:** `src/renderer/utils/ipcErrorMessage.ts` (rc, one argument, strips one wrapper) and `src/shared/serializeError.ts` (main, `fallback` argument, keeps the innermost of nested `: Error:` layers). After the merge, `FilePreview.tsx` and `useGroupChatHandlers.ts` import the shared one; every other caller imports the renderer one.
 - **Why it matters:** the two disagree on input that is not an `Error` (`String(error)` vs. the fallback) and on a re-thrown handler error (`Failed to write file: Error: Unable to connect...` keeps its prefix in one and not the other), so the same failure reads differently in two surfaces.
 - **KEEP:** the shared one in `src/shared/serializeError.ts`: it is a superset, and main already ships it.
-- **CONSOLIDATE:** make `src/renderer/utils/ipcErrorMessage.ts` re-export it, check the renderer tests that pin the one-argument behaviour, then move the callers and delete the file. Update the CLAUDE.md index entry in the same change.
+- **CONSOLIDATE:** make `src/renderer/utils/ipcErrorMessage.ts` re-export it, check the renderer tests that pin the one-argument behaviour, then move the callers and delete the file. Update its index line in the same change (find it with `npm run -s utils:find`).
 - **Estimated savings:** ~25 lines; the value is one error string per failure.
 
 ---

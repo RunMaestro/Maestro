@@ -1,3 +1,4 @@
+import { parseAutoDriveSettings, type AutoDriveSettings } from './autoDrive';
 import { newEmptyTranscript } from './sessionTranscript';
 /**
  * The record a brand-new agent starts as: one idle AI tab and every empty
@@ -147,6 +148,7 @@ export interface DuplicateAgentSource {
 	isPianola?: boolean;
 	additionalDirectories?: AdditionalDirectory[];
 	nudgeMessage?: string;
+	autoDrive?: AutoDriveSettings;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -161,6 +163,7 @@ export interface DuplicateAgentSource {
 	retryOnAvailabilityErrors?: boolean;
 	retryOnTokenExhaustion?: boolean;
 	codexAutoResetOnExhaustion?: boolean;
+	codexKeepAlive?: boolean;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig?: {
@@ -192,6 +195,7 @@ export interface DuplicateAgentInput {
 	groupId?: string;
 	additionalDirectories: AdditionalDirectory[];
 	nudgeMessage?: string;
+	autoDrive?: AutoDriveSettings;
 	newSessionMessage?: string;
 	customPath?: string;
 	customArgs?: string;
@@ -206,6 +210,8 @@ export interface DuplicateAgentInput {
 	retryOnAvailabilityErrors: boolean;
 	retryOnTokenExhaustion: boolean;
 	codexAutoResetOnExhaustion: boolean;
+	/** Only `false` is carried; absent means on. */
+	codexKeepAlive?: false;
 	codexTransport?: CodexTransport;
 	harnessControlMode?: HarnessControlMode;
 	sessionSshRemoteConfig:
@@ -266,6 +272,7 @@ export function buildDuplicateAgentInput(
 		// Cloned, never aliased: the modal edits rows in place.
 		additionalDirectories: (source.additionalDirectories ?? []).map((d) => ({ ...d })),
 		nudgeMessage: trimmedOrUndefined(source.nudgeMessage),
+		autoDrive: parseAutoDriveSettings(source.autoDrive),
 		newSessionMessage: trimmedOrUndefined(source.newSessionMessage),
 		customPath: trimmedOrUndefined(source.customPath),
 		customArgs: trimmedOrUndefined(source.customArgs),
@@ -282,6 +289,7 @@ export function buildDuplicateAgentInput(
 		retryOnTokenExhaustion: resilienceEnabled(source.retryOnTokenExhaustion),
 		// A copy must not start spending reset credits the original never did.
 		codexAutoResetOnExhaustion: source.codexAutoResetOnExhaustion === true,
+		...(source.codexKeepAlive === false ? { codexKeepAlive: false as const } : {}),
 		// A stored choice is carried; an unset one stays unset, which is the default for a Codex copy.
 		codexTransport: isCodexTransport(source.codexTransport) ? source.codexTransport : undefined,
 		...(source.harnessControlMode === 'native' ? { harnessControlMode: 'native' as const } : {}),

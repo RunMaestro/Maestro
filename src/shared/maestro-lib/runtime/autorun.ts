@@ -45,6 +45,8 @@ import { resolveAutoResumePolicy, type AutoResumePolicy } from '../../autorunAut
 import { describeUnresolvedHaltMarker } from '../../autorunMarkers';
 import { formatSteeringNotesBlock, joinAutoRunPromptBlocks } from '../../autorunSteering';
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { describeAutoRunTurn } from '../../autoRunTurn';
+import { parseLocalModelEndpoints } from '../../local-models/endpoints';
 import { goalVerifyCommandField } from '../../goalDriven/goalVerification';
 import type { GoalRunConfig } from '../../goalDriven/types';
 import type { Playbook, SessionInfo } from '../../types';
@@ -429,6 +431,27 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 
 	const steering = createSteeringLedger({ now, newId: generateUUID });
 
+	/** Put what a task or goal iteration is sent with on the run's frame, for a client's pills. */
+	function recordTurn(agentId: string, request: AutoRunTurnRequest): void {
+		if (request.purpose !== 'task' && request.purpose !== 'goal-iteration') return;
+		const handle = runs.get(agentId);
+		if (!handle) return;
+		const agent = repository.getAgent(agentId);
+		const settings = readSettingsStore(paths.settingsFile);
+		handle.wire = {
+			...handle.wire,
+			currentTurn: describeAutoRunTurn(
+				{
+					model: request.model ?? agent?.customModel,
+					effort: request.effort ?? agent?.customEffort,
+					runOn: request.runOn ?? agent?.runOn,
+				},
+				settings.status === 'ok' ? parseLocalModelEndpoints(settings.data.localModelEndpoints) : []
+			),
+		};
+		publish(handle);
+	}
+
 	/**
 	 * A task or goal iteration takes every note waiting for its run and opens with the block an
 	 * agent reads, as the desktop's runners do; its reply comes back to the notes. Synopsis and
@@ -509,7 +532,12 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			}
 		};
 		return {
-			turns: { run: (request) => runSteered(agentId, request, (steered) => turns.run(steered)) },
+			turns: {
+				run: (request) => {
+					recordTurn(agentId, request);
+					return runSteered(agentId, request, (steered) => turns.run(steered));
+				},
+			},
 			...(host.runGoalVerify ? { verify: { run: runCheck } } : {}),
 			documents,
 			history: {
@@ -794,6 +822,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 					...(input.model ? { model: input.model } : {}),
 					...(input.effort ? { effort: input.effort } : {}),
 					...(input.ignoreModelHints ? { ignoreModelHints: true } : {}),
+					...(input.runOn ? { runOn: input.runOn } : {}),
 					signal: abort.signal,
 				},
 				buildDeps(agentId, controller)
@@ -863,6 +892,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 				{
 					...(input.model ? { model: input.model } : {}),
 					...(input.effort ? { effort: input.effort } : {}),
+					...(input.runOn ? { runOn: input.runOn } : {}),
 					signal: abort.signal,
 				},
 				buildDeps(agentId, controller)

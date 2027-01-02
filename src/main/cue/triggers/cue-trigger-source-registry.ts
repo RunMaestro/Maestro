@@ -24,6 +24,7 @@ import { createCueGitHubPollerTriggerSource } from './cue-github-poller-trigger-
 import { createCueHeartbeatTriggerSource } from './cue-heartbeat-trigger-source';
 import { createCueIdleTriggerSource } from './cue-idle-trigger-source';
 import { createCueOnceTriggerSource } from './cue-once-trigger-source';
+import { createCuePowerTriggerSource } from './cue-power-trigger-source';
 import { createCuePresenceTriggerSource } from './cue-presence-trigger-source';
 import { createCueScheduledTriggerSource } from './cue-scheduled-trigger-source';
 import { createCueTaskScannerTriggerSource } from './cue-task-scanner-trigger-source';
@@ -55,6 +56,9 @@ export function createTriggerSource(
 		case 'presence.return':
 		case 'presence.leave':
 			return createCuePresenceTriggerSource(ctx);
+		case 'power.battery':
+		case 'power.ac':
+			return createCuePowerTriggerSource(ctx);
 		case 'system.wake':
 			return createCueWakeTriggerSource(ctx);
 		case 'agent.idle':

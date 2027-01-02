@@ -113,8 +113,8 @@ describe('tabExport', () => {
 				expect(html).toContain('--bg-secondary: #21222c');
 				expect(html).toContain('--bg-tertiary: #343746');
 				expect(html).toContain('--text-primary: #f8f8f2');
-				expect(html).toContain('--text-secondary: #6272a4');
-				expect(html).toContain('--text-dim: #6272a4');
+				expect(html).toContain(`--text-secondary: ${mockTheme.colors.textDim}`);
+				expect(html).toContain(`--text-dim: ${mockTheme.colors.textDim}`);
 				expect(html).toContain('--border: #44475a');
 				expect(html).toContain('--accent: #bd93f9');
 				expect(html).toContain('--accent-dim: rgba(189, 147, 249, 0.2)');

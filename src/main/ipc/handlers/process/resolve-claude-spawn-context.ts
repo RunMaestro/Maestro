@@ -1,4 +1,8 @@
 import * as path from 'path';
+import {
+	providerOverridesFor,
+	type ProviderSwitchAgent,
+} from '../../../../shared/maestro-lib/agents/providerSwap';
 import Store from 'electron-store';
 import type { AgentConfig } from '../../../agents/definitions';
 import { resolveClaudeSpawnMode } from '../../../agents/resolveClaudeSpawnMode';
@@ -9,6 +13,7 @@ import {
 import { ensureRemoteMaestroPProbed } from '../../../agents/probeRemoteMaestroP';
 import { getRemoteMaestroPCanSteer } from '../../../agents/remoteMaestroPCache';
 import { getClaudeTokenMode } from '../../../../shared/claudeTokenMode';
+import { runOnHarnessMode } from '../../../../shared/local-models/run-on';
 import { encodeClaudeProjectPath } from '../../../../shared/pathUtils';
 import { resolveConfigDirKey } from '../../../stores/claudeUsageStore';
 import { REGEX_AI_SUFFIX } from '../../../constants';
@@ -44,6 +49,8 @@ export interface ClaudeSpawnContext {
 
 type PersistedSessionRecord = {
 	id?: string;
+	toolType?: import('../../../../shared/types').ToolType;
+	providerOverrides?: ProviderSwitchAgent['providerOverrides'];
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -93,6 +100,17 @@ export async function resolveClaudeSpawnContext(
 		 * key names a directory claude never writes to.
 		 */
 		envLayers: ClaudeSpawnEnvLayers;
+		/**
+		 * The agent's stored model source, as data. One that names a source
+		 * keeps the turn on `claude --print` (`runOnHarnessMode`).
+		 */
+		runOn?: unknown;
+		/**
+		 * Keep this turn on `claude --print` whatever the token mode says. A
+		 * Sketch Book restricted turn sets it: its posture is a command line
+		 * the maestro-p TUI would not pass through unchanged.
+		 */
+		forceApiMode?: boolean;
 	}
 ): Promise<ClaudeSpawnContext> {
 	const isClaudeCode =
@@ -138,11 +156,21 @@ export async function resolveClaudeSpawnContext(
 		// fields inline, so they all missed the record and ran `claude --print` on an
 		// agent set to TUI. Matching the record whose id prefixes the process id
 		// covers every `{agentId}-*` shape, including ones added later.
-		const persistedSession = findOwningSessionRecord(
+		const owner = findOwningSessionRecord(
 			deps.sessionsStore.get('sessions', []) as PersistedSessionRecord[],
 			config.sessionId,
 			baseSessionId
 		);
+		const persistedSession =
+			owner?.toolType && owner.toolType !== 'claude-code'
+				? {
+						id: owner.id,
+						...providerOverridesFor(
+							owner as PersistedSessionRecord & ProviderSwitchAgent,
+							'claude-code'
+						),
+					}
+				: owner;
 
 		// Over SSH, warm the remote maestro-p probe BEFORE resolving so the
 		// resolver's TUI->API backstop fires on the very first spawn - the
@@ -162,19 +190,24 @@ export async function resolveClaudeSpawnContext(
 			}
 		}
 
-		const tokenMode = getClaudeTokenMode(
-			{
-				enableMaestroP: persistedSession?.enableMaestroP ?? config.enableMaestroP,
-				// Fall back to the inline config when the persisted lookup misses
-				// (e.g. background synopsis spawns under a synthetic sessionId that
-				// won't match any persisted session, so they forward the token-mode
-				// fields explicitly on the spawn payload).
-				maestroPMode: persistedSession?.maestroPMode ?? config.maestroPMode,
-			},
-			// Remote agents default to the TUI when the user hasn't chosen,
-			// unless the remote has no maestro-p to run it (then API).
-			{ sshEnabled: isSshEnabled, sshMaestroPAvailable: remoteMaestroPAvailable }
+		const chosenTokenMode = runOnHarnessMode(
+			deps.runOn,
+			getClaudeTokenMode(
+				{
+					enableMaestroP: persistedSession?.enableMaestroP ?? config.enableMaestroP,
+					// Fall back to the inline config when the persisted lookup misses
+					// (e.g. background synopsis spawns under a synthetic sessionId that
+					// won't match any persisted session, so they forward the token-mode
+					// fields explicitly on the spawn payload).
+					maestroPMode: persistedSession?.maestroPMode ?? config.maestroPMode,
+				},
+				// Remote agents default to the TUI when the user hasn't chosen,
+				// unless the remote has no maestro-p to run it (then API).
+				{ sshEnabled: isSshEnabled, sshMaestroPAvailable: remoteMaestroPAvailable }
+			),
+			'api'
 		);
+		const tokenMode = deps.forceApiMode ? 'api' : chosenTokenMode;
 
 		const decision = resolveClaudeSpawnMode({
 			agent,

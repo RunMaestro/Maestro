@@ -133,11 +133,17 @@ export function buildBatonCopyCss(settings: BatonSettings): string {
 ${glintKeyframes(settings, 'wand-glint')}
 
 .wand-glint {
-  animation: wand-glint ${settings.duration}s ${settings.easing} infinite;
+  /* Paused on purpose: src/renderer/utils/motionClock.ts moves the delay. */
+  animation: wand-glint ${settings.duration}s ${settings.easing} infinite paused;
 }
 
 /* Stagger each glint so they do not fire in unison */
-${staggerDelays.map((delay, i) => `.wand-glint-${i + 1} { animation-delay: ${delay}s; }`).join('\n')}
+${staggerDelays
+	.map(
+		(delay, i) =>
+			`.wand-glint-${i + 1} { animation-delay: calc(var(--motion-clock, 0s) + ${delay}s - ${settings.duration}s); }`
+	)
+	.join('\n')}
 
 @media (prefers-reduced-motion: reduce) {
   .wand-glint {

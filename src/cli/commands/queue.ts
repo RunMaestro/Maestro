@@ -11,13 +11,15 @@ import { withMaestroClient } from '../services/maestro-client';
 import { emitCodedError, exitIfMaestroNotRunning } from '../services/session-command';
 import { resolveAgentId } from '../services/storage';
 import { errorText } from '../../shared/serializeError';
+import { matchesQueueFilter } from '../../shared/queueFilter';
+import { splitFilterTerms } from '../../shared/stringUtils';
 import {
 	QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS,
 	type QueueSteerOutcome,
 	type QueueSteerResult,
 } from '../../shared/chatSteering';
 import type { MentionRouting } from '../../shared/crossAgentContext';
-import { ExitCode } from '../exit-codes';
+import { ExitCode, exitCodeForError } from '../exit-codes';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -60,6 +62,7 @@ interface QueueListSession {
 
 export interface QueueListOptions {
 	agent?: string;
+	filter?: string;
 }
 
 export interface QueueRemoveOptions {
@@ -101,7 +104,9 @@ export interface QueueSendNowOptions {
  */
 function failQueueError(error: unknown, checkNotRunning = true): never {
 	if (checkNotRunning) exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-	return emitCodedError(`Command failed: ${errorText(error)}`, 'COMMAND_FAILED');
+	return emitCodedError(`Command failed: ${errorText(error)}`, 'COMMAND_FAILED', {
+		exitCode: exitCodeForError(error),
+	});
 }
 
 function resolveQueueAgent(agent: string): string | undefined {
@@ -202,13 +207,14 @@ async function runQueueItemCommand<T extends { success?: boolean; error?: string
 }
 
 /**
- * `maestro-cli queue list [--agent <id>]` - print the desktop execution queue
+ * `maestro-cli queue list [--agent <id>] [--filter <text>]` - print the desktop execution queue
  * as JSON. With --agent, only that agent's queue is returned (even when empty);
- * without it, every agent that currently has queued items.
+ * without it, every agent that currently has queued items. --filter keeps the
+ * items the Execution Queue's filter box would.
  */
 export async function queueList(options: QueueListOptions): Promise<void> {
 	const peer = peerQueueTarget(options.agent);
-	if (peer) return queueListPeer(peer);
+	if (peer) return queueListPeer(peer, options.filter);
 	let sessionId: string | undefined;
 	if (options.agent) {
 		sessionId = resolveQueueAgent(options.agent);
@@ -225,11 +231,26 @@ export async function queueList(options: QueueListOptions): Promise<void> {
 		if (result.success === false) {
 			return emitCodedError(result.error ?? 'Failed to list queue', 'LIST_FAILED');
 		}
-		const queues = result.queues ?? [];
+		const queues = filterQueues(result.queues ?? [], options.filter, !sessionId);
 		console.log(JSON.stringify({ success: true, queues, totalItems: countItems(queues) }, null, 2));
 	} catch (error) {
 		return failQueueError(error);
 	}
+}
+
+/** `dropEmpty` leaves out agents with no hit; a named agent's queue is listed even when empty. */
+function filterQueues(
+	queues: QueueListSession[],
+	filter: string | undefined,
+	dropEmpty: boolean
+): QueueListSession[] {
+	const terms = splitFilterTerms(filter ?? '');
+	if (terms.length === 0) return queues;
+	const filtered = queues.map((q) => ({
+		...q,
+		items: q.items.filter((item) => matchesQueueFilter({ ...item, agentName: q.name }, terms)),
+	}));
+	return dropEmpty ? filtered.filter((q) => q.items.length > 0) : filtered;
 }
 
 function countItems(queues: QueueListSession[]): number {
@@ -257,7 +278,7 @@ function failPeer(error: unknown): never {
 }
 
 /** `queue list --agent <peer:agent>`: the host's queue, in the local verb's shape plus `peer`. */
-async function queueListPeer(target: PeerTarget): Promise<void> {
+async function queueListPeer(target: PeerTarget, filter: string | undefined): Promise<void> {
 	let read: { peer: string; queue: QueueListSession };
 	try {
 		read = await withPeerAgent(target, async ({ agent, client, peer }) => {
@@ -278,7 +299,7 @@ async function queueListPeer(target: PeerTarget): Promise<void> {
 		failPeer(error);
 		return;
 	}
-	const queues = [read.queue];
+	const queues = filterQueues([read.queue], filter, false);
 	console.log(
 		JSON.stringify(
 			{ success: true, queues, totalItems: countItems(queues), peer: read.peer },
@@ -438,7 +459,9 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
  * `maestro-cli queue edit <item-id> --agent <id> --text <text> [--model <m>] [--effort <e>]` -
  * rewrite a queued message in place, like the Edit button on its queued card. It keeps its place,
  * hold, and images. `--model` / `--effort` replace the item's own pair (one left out means the
- * agent's default); with neither, the item keeps them. Fails with ITEM_NOT_FOUND when it no
+ * agent's default); with neither, the item keeps them. `--model` also takes a message queued on a
+ * Local Models source off it, as a pick in the card's Edit does: the source's model would replace
+ * the one named here. Fails with ITEM_NOT_FOUND when it no
  * longer waits.
  */
 export async function queueEdit(itemId: string, options: QueueEditOptions): Promise<void> {
@@ -453,6 +476,7 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
 			? {
 					...(options.model ? { model: options.model } : {}),
 					...(options.effort ? { effort: options.effort } : {}),
+					...(options.model !== undefined ? { runOn: { type: 'provider' as const } } : {}),
 				}
 			: undefined;
 	const edit: QueuedTurnEdit = { text: options.text, ...(turnSettings ? { turnSettings } : {}) };

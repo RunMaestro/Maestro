@@ -41,6 +41,7 @@ import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
 import { useCueFleetSummary } from '../../hooks/cue/useCueFleetSummary';
 import { CueModalHeader, CUE_MODAL_TAB_IDS, type CueModalTab } from './CueModalHeader';
+import { CueBatteryTab } from './CueBatteryTab';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
 import { PipelineListTab } from './PipelineListTab';
@@ -624,6 +625,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									fleetError={fleetError}
 									onOpenPipeline={handleOpenPipelineByName}
 									onOpenAgent={handleOpenAgent}
+									onOpenBattery={() => handleSetActiveTab('battery')}
 									onStopRun={stopRun}
 									onStopAll={stopAll}
 								/>
@@ -669,6 +671,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									onOpenPolicyReceipt={handleOpenPolicyReceipt}
 								/>
 							</div>
+						) : activeTab === 'battery' ? (
+							<CueBatteryTab theme={theme} onChanged={handleRetry} />
 						) : activeTab === 'backup' ? (
 							<div className="flex-1 min-h-0 flex flex-col">
 								<BackupTab theme={theme} />
@@ -677,6 +681,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							<CueSafetyTab
 								theme={theme}
 								presetState={cuePolicy.presetState}
+								screenStatus={cuePolicy.screenStatus}
 								waivers={cuePolicy.waivers}
 								auditEvents={cuePolicy.auditEvents}
 								auditNextCursor={cuePolicy.auditNextCursor}

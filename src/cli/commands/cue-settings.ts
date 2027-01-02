@@ -9,6 +9,10 @@
  * running offline or with `--data-dir`. Every write is CP1 policy-gated via
  * `enforceConfigPolicyWithInlineFlags()` and exits with `ExitCode.PolicyBlocked`
  * (6) when blocked.
+ *
+ * `--save-battery` and `--injection-second-opinion` are the exceptions
+ * ({@link APP_SWITCHES}): they belong to this computer, not to a project, so
+ * they are app settings and never touch a cue.yaml.
  */
 
 import * as yaml from 'js-yaml';
@@ -17,6 +21,8 @@ import {
 	withoutPerRootCueSettings,
 	type CueSettings,
 } from '../../shared/cue/contracts';
+import { DEFAULT_CUE_SAVE_BATTERY } from '../../shared/cue/battery-hold';
+import { DEFAULT_CUE_INJECTION_SECOND_OPINION } from '../../shared/cue/injection-second-opinion';
 import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
 import { readCueConfigFile, writeCueConfigFile } from '../../main/cue/config/cue-config-repository';
 import { validateSettings } from '../../main/cue/config/cue-config-validator';
@@ -24,7 +30,7 @@ import { withCueYamlLocks } from '../../main/cue/config/cue-yaml-lock';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { formatTextTable } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
-import { readLiveSessions } from '../services/storage';
+import { readLiveSessions, readSettingValue, writeSettingValue } from '../services/storage';
 import {
 	callCueBridge,
 	callCueBridgeOrOffline,
@@ -63,6 +69,10 @@ export interface CueSettingsSetOptions extends InlineCuePolicyOptions {
 	susfactorThreshold?: string;
 	susfactorFailMode?: string;
 	susfactorMaxChars?: string;
+	/** This computer's Save battery switch (app setting, not cue.yaml). */
+	saveBattery?: string;
+	/** This computer's second opinion on a prompt-injection hit (app setting). */
+	injectionSecondOpinion?: string;
 }
 
 function parseFiniteNumberOption(
@@ -241,10 +251,59 @@ function parseSettingsPatch(options: CueSettingsSetOptions): Partial<CueSettings
 	return patch as Partial<CueSettings>;
 }
 
-function formatSettingsTable(settings: CueSettings): string {
+interface AppSwitch {
+	/** The option on the command line, and the key in the JSON output. */
+	opt: 'saveBattery' | 'injectionSecondOpinion';
+	flag: string;
+	/** The app setting it writes. */
+	setting: string;
+	fallback: boolean;
+	/** Its row in the text table. */
+	row: string;
+	on: string;
+	off: string;
+}
+
+/** The switches of this computer: app settings, saved apart from any cue.yaml. */
+const APP_SWITCHES: readonly AppSwitch[] = [
+	{
+		opt: 'saveBattery',
+		flag: '--save-battery',
+		setting: 'cueSaveBattery',
+		fallback: DEFAULT_CUE_SAVE_BATTERY,
+		row: 'save_battery (this computer)',
+		on: 'Save battery is on: heartbeat, scheduled and GitHub agent work waits for power on battery',
+		off: 'Save battery is off: Cue runs the same on battery',
+	},
+	{
+		opt: 'injectionSecondOpinion',
+		flag: '--injection-second-opinion',
+		setting: 'cueInjectionSecondOpinion',
+		fallback: DEFAULT_CUE_INJECTION_SECOND_OPINION,
+		row: 'injection_second_opinion (this computer)',
+		on: 'The second opinion is on: text the local prompt-injection screen flags goes to your System One engine before a run is stopped. A cloud engine is sent only text of a public GitHub repository',
+		off: 'The second opinion is off: a hit on the local prompt-injection screen stops the run, except on the comments of a verified review bot',
+	},
+];
+
+type AppSwitchValues = Partial<Record<AppSwitch['opt'], boolean>>;
+
+function readAppSwitches(): AppSwitchValues {
+	return Object.fromEntries(
+		APP_SWITCHES.map(({ opt, setting, fallback }) => {
+			const stored = readSettingValue(setting);
+			return [opt, typeof stored === 'boolean' ? stored : fallback];
+		})
+	);
+}
+
+function formatSettingsTable(settings: CueSettings, switches: AppSwitchValues = {}): string {
 	const entries = Object.entries(settings)
 		.filter(([, value]) => value !== undefined)
 		.map(([key, value]) => [key, String(value)]);
+	for (const { opt, row } of APP_SWITCHES) {
+		if (switches[opt] !== undefined) entries.push([row, String(switches[opt])]);
+	}
 	return formatTextTable(['SETTING', 'VALUE'], entries);
 }
 
@@ -263,8 +322,8 @@ export async function cueSettingsGet(options: CueSettingsGetOptions): Promise<vo
 				fallbackError: 'Cue settings action "cue_settings_get" failed',
 			}),
 		{
-			json: (settings, via) => ({ ok: true, via, settings }),
-			text: (settings) => console.log(formatSettingsTable(settings)),
+			json: (settings, via) => ({ ok: true, via, settings, ...readAppSwitches() }),
+			text: (settings) => console.log(formatSettingsTable(settings, readAppSwitches())),
 		}
 	);
 }
@@ -276,9 +335,35 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		requireDataDirOrExit({ json: options.json });
 	}
 	const patch = parseSettingsPatch(options);
-	if (Object.keys(patch).length === 0) {
+	const switches = APP_SWITCHES.flatMap((appSwitch) => {
+		const raw = options[appSwitch.opt];
+		if (raw === undefined) return [];
+		return [{ ...appSwitch, value: parseBooleanOption(appSwitch.flag, raw, options) }];
+	});
+	const changesYaml = Object.keys(patch).length > 0;
+	if (switches.length > 0) {
+		// Refused rather than half applied: the cue.yaml write below can still be
+		// blocked by policy, and by then the switch would have moved.
+		if (changesYaml) {
+			failUsage(
+				`${switches[0].flag} is this computer's setting and is saved apart from the cue.yaml settings. Set it in its own command`,
+				options
+			);
+		}
+		for (const { setting, value } of switches) writeSettingValue(setting, value);
+		console.log(
+			options.json
+				? JSON.stringify({
+						ok: true,
+						...Object.fromEntries(switches.map(({ opt, value }) => [opt, value])),
+					})
+				: switches.map(({ value, on, off }) => `${value ? on : off}.`).join('\n')
+		);
+		return;
+	}
+	if (!changesYaml) {
 		failUsage(
-			'Pass at least one setting flag (e.g. --max-concurrent, --max-global-concurrent, --max-chain-runs, --timeout-minutes, --queue-size)',
+			'Pass at least one setting flag (e.g. --max-concurrent, --max-global-concurrent, --max-chain-runs, --timeout-minutes, --queue-size, --save-battery, --injection-second-opinion)',
 			options
 		);
 	}

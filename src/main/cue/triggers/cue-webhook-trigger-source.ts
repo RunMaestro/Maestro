@@ -13,8 +13,9 @@
  */
 
 import { normalizeWebhookPath } from '../../../shared/cue';
+import { extractWebhookScorableText } from '../../../shared/cue/outside-text';
 import { createCueEvent } from '../cue-types';
-import { extractWebhookScorableText, guardWebhookEvent } from '../cue-susfactor';
+import { guardWebhookEvent } from '../cue-susfactor';
 import {
 	buildCueWebhookUrl,
 	CueWebhookUnavailableError,

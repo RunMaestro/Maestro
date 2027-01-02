@@ -23,6 +23,9 @@ function makeSusFactorBlock(overrides: Partial<CueSusFactorBlock> = {}): CueSusF
 		eventType: 'github.pull_request',
 		itemRef: 'PR #418',
 		url: 'https://github.com/acme/repo/pull/418',
+		detector: 'susfactor',
+		outcome: 'blocked',
+		reason: null,
 		score: 0.97,
 		threshold: 0.95,
 		eventJson: JSON.stringify({
@@ -224,26 +227,65 @@ describe('CueSafetyAttention', () => {
 		);
 	});
 
-	it('shows one card for a text two automations held, with a decision for each and one for both', async () => {
-		const { props } = renderList({
+	it('says why a held event waits, without naming a detector that did not run', () => {
+		renderList({
 			susFactorBlocks: [
-				makeSusFactorBlock({ subscriptionId: 'sub-replies', subscriptionName: 'pr-replies' }),
-				makeSusFactorBlock(),
-				makeSusFactorBlock({ subscriptionId: 'sub-done', allowed: true }),
+				makeSusFactorBlock({
+					detector: 'injection-screen',
+					outcome: 'held',
+					score: null,
+					reason: 'Prompt Guard 2 is not installed.',
+				}),
 			],
 		});
 
-		expect(screen.getByText('Waiting for you (1)')).toBeInTheDocument();
-		expect(screen.getAllByTestId('susfactor-block-sfhash1234567890')).toHaveLength(1);
-		expect(screen.getByTestId('susfactor-allow-sub-replies-sfhash1234567890')).toBeEnabled();
-		expect(screen.getByTestId('susfactor-allow-sub-pr-triage-sfhash1234567890')).toBeEnabled();
-
-		fireEvent.click(screen.getByTestId('susfactor-dismiss-all-sfhash1234567890'));
-		await waitFor(() => expect(props.onDismissSusFactorBlock).toHaveBeenCalledTimes(2));
-		expect(
-			vi.mocked(props.onDismissSusFactorBlock).mock.calls.map(([input]) => input.subscriptionId)
-		).toEqual(['sub-replies', 'sub-pr-triage']);
+		const card = screen.getByTestId('susfactor-block-sfhash1234567890');
+		expect(card).toHaveTextContent('HELD');
+		expect(card).toHaveTextContent('Prompt Guard 2 is not installed.');
+		expect(card).not.toHaveTextContent('SusFactor');
 	});
+
+	it('keeps the review open with the reason when an allow is refused', async () => {
+		const { props } = renderList({
+			susFactorBlocks: [makeSusFactorBlock()],
+			onAllowSusFactorBlock: vi.fn().mockResolvedValue({ ok: false, error: 'Cue is stopped.' }),
+		});
+
+		fireEvent.click(screen.getByTestId('susfactor-allow-sub-pr-triage-sfhash1234567890'));
+		fireEvent.click(screen.getByTestId('risk-modal-allow'));
+
+		expect(await screen.findByText(/Cue is stopped\./)).toBeInTheDocument();
+		expect(props.onAllowSusFactorBlock).toHaveBeenCalledTimes(1);
+		expect(screen.getByText('Review High-Risk Action')).toBeInTheDocument();
+	});
+
+	it.each(['susfactor', 'injection-screen'] as const)(
+		'shows one card for a text two automations held on %s, with a decision for each and one for both',
+		async (detector) => {
+			const { props } = renderList({
+				susFactorBlocks: [
+					makeSusFactorBlock({
+						detector,
+						subscriptionId: 'sub-replies',
+						subscriptionName: 'pr-replies',
+					}),
+					makeSusFactorBlock({ detector }),
+					makeSusFactorBlock({ detector, subscriptionId: 'sub-done', allowed: true }),
+				],
+			});
+
+			expect(screen.getByText('Waiting for you (1)')).toBeInTheDocument();
+			expect(screen.getAllByTestId('susfactor-block-sfhash1234567890')).toHaveLength(1);
+			expect(screen.getByTestId('susfactor-allow-sub-replies-sfhash1234567890')).toBeEnabled();
+			expect(screen.getByTestId('susfactor-allow-sub-pr-triage-sfhash1234567890')).toBeEnabled();
+
+			fireEvent.click(screen.getByTestId('susfactor-dismiss-all-sfhash1234567890'));
+			await waitFor(() => expect(props.onDismissSusFactorBlock).toHaveBeenCalledTimes(2));
+			expect(
+				vi.mocked(props.onDismissSusFactorBlock).mock.calls.map(([input]) => input.subscriptionId)
+			).toEqual(['sub-replies', 'sub-pr-triage']);
+		}
+	);
 
 	it('opens the held pull request from its card', () => {
 		renderList({ susFactorBlocks: [makeSusFactorBlock()] });

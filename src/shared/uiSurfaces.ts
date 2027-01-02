@@ -2,8 +2,9 @@
  * Registry of Maestro's openable UI surfaces (modals and dashboards).
  *
  * One list, three consumers:
- *   - `maestro-cli open <surface> [--tab <tab>]` validates its argument here
- *     and prints the "you can also reach it by ..." hint from the same entry.
+ *   - `maestro-cli open <surface> [--tab <tab>] [--group <id>] [--agent <id>]`
+ *     validates its arguments here and prints the "you can also reach it by
+ *     ..." hint from the same entry.
  *   - The main process validates the `open_modal` bridge message against it.
  *   - The renderer maps a surface id to a `ModalId` + optional tab payload.
  *
@@ -13,6 +14,19 @@
  * time. Adding a modal means adding one entry here, not touching four files.
  */
 
+import { LOG_SOURCES } from './logSources';
+import {
+	AGENT_SETTINGS_TAB_IDS,
+	AGENT_SETTINGS_TAB_LABELS,
+	GROUP_SETTINGS_TAB_IDS,
+	GROUP_SETTINGS_TAB_LABELS,
+} from './agentSettingsTabs';
+import { resolveEncoreFeatures } from './encoreFeatureDefaults';
+import {
+	MODELS_SETTINGS_SUB_TAB_PATHS,
+	modelsSettingsPlaceLabel,
+	parseModelsSettingsSubTab,
+} from './local-models/settings-location';
 import { SEASON_REVIEW_CLOSED_MESSAGE, isSeasonReviewOpen } from './seasonReview';
 
 /** A deep-linkable tab inside a surface. */
@@ -25,6 +39,31 @@ export interface UiSurfaceTab {
 	aliases?: string[];
 	/** Encore Feature that must be on for this tab to exist. */
 	encore?: UiSurfaceEncoreFlag;
+	/** Deep-linkable tabs inside this tab, passed as `--sub-tab`. */
+	subTabs?: UiSurfaceTab[];
+}
+
+/** What `maestro-cli open` asks the app to open: a surface, and where inside it. */
+export interface OpenUiSurfaceRequest {
+	surface: string;
+	tab?: string;
+	subTab?: string;
+	/** The agent group to open the surface on. Only a surface with `groupClick` takes one. */
+	group?: string;
+	/** The agent whose surface this is. Only a surface with `agentClick` takes one. */
+	agent?: string;
+	/** Extra surface-specific values (the Crew persona, for one). */
+	params?: Record<string, string>;
+}
+
+/** Where inside a surface an open request lands, once validated. */
+export interface UiSurfaceTarget {
+	tab?: UiSurfaceTab;
+	subTab?: UiSurfaceTab;
+	/** A group id, passed through as given: the registry knows no groups. */
+	group?: string;
+	/** An agent id, passed through as given: the registry knows no agents. */
+	agent?: string;
 }
 
 /** Encore Feature flag that must be on for a surface to exist. */
@@ -34,12 +73,14 @@ export type UiSurfaceEncoreFlag =
 	| 'symphony'
 	| 'maestroCue'
 	| 'concerto'
+	| 'aCappella'
 	| 'computerHistory'
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
 	| 'crew'
 	| 'ompWorkbench'
+	| 'sketchBook'
 	| 'dataview';
 
 export interface UiSurface {
@@ -51,6 +92,12 @@ export interface UiSurface {
 	aliases?: string[];
 	/** `ModalId` the renderer opens. */
 	modal: string;
+	/**
+	 * What its card is called in the DOM (`data-modal-id`, which `Modal` fills from
+	 * its `resizeKey`), for saying which surface is on top. Absent: the surface's
+	 * own `id`.
+	 */
+	modalIds?: readonly string[];
 	/** One-line description for `open --list` and CLI help. */
 	description: string;
 	/** Deep-linkable tabs, when the surface has them. */
@@ -61,8 +108,35 @@ export interface UiSurface {
 	commandPalette?: string;
 	/** Where to click to reach it. */
 	click?: string;
+	/**
+	 * Present when the surface can open on ONE agent group (`--group`): where to
+	 * click to get that by hand. Absent, `--group` is refused for the surface.
+	 */
+	groupClick?: string;
+	/**
+	 * The surface exists only for one group, so it cannot open without `--group`.
+	 * Implies {@link groupClick}.
+	 */
+	groupRequired?: boolean;
+	/**
+	 * Present when the surface is ONE agent's (`--agent`): where to click to get
+	 * it by hand. Such a surface cannot open without an agent, and the caller
+	 * names it: a hotkey acts on the agent the user is looking at, which a CLI
+	 * caller cannot see. Absent, `--agent` is refused for the surface.
+	 */
+	agentClick?: string;
+	/**
+	 * The surface opens on one agent when `--agent` names one, and on every
+	 * agent without it. Only meaningful with {@link agentClick}.
+	 */
+	agentOptional?: boolean;
 	/** Encore Feature that gates the surface. */
 	encore?: UiSurfaceEncoreFlag;
+	/**
+	 * Of the clients of the desktop's socket, only `maestro-cli` may open it: a
+	 * browser client is refused, as it is by the surface's own commands.
+	 */
+	cliOnly?: boolean;
 	/** For a surface that is only offered part of the year: when, and what to say otherwise. */
 	season?: { isOpen: (now?: number) => boolean; closedMessage: string };
 }
@@ -71,6 +145,27 @@ export interface UiSurface {
 export function isSurfaceInSeason(surface: UiSurface, now?: number): boolean {
 	return !surface.season || surface.season.isOpen(now);
 }
+
+/**
+ * The places inside Settings > Models, from the one list the tab itself draws:
+ * each panel (`gateway`) and each Library section (`library/speech`).
+ */
+export const MODELS_SETTINGS_SUB_TABS: UiSurfaceTab[] = MODELS_SETTINGS_SUB_TAB_PATHS.map((id) => {
+	const place = parseModelsSettingsSubTab(id)!;
+	return { id, label: modelsSettingsPlaceLabel(place.panel, place.librarySection) };
+});
+
+/** The tabs of the agent settings form, from the one list the form itself draws. */
+export const AGENT_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = AGENT_SETTINGS_TAB_IDS.map((id) => ({
+	id,
+	label: AGENT_SETTINGS_TAB_LABELS[id],
+}));
+
+/** The tabs of Group Settings: the agent form's, plus Lifecycle. */
+export const GROUP_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = GROUP_SETTINGS_TAB_IDS.map((id) => ({
+	id,
+	label: GROUP_SETTINGS_TAB_LABELS[id],
+}));
 
 /** What the window answers an `open_modal` request with, once the surface has mounted. */
 export interface OpenSurfaceResult {
@@ -98,6 +193,7 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline', label: 'Pipeline Graph' },
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
+	{ id: 'battery', label: 'Battery' },
 	{ id: 'backup', label: 'Backup' },
 	{ id: 'safety', label: 'Safety' },
 ];
@@ -108,6 +204,7 @@ export type CueSurfaceTabId =
 	| 'pipeline'
 	| 'pipeline-list'
 	| 'activity'
+	| 'battery'
 	| 'backup'
 	| 'safety';
 
@@ -127,6 +224,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Prompt Links',
 		aliases: ['prompt-link', 'run-links'],
 		modal: 'promptLinks',
+		modalIds: ['modal-prompt-links'],
 		description: 'Create, copy, and revoke maestro://run links that send a prompt to an agent.',
 		shortcutId: 'openPromptLinks',
 		commandPalette: 'Prompt Links',
@@ -138,6 +236,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Crew HQ',
 		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
 		modal: 'crewHq',
+		modalIds: ['crew-hq'],
 		description:
 			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
 		tabs: [
@@ -156,6 +255,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Concerto',
 		aliases: ['concerto-stage', 'stage', 'movement'],
 		modal: 'concertoStage',
+		modalIds: ['concerto-stage'],
 		description: 'The Concerto stage: agent-composed interactive views in one resizable window.',
 		shortcutId: 'toggleConcerto',
 		commandPalette: 'Show Concerto Stage',
@@ -175,12 +275,27 @@ export const UI_SURFACES: UiSurface[] = [
 		encore: 'maestroCue',
 	},
 	{
+		id: 'voice-setup',
+		label: 'Voice Setup',
+		aliases: ['voice-models', 'acappella-setup', 'a-cappella-setup'],
+		modal: 'voiceSetup',
+		modalIds: ['voiceSetupModal'],
+		description:
+			'Download the speech recognition and speech synthesis models voice runs on, with every size and licence listed before anything is fetched.',
+		shortcutId: 'openVoiceSetup',
+		commandPalette: 'Set Up Voice Models',
+		click: 'Settings -> Plugins -> A Cappella',
+		encore: 'aCappella',
+	},
+	{
 		id: 'settings',
 		label: 'Settings',
 		modal: 'settings',
 		description: 'Application settings, themes, shortcuts, and Maestro Prompts.',
 		tabs: [
 			{ id: 'general', label: 'General' },
+			{ id: 'conversations', label: 'Conversations' },
+			{ id: 'automation', label: 'Automation' },
 			{ id: 'display', label: 'Display' },
 			{ id: 'environment', label: 'Environment' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
@@ -188,6 +303,12 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'notifications', label: 'Notifications' },
 			{ id: 'aicommands', label: 'AI Commands' },
 			{ id: 'prompts', label: 'Maestro Prompts' },
+			{
+				id: 'models',
+				label: 'Models',
+				aliases: ['local-models'],
+				subTabs: MODELS_SETTINGS_SUB_TABS,
+			},
 			{ id: 'encore', label: 'Plugins' },
 			{ id: 'ssh', label: 'SSH Hosts' },
 			{ id: 'about', label: 'About' },
@@ -208,15 +329,23 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'agents', label: 'Agents' },
 			{ id: 'groups', label: 'Groups' },
 			{ id: 'tokens', label: 'Tokens' },
+			{ id: 'models', label: 'Models' },
+			{
+				id: 'provider-usage',
+				label: 'Providers',
+				aliases: [
+					'provider usage',
+					'anthropic-usage',
+					'antigravity-usage',
+					'codex-usage',
+					'openai-usage',
+				],
+			},
 			{ id: 'activity', label: 'Activity' },
 			{ id: 'autorun', label: 'Auto Run' },
 			{ id: 'cue', label: 'Cue', encore: 'maestroCue' },
+			{ id: 'refusals', label: 'Refusals' },
 			{ id: 'shortcuts', label: 'Shortcuts' },
-			{
-				id: 'provider-usage',
-				label: 'Provider Usage',
-				aliases: ['anthropic-usage', 'antigravity-usage', 'codex-usage', 'openai-usage'],
-			},
 		],
 		shortcutId: 'usageDashboard',
 		commandPalette: 'Usage Dashboard',
@@ -238,12 +367,64 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Computer History',
 		aliases: ['history-viewer', 'screen-history'],
 		modal: 'computerHistory',
+		modalIds: ['computer-history-viewer'],
 		description:
 			'Browse and search what Computer History recorded: app timeline, typed text, selections, digests, and which apps are recorded.',
 		shortcutId: 'computerHistory',
 		commandPalette: 'Computer History',
 		click: 'the hamburger menu > Computer History',
 		encore: 'computerHistory',
+	},
+	{
+		id: 'delegation-graph',
+		label: 'Delegation Graph',
+		aliases: ['delegation', 'delegations', 'peer-graph', 'peers-graph'],
+		modal: 'delegationGraph',
+		description:
+			'Which agent can consult or delegate to which, drawn as a graph. Opens in View; Edit draws, changes and removes an edge. --group opens it on one group, --agent on one agent.',
+		shortcutId: 'openDelegationGraph',
+		commandPalette: 'Delegation Graph',
+		// No hamburger menu entry on purpose: the menu keeps the everyday surfaces.
+		groupClick: 'right-click the group in the Left Bar > Delegation Graph',
+		agentClick: 'right-click the agent in the Left Bar > View Delegation Graph',
+		agentOptional: true,
+	},
+	{
+		id: 'continuity-preview',
+		label: 'Continuity Preview',
+		aliases: ['continuity', 'preview-continuity'],
+		modal: 'continuityPreview',
+		description:
+			"What a continuation of the agent's open AI tab would have to keep. Read only. --agent opens it for another agent; `tab continuity` prints the same text.",
+		commandPalette: 'Context: Preview Continuity',
+		agentClick: 'hover an AI tab of the agent > Preview Continuity',
+		agentOptional: true,
+	},
+	{
+		id: 'group-settings',
+		label: 'Group Settings',
+		aliases: ['group-defaults'],
+		modal: 'groupSettings',
+		description:
+			"One group's defaults for new agents, its pill label, Publish to existing agents, and its Lifecycle prompts (Onboarding and Offboarding). Needs --group. Read and write the same settings with group-settings and update-group-settings; run a Lifecycle prompt with run-group-lifecycle.",
+		tabs: GROUP_SETTINGS_SURFACE_TABS,
+		shortcutId: 'openGroupSettings',
+		commandPalette: 'Group Settings',
+		groupClick: 'right-click the group in the Left Bar > Group Settings',
+		groupRequired: true,
+	},
+	{
+		id: 'agent-settings',
+		label: 'Edit Agent',
+		aliases: ['edit-agent'],
+		modal: 'editAgent',
+		modalIds: ['edit-agent'],
+		description:
+			"One agent's settings form: General, Harness, Models, Environment, Peers and SSH. Needs --agent. Read and write the same fields with show agent and update-agent.",
+		tabs: AGENT_SETTINGS_SURFACE_TABS,
+		shortcutId: 'agentSettings',
+		commandPalette: 'Edit Agent',
+		agentClick: 'right-click the agent in the Left Bar > Edit Agent',
 	},
 	{
 		id: 'search',
@@ -332,6 +513,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Keyboard Shortcuts',
 		aliases: ['keys', 'help'],
 		modal: 'shortcutsHelp',
+		modalIds: ['shortcuts-help'],
 		description: 'Every keyboard shortcut, searchable.',
 		shortcutId: 'help',
 		commandPalette: 'Shortcuts',
@@ -359,6 +541,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Execution Queue',
 		aliases: ['queue'],
 		modal: 'queueBrowser',
+		modalIds: ['execution-queue'],
 		description: 'Inspect and reorder queued messages for the active agent.',
 		shortcutId: 'executionQueue',
 		commandPalette: 'Execution Queue',
@@ -378,6 +561,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Prompt Composer',
 		aliases: ['composer'],
 		modal: 'promptComposer',
+		modalIds: ['prompt-composer-compact', 'prompt-composer-fullscreen'],
 		description: 'Full-screen editor for composing a long prompt.',
 		shortcutId: 'openPromptComposer',
 		commandPalette: 'Prompt Composer',
@@ -415,6 +599,7 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Switch Account',
 		aliases: ['account-switcher', 'accounts'],
 		modal: 'accountSwitcher',
+		modalIds: ['account-switcher'],
 		description:
 			'Move the active agent onto another signed-in provider account, with live quota per account.',
 		shortcutId: 'switchAccount',
@@ -424,11 +609,24 @@ export const UI_SURFACES: UiSurface[] = [
 		click: '"Switch account" on a quota outage card or a login prompt',
 	},
 	{
+		id: 'sign-in-everywhere',
+		label: 'Sign in Everywhere',
+		aliases: ['host-sign-in', 'sign-in'],
+		modal: 'signInEverywhere',
+		description:
+			'Which SSH hosts each provider account is signed in on, with one login after another for the rest.',
+		shortcutId: 'signInEverywhere',
+		cliOnly: true,
+		// No hamburger menu entry on purpose: a rare setup task, kept on Command K.
+		commandPalette: 'Sign in Everywhere',
+	},
+	{
 		id: 'logs',
 		label: 'System Log Viewer',
 		aliases: ['log-viewer', 'system-logs'],
 		modal: 'logViewer',
-		description: "Maestro's own application logs.",
+		description: "Maestro's own application log, and the logs of the processes it supervises.",
+		tabs: LOG_SOURCES.map(({ id, label }) => ({ id, label })),
 		shortcutId: 'systemLogs',
 		commandPalette: 'System Logs',
 	},
@@ -441,12 +639,48 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Snoozed Tabs',
 	},
 	{
+		id: 'tab-cleanup',
+		label: 'Tab Cleanup Suggestions',
+		aliases: ['tab-cleanup-suggestions', 'cleanup'],
+		modal: 'tabCleanup',
+		modalIds: ['modal-tab-cleanup'],
+		description:
+			'Tabs a local model suggests closing, snoozing, or waking. Nothing changes until you tick a row and press Apply.',
+		shortcutId: 'tabCleanupSuggestions',
+		commandPalette: 'Tab Cleanup Suggestions',
+	},
+	{
+		id: 'sketch-books',
+		label: 'Sketch Books',
+		aliases: ['sketches', 'sketch-book-list'],
+		modal: 'sketchBooks',
+		modalIds: ['sketchBooksModal'],
+		description:
+			"Every Sketch Book across all agents, or one agent's with --agent: search, open in a tab, rename, or delete. A closed sketch comes back from here.",
+		shortcutId: 'showSketchBooks',
+		commandPalette: 'Sketch Books',
+		click: 'Sketch Books in the Left Bar hamburger menu',
+		agentClick: "See All Sketch Books in the tab bar search menu, then search the agent's name",
+		agentOptional: true,
+		encore: 'sketchBook',
+	},
+	{
 		id: 'quick-actions',
 		label: 'Quick Actions',
 		aliases: ['command-palette', 'palette'],
 		modal: 'quickAction',
 		description: 'The command palette itself.',
 		shortcutId: 'quickAction',
+	},
+	{
+		// The same modal in its agents mode: every agent, with the ones at work
+		// listed first. "Show running agents" by voice lands here.
+		id: 'agent-switcher',
+		label: 'Agent Switcher',
+		aliases: ['switch-agent', 'agents'],
+		modal: 'quickAction',
+		description: 'Jump to any agent, with the agents at work listed first.',
+		shortcutId: 'agentSwitcher',
 	},
 	{
 		// Its own floating window on the desktop, a modal in a browser (see
@@ -510,15 +744,16 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'agentModals',
 		description: 'Reports and forms from your agents: open, set aside, and ended in the last day.',
 		shortcutId: 'agentModals',
+		// No hamburger menu entry on purpose: the robot icon shows up when one waits.
 		commandPalette: 'Agent Modals',
-		click:
-			'Agent Modals in the Left Bar hamburger menu, or the robot icon at the top of the Left Bar',
+		click: 'the robot icon at the top of the Left Bar, while one waits',
 	},
 	{
 		id: 'auto-run-programme',
 		label: 'Auto Run Programme',
 		aliases: ['programme', 'program', 'autorun-programme'],
 		modal: 'autoRunProgramme',
+		modalIds: ['autoRunProgramme'],
 		description: 'The newest finished Auto Run, printed as a theatre programme.',
 		shortcutId: 'autoRunProgramme',
 		commandPalette: 'Show last Auto Run programme',
@@ -530,6 +765,7 @@ export const UI_SURFACES: UiSurface[] = [
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',
+		modalIds: ['about-theatre'],
 		description: 'Version, build info, and lifetime stats.',
 		commandPalette: 'About',
 		click: 'the Maestro menu → About Maestro',
@@ -539,29 +775,42 @@ export const UI_SURFACES: UiSurface[] = [
 		label: 'Federation Settings Conflicts',
 		aliases: ['settings-conflicts', 'hosted-settings-conflicts'],
 		modal: 'federationSettingsConflicts',
+		modalIds: ['federationSettingsConflicts'],
 		description:
 			"Settings a hosted agent's host and this machine both changed: take the host, keep yours, or merge.",
 		commandPalette: 'Review Federation Settings Conflicts',
-		click: 'the conflict toast, or Federation Settings Conflicts in the Left Bar hamburger menu',
+		click: 'the conflict toast',
 	},
 	{
 		id: 'add-hosted-agent',
 		label: 'Add Hosted Agent',
 		aliases: ['hosted-agents'],
-		modal: 'addHostedAgent',
+		// New Agent, opened on the first host with agents to add and its list.
+		modal: 'newInstance',
 		description:
-			'Show an agent a Federation host runs in your Left Bar. A host agent stays out of the Left Bar until you add it.',
+			'Show an agent a Federation host runs in your Left Bar: New Agent, with "Runs on" set to the host. A host agent stays out of the Left Bar until you add it.',
 		commandPalette: 'Add Hosted Agent...',
-		click: 'Add Hosted Agent in the Left Bar hamburger menu',
+		click: 'a host in the "Runs on" menu of New Agent',
 	},
 	{
 		id: 'link-station',
 		label: 'Link Station',
 		modal: 'linkStation',
+		modalIds: ['linkStation'],
 		description: "Show a reachable Federation host's agents together in the Left Bar.",
 		shortcutId: 'linkFederationStation',
 		commandPalette: 'Link Station...',
-		click: 'Link Station in the Left Bar hamburger menu',
+	},
+	{
+		id: 'remote-control',
+		label: 'Remote Control Web Interface',
+		aliases: ['web-interface', 'live'],
+		modal: 'remoteControl',
+		description:
+			'Turn the web interface on or off, scan its QR code, and set its tunnel, address, HTTPS and port.',
+		shortcutId: 'remoteControl',
+		commandPalette: 'Remote Control Web Interface',
+		click: 'the radio icon in the Left Bar, or Remote Control in its hamburger menu',
 	},
 	{
 		id: 'remote-desktop-access',
@@ -572,7 +821,7 @@ export const UI_SURFACES: UiSurface[] = [
 			'Let another Maestro control this computer, and manage the devices paired with it.',
 		shortcutId: 'remoteDesktopAccess',
 		commandPalette: 'Remote Desktop Access',
-		click: 'the LIVE button in the Left Bar → Remote Desktop Access → Pair',
+		click: 'the radio icon in the Left Bar → Remote Desktop Access → Pair',
 	},
 	{
 		id: 'season-review',
@@ -593,6 +842,11 @@ export function surfaceTabIds(surface: UiSurface): string[] {
 	return (surface.tabs ?? []).map((tab) => tab.id);
 }
 
+/** The surface a card on screen is, by its `data-modal-id`, or undefined for a modal nobody can open by name. */
+export function uiSurfaceForModalId(modalId: string): UiSurface | undefined {
+	return UI_SURFACES.find((surface) => (surface.modalIds ?? [surface.id]).includes(modalId));
+}
+
 /**
  * Resolve a CLI name (id or alias, case-insensitive) to a surface.
  * Returns `null` when nothing matches - callers print the valid list.
@@ -608,52 +862,140 @@ export function resolveUiSurface(name: string): UiSurface | null {
 	);
 }
 
-/**
- * Resolve a `--tab` value against a surface. Matches the tab id, an alias, or
- * the label, case-insensitively, so `--tab "Scheduled Tasks"` works too.
- */
-export function resolveUiSurfaceTab(surface: UiSurface, tab: string): UiSurfaceTab | null {
-	const needle = tab.trim().toLowerCase();
+function matchUiSurfaceTab(tabs: UiSurfaceTab[] | undefined, name: string): UiSurfaceTab | null {
+	const needle = name.trim().toLowerCase();
 	if (needle.length === 0) return null;
 	return (
-		(surface.tabs ?? []).find(
+		(tabs ?? []).find(
 			(entry) =>
 				entry.id.toLowerCase() === needle ||
 				entry.label.toLowerCase() === needle ||
-				(entry.aliases ?? []).includes(needle)
+				(entry.aliases ?? []).some((alias) => alias.toLowerCase() === needle)
 		) ?? null
 	);
 }
 
 /**
- * Why a surface (or one of its tabs) cannot open right now, or `null` when it
- * can. A surface or tab behind a switched-off Encore Feature does not exist for
- * the user, so opening it is refused - never silently, never by flipping the
- * setting. The message goes back to the caller only: an in-app toast would
- * advertise the disabled feature to someone who turned it off.
+ * Resolve a `--tab` value against a surface. Matches the tab id first, then
+ * the label case-insensitively so `--tab "Scheduled Tasks"` works too, then
+ * any alias so a renamed tab keeps its old deep link.
  */
+export function resolveUiSurfaceTab(surface: UiSurface, tab: string): UiSurfaceTab | null {
+	return matchUiSurfaceTab(surface.tabs, tab);
+}
+
+/** Resolve a `--sub-tab` value against the tab it sits inside, by the same rules as `--tab`. */
+export function resolveUiSurfaceSubTab(tab: UiSurfaceTab, subTab: string): UiSurfaceTab | null {
+	return matchUiSurfaceTab(tab.subTabs, subTab);
+}
+
+/** Every valid `--sub-tab` value for a tab, or an empty array when it has none. */
+export function surfaceSubTabIds(tab: UiSurfaceTab): string[] {
+	return (tab.subTabs ?? []).map((entry) => entry.id);
+}
+
+/**
+ * Validate the `tab`, `subTab`, `group` and `agent` of an open request against
+ * a surface. One function for the CLI and the main-process handler, so the two
+ * cannot disagree about what a valid deep link is. `subTab` without `tab` is
+ * refused: a sub-tab only means something inside a tab. `group` is refused on
+ * a surface that does not open on a group, and `agent` on one that is not an
+ * agent's; whether the group or the agent EXISTS is the caller's question,
+ * since the registry knows neither.
+ */
+export function resolveUiSurfaceTarget(
+	surface: UiSurface,
+	request: { tab?: string; subTab?: string; group?: string; agent?: string }
+): UiSurfaceTarget | { error: string } {
+	const { group, agent } = request;
+	if (group !== undefined && !surface.groupClick) {
+		return { error: `${surface.label} does not open on one group, so --group does not apply.` };
+	}
+	if (group === undefined && surface.groupRequired) {
+		return { error: `${surface.label} opens on one group: pass --group <id>.` };
+	}
+	if (agent !== undefined && !surface.agentClick) {
+		return { error: `${surface.label} is not one agent's, so --agent does not apply.` };
+	}
+	if (agent === undefined && surface.agentClick && !surface.agentOptional) {
+		return { error: `${surface.label} opens on one agent: pass --agent <id>.` };
+	}
+	const target = resolveUiSurfaceTabTarget(surface, request);
+	if ('error' in target) return target;
+	return {
+		...target,
+		...(group !== undefined ? { group } : {}),
+		...(agent !== undefined ? { agent } : {}),
+	};
+}
+
+function resolveUiSurfaceTabTarget(
+	surface: UiSurface,
+	request: { tab?: string; subTab?: string }
+): { tab?: UiSurfaceTab; subTab?: UiSurfaceTab } | { error: string } {
+	const { tab: tabName, subTab: subTabName } = request;
+	if (tabName === undefined) {
+		return subTabName === undefined
+			? {}
+			: { error: '--sub-tab needs --tab: a sub-tab is a tab inside a tab.' };
+	}
+	const tab = resolveUiSurfaceTab(surface, tabName);
+	if (!tab) {
+		const valid = surfaceTabIds(surface);
+		return {
+			error:
+				valid.length > 0
+					? `Unknown tab "${tabName}" for ${surface.label}. Valid tabs: ${valid.join(', ')}`
+					: `${surface.label} has no tabs, so --tab does not apply.`,
+		};
+	}
+	if (subTabName === undefined) return { tab };
+	const subTab = resolveUiSurfaceSubTab(tab, subTabName);
+	if (!subTab) {
+		const valid = surfaceSubTabIds(tab);
+		return {
+			error:
+				valid.length > 0
+					? `Unknown sub-tab "${subTabName}" for ${surface.label} > ${tab.label}. Valid sub-tabs: ${valid.join(', ')}`
+					: `${surface.label} > ${tab.label} has no sub-tabs, so --sub-tab does not apply.`,
+		};
+	}
+	return { tab, subTab };
+}
+
+/** Refuse a surface or tab while its Encore Feature is off. */
 export function uiSurfaceRefusal(
 	surface: UiSurface,
 	tab: UiSurfaceTab | null | undefined,
-	encoreFeatures: Partial<Record<UiSurfaceEncoreFlag, boolean>>
+	encoreFeatures: unknown
 ): string | null {
 	if (surface.season && !isSurfaceInSeason(surface)) return surface.season.closedMessage;
-	if (surface.encore && encoreFeatures[surface.encore] !== true) {
+	const flags = resolveEncoreFeatures(encoreFeatures);
+	if (surface.encore && !flags[surface.encore])
 		return `${surface.label} is turned off. Turn it on in Settings → Plugins.`;
-	}
-	if (tab?.encore && encoreFeatures[tab.encore] !== true) {
+	if (tab?.encore && !flags[tab.encore])
 		return `The ${tab.label} tab of ${surface.label} is turned off. Turn it on in Settings → Plugins.`;
-	}
 	return null;
+}
+
+/** Surface-only gate for callers without a tab. */
+export function surfaceEncoreRefusal(surface: UiSurface, encoreFeatures: unknown): string | null {
+	return uiSurfaceRefusal(surface, undefined, encoreFeatures);
 }
 
 /**
  * Build the "you can also get there by ..." sentence for a surface. The CLI
  * prints this after opening so the agent relaying the result can teach the
  * user the manual paths. `shortcut` is the already-formatted hotkey (the
- * caller owns platform detection); omit it when the surface has none.
+ * caller owns platform detection); omit it when the surface has none. A target
+ * with a `group` adds the surface's own way to open on one group, and a target
+ * with an `agent` the way to open it on an agent other than the selected one.
  */
-export function describeSurfaceAccess(surface: UiSurface, shortcut?: string): string {
+export function describeSurfaceAccess(
+	surface: UiSurface,
+	shortcut?: string,
+	target?: UiSurfaceTarget
+): string {
 	const paths: string[] = [];
 	if (shortcut) paths.push(`press ${shortcut}`);
 	if (surface.commandPalette) {
@@ -661,5 +1003,15 @@ export function describeSurfaceAccess(surface: UiSurface, shortcut?: string): st
 	}
 	if (surface.click) paths.push(`click ${surface.click}`);
 	if (paths.length === 0) return '';
-	return `You can also reach ${surface.label} yourself: ${paths.join(', or ')}.`;
+	const where = [target?.tab?.label, target?.subTab?.label].filter(Boolean).join(' > ');
+	const inside = where ? `, then pick ${where}` : '';
+	const forGroup =
+		target?.group !== undefined && surface.groupClick
+			? ` For one group: ${surface.groupClick}.`
+			: '';
+	const forAgent =
+		target?.agent !== undefined && surface.agentClick
+			? ` For any agent: ${surface.agentClick}.`
+			: '';
+	return `You can also reach ${surface.label} yourself: ${paths.join(', or ')}${inside}.${forGroup}${forAgent}`;
 }

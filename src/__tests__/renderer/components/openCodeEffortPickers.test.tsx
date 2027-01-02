@@ -130,8 +130,10 @@ describe('OpenCode effort pickers', () => {
 				sessionCwd="/path/to/project"
 			/>
 		);
-		const pickModel = (value: string) =>
-			fireEvent.change(screen.getByLabelText('Model for this run'), { target: { value } });
+		const pickModel = (model: string) =>
+			fireEvent.change(screen.getByLabelText('Model for this run'), {
+				target: { value: `provider:${model}` },
+			});
 		await screen.findByLabelText('Model for this run');
 
 		pickModel('a/ergo');

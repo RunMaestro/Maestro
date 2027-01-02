@@ -7,6 +7,14 @@
  */
 
 import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatureDefaults';
+import {
+	SYSTEM_ONE_GUIDE_PROMPT_CATEGORY,
+	systemOneGuidePromptDefinitions,
+} from './local-models/system-one-guide';
+import {
+	SYSTEM_ONE_REFERENCE_PROMPT_ID,
+	SYSTEM_ONE_SYSTEM_PROMPT_ID,
+} from './local-models/system-one-prompt';
 
 // ============================================================================
 // Types
@@ -135,6 +143,96 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'commands',
 	},
 	{
+		id: 'ai-command-local',
+		filename: 'ai-command-local.md',
+		description:
+			'AI command mode for a small local model or endpoint: short, and answers as JSON with the command and one sentence on what it does',
+		category: 'commands',
+	},
+	{
+		id: 'git-draft-pr-local',
+		filename: 'git-draft-pr-local.md',
+		description:
+			'Pull request draft for a small local model or endpoint: writes a title and body from the branch commits and diff summary, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'spoken-notice-local',
+		filename: 'spoken-notice-local.md',
+		description:
+			'Spoken notice summary for a small local model or endpoint: one short clause, read aloud when an agent finishes a turn, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'tab-cleanup-local',
+		filename: 'tab-cleanup-local.md',
+		description:
+			'Tab cleanup suggestions for a small local model or endpoint: reads one line of facts per tab and suggests which to close, snooze, or wake, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'auto-drive',
+		filename: 'auto-drive.md',
+		description:
+			"Auto Drive: reads the end of a turn against an agent's Auto Drive instructions, and answers whether to send one more message and what it says, as JSON",
+		category: 'commands',
+	},
+	{
+		id: 'auto-drive-filter',
+		filename: 'auto-drive-filter.md',
+		description:
+			"Auto Drive filter: reads an agent's Auto Drive instructions when they are saved, and writes the word patterns that pick the replies they act on, with test replies, as JSON",
+		category: 'commands',
+	},
+	{
+		id: 'refusal-check',
+		filename: 'refusal-check.md',
+		description:
+			'Refusal check: reads a finished reply that a word search flagged, and answers whether the agent declined a step and which one, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'delegation-summary',
+		filename: 'delegation-summary.md',
+		description:
+			'Delegation summaries: reads the hand-offs one chat made to other agents and their reports, and writes what each got done and what still needs the user, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'cue-gate-local',
+		filename: 'cue-gate-local.md',
+		description:
+			'Cue gate for a small local model or endpoint: reads a subscription gate condition and one event, and answers whether the run should start, as JSON',
+		category: 'commands',
+	},
+	{
+		id: 'token-proxy-local',
+		filename: 'token-proxy-local.md',
+		description:
+			'Token proxy summary for a small local model or endpoint: shortens one piece of a large tool result, keeping paths, identifiers, numbers and errors',
+		category: 'commands',
+	},
+	{
+		id: 'system-one-judge-local',
+		filename: 'system-one-judge-local.md',
+		description:
+			'System One local judge for a small local model or endpoint: reads a state and one typed question (yes or no, pick one, rate on a rubric), and answers as JSON',
+		category: 'commands',
+	},
+	// System One guide for agents: one prompt per topic (`system-one-guide-<topic>`)
+	// and per recipe (`system-one-example-<name>`), declared once in
+	// `SYSTEM_ONE_GUIDE_TOPICS` and `SYSTEM_ONE_EXAMPLES`.
+	...systemOneGuidePromptDefinitions(),
+	// System One (core system-prompt section): what every local agent is told
+	// while a System One request from it would be answered.
+	{
+		id: SYSTEM_ONE_SYSTEM_PROMPT_ID,
+		filename: 'system-one-system.md',
+		description:
+			'System One section appended to a local agent system prompt while a System One request from that agent would be answered',
+		category: SYSTEM_ONE_GUIDE_PROMPT_CATEGORY,
+	},
+	{
 		id: 'federation-settings-merge',
 		filename: 'federation-settings-merge.md',
 		description:
@@ -199,6 +297,14 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		filename: 'computer-history-system.md',
 		description:
 			'Computer History section appended to every local agent system prompt while the feature is on',
+		category: 'computer-history',
+		encoreFlag: 'computerHistory',
+	},
+	{
+		id: 'computer-history-digest-local',
+		filename: 'computer-history-digest-local.md',
+		description:
+			'Computer History digest for a small local model or endpoint: summarizes one piece of the activity record, or the notes and digests made from it, as markdown bullets',
 		category: 'computer-history',
 		encoreFlag: 'computerHistory',
 	},
@@ -337,6 +443,20 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'system',
 	},
 	{
+		id: 'group-chat-participant-summary-local',
+		filename: 'group-chat-participant-summary-local.md',
+		description:
+			'Group chat participant summary for a small local model or endpoint: read from the chat log, short',
+		category: 'system',
+	},
+	{
+		id: 'tab-naming-local',
+		filename: 'tab-naming-local.md',
+		description:
+			'Tab naming prompt for a small local model or endpoint: short, and answers as JSON',
+		category: 'system',
+	},
+	{
 		id: 'quick-chat-route',
 		filename: 'quick-chat-route.md',
 		description:
@@ -350,6 +470,45 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		description: "Director's Notes prompt",
 		category: 'system',
 		encoreFlag: 'directorNotes',
+	},
+	{
+		id: 'director-notes-local',
+		filename: 'director-notes-local.md',
+		description:
+			"Director's Notes prompt for a local model or endpoint: the history arrives inline, no file tools",
+		category: 'system',
+		encoreFlag: 'directorNotes',
+	},
+	{
+		id: 'voice-system',
+		filename: 'voice-system.md',
+		description: 'Voice section appended to agent system prompts while A Cappella is on',
+		category: 'system',
+		encoreFlag: 'aCappella',
+	},
+	{
+		id: 'acappella-router',
+		filename: 'acappella-router.md',
+		description:
+			'A Cappella Conductor routing prompt: which agent a spoken instruction is for, and which tab it belongs in',
+		category: 'system',
+		encoreFlag: 'aCappella',
+	},
+	{
+		id: 'acappella-handoff',
+		filename: 'acappella-handoff.md',
+		description:
+			'A Cappella hand-off: gives a spoken request about Maestro itself to an agent that carries it out with maestro-cli',
+		category: 'system',
+		encoreFlag: 'aCappella',
+	},
+	{
+		id: 'acappella-translator',
+		filename: 'acappella-translator.md',
+		description:
+			"A Cappella conversational translator: rewrites an agent's written answer as spoken conversation",
+		category: 'system',
+		encoreFlag: 'aCappella',
 	},
 	{
 		id: 'feedback',
@@ -424,6 +583,13 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		encoreFlag: 'maestroCue',
 	},
 	{
+		id: SYSTEM_ONE_REFERENCE_PROMPT_ID,
+		filename: '_system-one.md',
+		description:
+			'System One reference for agents: every `maestro-cli s1` verb and flag, the output shapes, exit codes, limits and pitfalls',
+		category: 'includes',
+	},
+	{
 		id: '_computer-history',
 		filename: '_computer-history.md',
 		description:
@@ -480,6 +646,14 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		category: 'includes',
 	},
 	{
+		id: '_director-notes-output',
+		filename: '_director-notes-output.md',
+		description:
+			"Director's Notes output contract: the JSON narrative shape, its sections and the final-message rules",
+		category: 'includes',
+		encoreFlag: 'directorNotes',
+	},
+	{
 		id: '_wizard-rich-replies',
 		filename: '_wizard-rich-replies.md',
 		description: 'Tells a wizard to draw mockups and diagrams inside its JSON `message`',
@@ -520,6 +694,19 @@ export const PROMPT_IDS = {
 	IMAGE_ONLY_DEFAULT: 'image-only-default',
 	COMMIT_COMMAND: 'commit-command',
 	AI_COMMAND: 'ai-command',
+	AI_COMMAND_LOCAL: 'ai-command-local',
+	GIT_DRAFT_PR_LOCAL: 'git-draft-pr-local',
+	TAB_CLEANUP_LOCAL: 'tab-cleanup-local',
+	SPOKEN_NOTICE_LOCAL: 'spoken-notice-local',
+	AUTO_DRIVE: 'auto-drive',
+	AUTO_DRIVE_FILTER: 'auto-drive-filter',
+	REFUSAL_CHECK: 'refusal-check',
+	DELEGATION_SUMMARY: 'delegation-summary',
+	CUE_GATE_LOCAL: 'cue-gate-local',
+	TOKEN_PROXY_LOCAL: 'token-proxy-local',
+	SYSTEM_ONE_JUDGE_LOCAL: 'system-one-judge-local',
+	// System One (core system-prompt section)
+	SYSTEM_ONE_SYSTEM: SYSTEM_ONE_SYSTEM_PROMPT_ID,
 	FEDERATION_SETTINGS_MERGE: 'federation-settings-merge',
 	// Per-agent prompt preambles
 	COPILOT_PREAMBLE: 'copilot-preamble',
@@ -528,11 +715,14 @@ export const PROMPT_IDS = {
 	SSH_REMOTE_SYSTEM: 'ssh-remote-system',
 	// Pianola
 	PIANOLA_SYSTEM: 'pianola-system',
+	// A Cappella
+	VOICE_SYSTEM: 'voice-system',
 	PIANOLA_TURN: 'pianola-turn',
 	PIANOLA_TURN_LIMITS: 'pianola-turn-limits',
 	PIANOLA_ALLOWED: 'pianola-allowed',
 	// Computer History
 	COMPUTER_HISTORY_SYSTEM: 'computer-history-system',
+	COMPUTER_HISTORY_DIGEST_LOCAL: 'computer-history-digest-local',
 	// Maestro Cue
 	CUE_SYSTEM: 'cue-system',
 	// MaestroRun
@@ -557,8 +747,14 @@ export const PROMPT_IDS = {
 	CROSS_AGENT_HANDOFF_PENDING: 'cross-agent-handoff-pending',
 	// System
 	TAB_NAMING: 'tab-naming',
+	TAB_NAMING_LOCAL: 'tab-naming-local',
+	GROUP_CHAT_PARTICIPANT_SUMMARY_LOCAL: 'group-chat-participant-summary-local',
 	QUICK_CHAT_ROUTE: 'quick-chat-route',
 	DIRECTOR_NOTES: 'director-notes',
+	DIRECTOR_NOTES_LOCAL: 'director-notes-local',
+	ACAPPELLA_ROUTER: 'acappella-router',
+	ACAPPELLA_HANDOFF: 'acappella-handoff',
+	ACAPPELLA_TRANSLATOR: 'acappella-translator',
 	FEEDBACK: 'feedback',
 	FEEDBACK_CONVERSATION: 'feedback-conversation',
 } as const;

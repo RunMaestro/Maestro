@@ -31,6 +31,7 @@
  */
 
 import { historyEntryTabName } from '../store/tab-display';
+import { modelDeclinedEvent } from '../stats/refusal-event-insert';
 import { TURN_CANCELED_NOTE, type LogEntryRecord } from '../store/transcript';
 import type { AgentRecord, AITabRecord } from '../store/records';
 import type { NativeSessionBinding } from '../agents/providerSwap';
@@ -64,6 +65,7 @@ import {
 	type StatsRecorder,
 } from './stats';
 import { summarizeAnswer } from './summary';
+import { chatTurnStatsOrigin } from '../../autoDrive';
 import { thinkingLogsRecorded, turnDidMeaningfulWork } from '../../synopsis';
 
 /** The stderr kept in a failure entry when the provider named no error. */
@@ -84,7 +86,7 @@ export interface RecordedTurn {
 	/** How it ended, from `runAgentTurn`'s `result`. */
 	completed: Pick<
 		CompletedTurn,
-		'outcome' | 'answerText' | 'sessionId' | 'usage' | 'error' | 'exit'
+		'outcome' | 'answerText' | 'sessionId' | 'usage' | 'error' | 'refusal' | 'exit'
 	>;
 	/** When the message was sent, epoch ms. */
 	startedAt: number;
@@ -107,6 +109,8 @@ export interface RecordedTurn {
 	 * place of the tab's `saveToHistory`. Absent: the tab's chip decides.
 	 */
 	saveToHistory?: boolean;
+	/** Auto Drive wrote the message (`TurnOverrides.autoDrive`): the stats file it as delegated. */
+	autoDrive?: boolean;
 	/**
 	 * What the turn streamed, as `foldLiveTurn()` folded its events (the live tail a client drew).
 	 * Its tool entries, and a 'sticky' tab's thinking entries, are written before the answer; the
@@ -246,6 +250,7 @@ export function buildTurnTranscript(
 			timestamp: turn.endedAt,
 			source: 'stdout',
 			text: answer,
+			turnProvider: settings.provider,
 			// What the turn ran under, frozen at send (a model change mid-stream must not relabel it).
 			...(settings.model ? { turnModel: settings.model } : {}),
 			...(settings.effort ? { turnEffort: settings.effort } : {}),
@@ -542,7 +547,7 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 		const stats = await statsRecorder.recordQuery({
 			sessionId: agent.id,
 			agentType: provider,
-			source: 'user',
+			...chatTurnStatsOrigin(turn),
 			startTime: turn.startedAt,
 			duration: turn.endedAt - turn.startedAt,
 			projectPath: turn.scope?.projectPath ?? agent.cwd,
@@ -553,6 +558,16 @@ export function createTurnRecorder(options: TurnRecorderOptions): TurnRecorder {
 				(typeof agent.parentSessionId === 'string' && agent.parentSessionId !== ''),
 			...usageStatsToTurnFields(completed.usage),
 		});
+		if (completed.refusal) {
+			await statsRecorder.recordRefusal(
+				modelDeclinedEvent(completed.refusal, {
+					sessionId: agent.id,
+					agentType: provider,
+					surface: 'chat',
+					turnStartedAt: turn.startedAt,
+				})
+			);
+		}
 
 		return { transcript, history, stats };
 	}

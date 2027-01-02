@@ -3,6 +3,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	Copy,
 	Edit2,
+	Eye,
 	Star,
 	Link,
 	Link2,
@@ -49,6 +50,8 @@ export interface AITabOverlayMenuProps {
 	onMergeWith?: (tabId: string) => void;
 	onSendToAgent?: (tabId: string) => void;
 	onSummarizeAndContinue?: (tabId: string) => void;
+	/** Read-only evidence preview of this tab (Context: Preview Continuity). */
+	onPreviewContinuity?: (tabId: string) => void;
 	onCopyContext?: (tabId: string, options?: CopyContextOptions) => void;
 	onExportHtml?: (tabId: string) => void;
 	onSnooze?: (tabId: string) => void;
@@ -101,6 +104,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 	onMergeWith,
 	onSendToAgent,
 	onSummarizeAndContinue,
+	onPreviewContinuity,
 	onCopyContext,
 	onExportHtml,
 	onSnooze,
@@ -244,6 +248,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				(onMergeWith ||
 					onSendToAgent ||
 					(canSummarize && onSummarizeAndContinue) ||
+					(hasLogs && onPreviewContinuity) ||
 					(hasLogs && onCopyContext)) && <TabOverlayDivider />}
 
 			{hasLogs && onCopyContext && (
@@ -267,6 +272,15 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 					icon={Minimize2}
 					label="Context: Compact"
 					onClick={() => onSummarizeAndContinue(tabId)}
+				/>
+			)}
+
+			{/* Context: Preview Continuity - read only, so it needs only one entry to read */}
+			{hasLogs && onPreviewContinuity && (
+				<TabOverlayMenuItem
+					icon={Eye}
+					label="Context: Preview Continuity"
+					onClick={() => onPreviewContinuity(tabId)}
 				/>
 			)}
 

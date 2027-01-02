@@ -24,6 +24,8 @@ Turning the switch on or off does not change the tab you are on.
 
 ![A plugin's detail view, with its own settings and permission list](./screenshots/plugin-detail.png)
 
+Features are switched on and off only in the desktop app, or with `maestro-cli encore enable <feature>` / `maestro-cli encore disable <feature>` on the computer running Maestro. The [web interface](./remote-control#what-stays-in-the-desktop-app) cannot change them.
+
 Narrow the catalog with the chips (**Encore**, then Automation, Agents, Insights, UI, Data, Dev Tools, Other), the search box, or the **Only installed** toggle. **Sort** switches between A-Z and newest-first.
 
 ### Encore vs Beta
@@ -64,6 +66,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | OpenCode Server                           | Agents     | -                                      | Runs local OpenCode through a shared `opencode serve` process instead of spawning the CLI per prompt                                            |
 | [Computer History](./computer-history)    | Data       | -                                      | Records what you read and type across your apps, locally, so any agent can recall it                                                            |
 | [MaestroRun](./maestro-run)               | Automation | -                                      | macOS only. Installs a signed launcher that holds one Full Disk Access grant for your scheduled scripts                                         |
+| [A Cappella](./voice-mode)                | UI         | `Opt+Cmd+V` / `Win+Alt+V`              | Voice interface (Beta): speak a request, have it routed to an agent, and hear the reply read back                                               |
 | [Obsidian Compatibility](./dataview)      | Data       | `Opt+Cmd+X` / `Alt+Ctrl+X` (Tasks)     | Renders Dataview, DataviewJS, and Tasks blocks and note embeds, hides comments, opens notes in Obsidian, and lists a vault's tasks              |
 | [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window that shows first who is waiting for you                                                                |
 | [Native Workbench](./native-workbench)    | Agents     | -                                      | Experimental. Warm native RPC/ACP processes for OMP, Pi, Antigravity, Grok, Qwen, and Factory Droid tabs, a jobs drawer, and scratchpad threads |

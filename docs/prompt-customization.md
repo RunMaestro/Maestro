@@ -77,6 +77,16 @@ Available in all prompts:
 | `{{CONTEXT_USAGE}}`        | Context window usage percentage                                                    |
 | `{{MAESTRO_CLI_PATH}}`     | Path to the maestro-cli binary                                                     |
 
+### System One Variables
+
+Used by the **System One** section of the system prompt (`system-one-system`). Maestro fills them only while a System One request from the agent would be answered. Everywhere else they are empty.
+
+| Variable                    | Description                                                      |
+| --------------------------- | ---------------------------------------------------------------- |
+| `{{SYSTEM_ONE_ENGINE}}`     | The engine that answers, for example `Jev (TypeSafe cloud)`      |
+| `{{SYSTEM_ONE_CALIBRATED}}` | Whether its numbers are calibrated, and what the agent should do |
+| `{{SYSTEM_ONE_BUDGET}}`     | The daily budget and roughly how much is left                    |
+
 ### Date & Time Variables
 
 | Variable         | Example Output      |
@@ -117,6 +127,16 @@ Only available in Auto Run context:
 | `{{DOCUMENT_NAME}}`  | Current Auto Run document name (without .md)                |
 | `{{DOCUMENT_PATH}}`  | Full path to current Auto Run document                      |
 | `{{LOOP_NUMBER}}`    | Current loop iteration (5-digit padded: 00001, 00002, etc.) |
+
+### Group Lifecycle Variables
+
+Only available in a group's [Onboarding and Offboarding](./group-lifecycle) prompts. In those prompts every general variable above describes the agent that joins or leaves the group, even when another agent runs the prompt.
+
+| Variable                | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `{{LIFECYCLE_EVENT}}`   | What happened: `agent-created`, `worktree-created`, `agent-removed`, or `worktree-removed` |
+| `{{PARENT_AGENT_NAME}}` | A worktree agent's parent agent name (empty for a plain agent)                             |
+| `{{PARENT_PATH}}`       | A worktree agent's parent repository path (empty for a plain agent)                        |
 
 ### Cue Automation Variables
 

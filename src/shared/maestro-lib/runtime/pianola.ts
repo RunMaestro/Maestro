@@ -18,6 +18,7 @@ import { randomUUID } from 'crypto';
 
 import { resolveTabPermissionMode } from '../../agentMetadata';
 import { runsOverSsh } from '../../executionTarget';
+import { activeAutoDrive } from '../../autoDrive';
 import { estimateTokenCount } from '../../formatters';
 import { createPianolaFsStore } from '../../pianola/fs-store';
 import {
@@ -28,6 +29,7 @@ import {
 } from '../../pianola/memory-cli';
 import type { MemoryConfig } from '../../pianola/memory';
 import { classifyTurnEnd } from '../../pianola/pianola-classifier';
+import { autoDriveOwnsAsk } from '../../pianola/pianola-policy';
 import {
 	isPianolaWatchSelection,
 	resolvePianolaScopeOwnership,
@@ -272,6 +274,7 @@ function ownersFromAgents(agents: readonly AgentRecord[]): PianolaScopeOwner[] {
 			parentSessionId: typeof agent.parentSessionId === 'string' ? agent.parentSessionId : null,
 			isPianola: rec.isPianola === true,
 			remote: ssh,
+			autoDrive: activeAutoDrive(rec.autoDrive) !== undefined,
 			...(ssh ? { ssh: true as const } : {}),
 		};
 	});
@@ -417,6 +420,8 @@ export function createRuntimePianola(options: RuntimePianolaOptions): RuntimePia
 		if (!on || disposed) return null;
 		const agents = repository.listAgents();
 		const owners = ownersFromAgents(agents);
+		// One agent has one answerer: Auto Drive replies for it, here or on a connected desktop.
+		if (autoDriveOwnsAsk(owners.find((owner) => owner.id === agentId))) return null;
 		let targets;
 		try {
 			targets = store.readSupervisorTargets();

@@ -9,6 +9,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	readAgentConfig: () => ({}),
 	readSshRemotes: () => [],
 	readSettings: () => ({}),
+	readSettingValue: () => undefined,
 }));
 vi.mock('../../../cli/services/wakatime', () => ({ buildCliWakaTimeHeartbeat: () => undefined }));
 vi.mock('../../../shared/plugins/headless-agent-timeouts', async (original) => ({

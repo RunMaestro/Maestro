@@ -11,6 +11,8 @@
  * unrecognized id simply lands under "Other" rather than being rejected.
  */
 
+import { AUTO_MODEL_LABEL, isAutoModel } from '../../shared/autoModel';
+
 /** Families in the order they should be listed, with the id prefixes that select them. */
 const MODEL_FAMILIES: Array<{ label: string; matches: (id: string) => boolean }> = [
 	{
@@ -120,6 +122,7 @@ const MODEL_ALIAS = /^(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
 /** Split a Studio model ID (including bare Claude aliases) into provider + display model name. */
 export function studioModelParts(modelId: string): ModelDisplayParts {
 	if (!modelId) return { provider: null, model: 'Default' };
+	if (isAutoModel(modelId)) return { provider: null, model: AUTO_MODEL_LABEL };
 	const alias = MODEL_ALIAS.exec(modelId);
 	if (alias) {
 		const name =

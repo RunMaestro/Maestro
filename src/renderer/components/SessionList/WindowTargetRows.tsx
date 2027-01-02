@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AppWindow, Check, Pencil, Plus } from 'lucide-react';
 import type { Theme } from '../../types';
 import { isImeComposing } from '../../utils/ime';
+import { contextMenuIconStyle } from '../ui/ContextMenuHeader';
 import type { WindowMoveTarget } from '../../utils/windowTargets';
 
 interface WindowTargetRowsProps {
@@ -55,9 +56,9 @@ export function WindowTargetRows({
 					onDismiss();
 				}}
 				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-				style={{ color: theme.colors.accent }}
+				style={{ color: theme.colors.textMain }}
 			>
-				<Plus className="w-3.5 h-3.5" />
+				<Plus className="w-3.5 h-3.5" style={contextMenuIconStyle(theme)} />
 				New Window
 			</button>
 
@@ -102,7 +103,7 @@ export function WindowTargetRows({
 							}}
 							className="shrink-0 p-0.5 rounded hover:bg-white/10"
 							title="Save window name"
-							style={{ color: theme.colors.accent }}
+							style={{ color: theme.colors.textMain }}
 						>
 							<Check className="w-3.5 h-3.5" />
 						</button>
@@ -123,7 +124,7 @@ export function WindowTargetRows({
 							style={{ color: theme.colors.textMain }}
 							disabled={target.isCurrentOwner}
 						>
-							<AppWindow className="w-3.5 h-3.5 shrink-0" />
+							<AppWindow className="w-3.5 h-3.5 shrink-0" style={contextMenuIconStyle(theme)} />
 							<span className="truncate">{target.label}</span>
 							{target.isCurrentOwner && (
 								<span className="text-2xs opacity-50 shrink-0">(current)</span>

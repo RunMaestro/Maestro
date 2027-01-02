@@ -18,6 +18,7 @@ import { withFileTreeRoot } from '../utils/fileTreeRoot';
 import { getHomeDirAsync } from '../utils/homeDir';
 import { generateId } from '../utils/ids';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { applyDefaultAgentTokenProxy } from './agentGateway';
 import { jumpToAgent } from './agentNavigation';
 
 /** Pianola's own folder, inside Maestro's data folder. */
@@ -96,6 +97,7 @@ export async function ensurePianolaAgent(like?: Session): Promise<void> {
 		.setSessions((sessions) =>
 			sessions.some((session) => session.isPianola) ? sessions : [...sessions, pianola]
 		);
+	await applyDefaultAgentTokenProxy(pianola.id);
 }
 
 /** Show a page of Pianola's workspace, recreating its agent if it was removed. */

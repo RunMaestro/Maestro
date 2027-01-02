@@ -7,9 +7,21 @@ import { describe, it, expect } from 'vitest';
 import {
 	ALL_SETTINGS_SECTIONS,
 	findSettingsSection,
+	type SettingsSectionDef,
 } from '../../../../renderer/components/Settings/settingsSections';
-import { ALL_SEARCHABLE_SETTINGS } from '../../../../renderer/components/Settings/searchableSettings';
-import { ENCORE_SECTIONS } from '../../../../renderer/components/Settings/tabs/EncoreTab/sections';
+import {
+	ALL_SEARCHABLE_SETTINGS,
+	findSearchableSetting,
+} from '../../../../renderer/components/Settings/searchableSettings';
+import { AUTOMATION_SECTIONS } from '../../../../renderer/components/Settings/tabs/AutomationTab/sections';
+import { CONVERSATIONS_SECTIONS } from '../../../../renderer/components/Settings/tabs/ConversationsTab/sections';
+import { DISPLAY_SECTIONS } from '../../../../renderer/components/Settings/tabs/DisplayTab/sections';
+import {
+	ENCORE_SECTIONS,
+	PLUGIN_SECTIONS,
+} from '../../../../renderer/components/Settings/tabs/EncoreTab/sections';
+import { ENVIRONMENT_SECTIONS } from '../../../../renderer/components/Settings/tabs/EnvironmentTab/sections';
+import { GENERAL_SECTIONS } from '../../../../renderer/components/Settings/tabs/GeneralTab/sections';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 const REGISTRY_IDS = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.id));
@@ -48,14 +60,37 @@ describe('settingsSections', () => {
 		expect(new Set(ids).size).toBe(ids.length);
 	});
 
-	it('covers every General, Display, and Encore entry except the deliberate jumps', () => {
+	it('covers every entry of a sectioned tab except the deliberate jumps', () => {
+		const sectionedTabs = new Set([
+			'general',
+			'conversations',
+			'automation',
+			'environment',
+			'display',
+			'encore',
+		]);
 		const uncovered = ALL_SEARCHABLE_SETTINGS.filter(
-			(s) =>
-				(s.tab === 'general' || s.tab === 'display' || s.tab === 'encore') &&
-				!NO_INLINE_SECTION.has(s.id) &&
-				!findSettingsSection(s.id)
+			(s) => sectionedTabs.has(s.tab) && !NO_INLINE_SECTION.has(s.id) && !findSettingsSection(s.id)
 		).map((s) => s.id);
 		expect(uncovered).toEqual([]);
+	});
+
+	it('files every entry under the tab that draws its section', () => {
+		const tabs: Array<[string, readonly SettingsSectionDef[]]> = [
+			['general', GENERAL_SECTIONS],
+			['conversations', CONVERSATIONS_SECTIONS],
+			['automation', AUTOMATION_SECTIONS],
+			['environment', ENVIRONMENT_SECTIONS],
+			['display', DISPLAY_SECTIONS],
+			['encore', [...ENCORE_SECTIONS, ...PLUGIN_SECTIONS]],
+		];
+		const misfiled = tabs.flatMap(([tab, sections]) =>
+			sections
+				.flatMap((section) => section.settingIds)
+				.filter((id) => findSearchableSetting(id)?.tab !== tab)
+				.map((id) => `${id} is drawn on ${tab}`)
+		);
+		expect(misfiled).toEqual([]);
 	});
 
 	it('finds the section that renders a nested setting id', () => {

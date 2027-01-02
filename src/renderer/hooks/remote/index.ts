@@ -11,7 +11,7 @@ export type { UseRemoteIntegrationDeps, UseRemoteIntegrationReturn } from './use
 // Group chat requests from the CLI / web client (mounted by useRemoteIntegration)
 export { useRemoteGroupChat } from './useRemoteGroupChat';
 
-// Live overlay panel state
+// Remote Control modal: tunnel, fixed addresses, HTTPS
 export { useLiveOverlay } from './useLiveOverlay';
 export type { UseLiveOverlayReturn, TunnelStatus, UrlTab } from './useLiveOverlay';
 

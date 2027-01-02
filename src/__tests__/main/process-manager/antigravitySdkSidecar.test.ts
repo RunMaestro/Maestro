@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
+import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
+import { promisify } from 'util';
 import { ANTIGRAVITY_SDK_SIDECAR } from '../../../main/process-manager/spawners/antigravitySdkSidecar';
 
 const PYTHON =
@@ -85,6 +86,20 @@ antigravity.Agent = ModelAgent
 antigravity.LocalAgentConfig = ModelConfig
 `;
 
+/** A Python program that installs the fake SDK, then runs the real sidecar. */
+const sidecarProgram = (stub: string) =>
+	`${stub}\nexec(compile(${JSON.stringify(ANTIGRAVITY_SDK_SIDECAR)}, "sidecar.py", "exec"))\n`;
+
+// The first Python on a fresh Windows runner loads its standard library from a
+// cold disk, which has taken 29s where a warm start takes 0.2s. Pay for that here,
+// so each test's time limit measures the sidecar. With its input closed at once the
+// sidecar starts its event loop, reads end of file and must exit cleanly.
+if (PYTHON_AVAILABLE) {
+	const coldStart = promisify(execFile)(PYTHON, ['-u', '-c', sidecarProgram(STUB)]);
+	coldStart.child.stdin?.end();
+	await coldStart;
+}
+
 describe.skipIf(!PYTHON_AVAILABLE)('Antigravity SDK sidecar', () => {
 	let child: ChildProcessWithoutNullStreams | undefined;
 	afterEach(() => {
@@ -103,8 +118,7 @@ describe.skipIf(!PYTHON_AVAILABLE)('Antigravity SDK sidecar', () => {
 		params: Record<string, unknown>,
 		env: Record<string, string> = GEMINI_API_ENV
 	) {
-		const wrapper = `${stub}\nexec(compile(${JSON.stringify(ANTIGRAVITY_SDK_SIDECAR)}, "sidecar.py", "exec"))\n`;
-		child = spawn(PYTHON, ['-u', '-c', wrapper], {
+		child = spawn(PYTHON, ['-u', '-c', sidecarProgram(stub)], {
 			stdio: ['pipe', 'pipe', 'pipe'],
 			env: { ...process.env, ...env },
 		});

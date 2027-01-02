@@ -18,6 +18,8 @@ import {
 	generateTabName,
 	registerTabNamingHandlers,
 } from '../../../../main/ipc/handlers/tabNaming';
+import { runLocalTask } from '../../../../main/local-models/task-router';
+import { resetLocalTaskNotices } from '../../../../main/local-models/task-notices';
 import { logger } from '../../../../main/utils/logger';
 import { isWindows } from '../../../../shared/platformDetection';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../../../../main/utils/agent-args';
@@ -37,10 +39,22 @@ vi.mock('../../../../shared/uuid', () => ({
 	generateUUID: vi.fn(() => 'mock-uuid-1234'),
 }));
 
+// The Local Models router answers `use-provider` (the default assignment)
+// unless a test says otherwise, so every agent-path test runs unchanged.
+vi.mock('../../../../main/local-models/task-router', () => ({
+	runLocalTask: vi.fn(),
+}));
+
+beforeEach(() => {
+	(runLocalTask as Mock).mockResolvedValue({ status: 'use-provider' });
+	resetLocalTaskNotices();
+});
+
 // Mock prompt-manager so getPrompt() returns mock content without needing disk I/O
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn((id: string) => {
 		if (id === 'tab-naming') return 'You are a tab naming assistant. Generate a concise tab name.';
+		if (id === 'tab-naming-local') return 'LOCAL NAMING PROMPT';
 		return `mock prompt for ${id}`;
 	}),
 }));
@@ -145,6 +159,17 @@ const MINIMAL_CLAUDE_AGENT: AgentConfig = {
 	args: [],
 };
 
+/**
+ * A Model Map whose Housekeeping slot is a provider agent: the slot tab naming
+ * follows by default, so its spawn runs on that agent.
+ */
+function housekeepingProvider(agentId: string, modelId?: string | null) {
+	return {
+		agent: { type: 'provider' },
+		housekeeping: { type: 'provider', agentId, ...(modelId ? { modelId } : {}) },
+	};
+}
+
 type TabNamingDeps = Parameters<typeof registerTabNamingHandlers>[0];
 type TabNamingRequest = Parameters<typeof generateTabName>[1];
 
@@ -166,9 +191,8 @@ function invokeHandler(channel: string, ...args: unknown[]): Promise<unknown> {
 function defaultSettingsGet(overrides: Record<string, unknown> = {}) {
 	return (key: string, defaultValue?: unknown) => {
 		if (key in overrides) return overrides[key];
-		if (key === 'utilityAgentId' || key === 'utilityModelId') {
-			return defaultValue ?? null;
-		}
+		// Every other key defaults to {}. For `modelMap` that is an empty map, whose
+		// slots follow the session's provider, so naming stays on the session agent.
 		return defaultValue ?? {};
 	};
 }
@@ -191,6 +215,7 @@ function createHarness(defaultAgent: AgentConfig = BASE_CLAUDE_AGENT) {
 		get: vi.fn(defaultSettingsGet()),
 		set: vi.fn(),
 	};
+	const mockSafeSend = vi.fn();
 
 	function makeDeps(overrides: Partial<TabNamingDeps> = {}): TabNamingDeps {
 		return {
@@ -262,13 +287,14 @@ function createHarness(defaultAgent: AgentConfig = BASE_CLAUDE_AGENT) {
 		return remote;
 	}
 
-	registerTabNamingHandlers(makeDeps());
+	registerTabNamingHandlers(makeDeps({ safeSend: mockSafeSend }));
 
 	return {
 		mockProcessManager,
 		mockAgentDetector,
 		mockAgentConfigsStore,
 		mockSettingsStore,
+		mockSafeSend,
 		makeDeps,
 		captureListeners,
 		startTurn,
@@ -321,7 +347,7 @@ describe('Tab Naming IPC Handlers', () => {
 				agentType: 'codex',
 				cwd: '/remote',
 				sessionSshRemoteConfig: { enabled: true, remoteId },
-				useUtilityAgent: false,
+				useModelMap: false,
 			});
 			expect(result).toBeNull();
 			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
@@ -362,7 +388,7 @@ describe('Tab Naming IPC Handlers', () => {
 				agentType,
 				cwd: '/remote',
 				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
-				useUtilityAgent: false,
+				useModelMap: false,
 				enableMaestroP: false,
 			},
 			controller.signal
@@ -408,7 +434,9 @@ describe('Tab Naming IPC Handlers', () => {
 			expect(await turn.resultPromise).toBe('Login Form Implementation');
 		});
 
-		it('routes naming to the configured utility agent instead of the session agent', async () => {
+		it('routes naming to the Housekeeping model provider instead of the session agent', async () => {
+			// A cheaper/faster provider (codex) is the Housekeeping model; tab naming
+			// for a claude-code session must resolve to codex for detection AND the spawn.
 			h.mockAgentDetector.getAgent.mockResolvedValue({
 				id: 'codex',
 				name: 'OpenAI Codex',
@@ -416,11 +444,17 @@ describe('Tab Naming IPC Handlers', () => {
 				path: '/usr/local/bin/codex',
 				args: [],
 			});
-			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+			h.setSettings({ modelMap: housekeepingProvider('codex', 'gpt-4o-mini') });
 
 			const turn = await h.startTurn();
 
+			// Detection and spawn must both use the mapped provider, not claude-code.
 			expect(h.mockAgentDetector.getAgent).toHaveBeenCalledWith('codex');
+			expect(vi.mocked(applyAgentConfigOverrides)).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.anything(),
+				expect.objectContaining({ sessionCustomModel: 'gpt-4o-mini' })
+			);
 			expect(h.mockProcessManager.spawn).toHaveBeenCalledWith(
 				expect.objectContaining({ toolType: 'codex' })
 			);
@@ -429,8 +463,41 @@ describe('Tab Naming IPC Handlers', () => {
 			await turn.resultPromise;
 		});
 
-		it('pins plugin title generation to the authorized agent despite a utility agent setting', async () => {
-			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+		it('reads the old Utility provider keys as the Housekeeping model until a map is saved', async () => {
+			// An install from before the Model Map: the old utility keys name codex,
+			// and no `modelMap` is stored, so the Housekeeping slot is built from them.
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				id: 'codex',
+				name: 'OpenAI Codex',
+				command: 'codex',
+				path: '/usr/local/bin/codex',
+				args: [],
+			});
+			h.setSettings({
+				modelMap: undefined,
+				utilityAgentId: 'codex',
+				utilityModelId: 'gpt-4o-mini',
+			});
+
+			const turn = await h.startTurn();
+
+			// Detection and spawn must both use the migrated provider, not claude-code.
+			expect(h.mockAgentDetector.getAgent).toHaveBeenCalledWith('codex');
+			expect(vi.mocked(applyAgentConfigOverrides)).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.anything(),
+				expect.objectContaining({ sessionCustomModel: 'gpt-4o-mini' })
+			);
+			expect(h.mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ toolType: 'codex' })
+			);
+
+			turn.finish('Login Form Implementation');
+			await turn.resultPromise;
+		});
+
+		it('pins plugin title generation to the authorized agent despite a mapped provider', async () => {
+			h.setSettings({ modelMap: housekeepingProvider('codex', 'gpt-4o-mini') });
 			const controller = new AbortController();
 			const pending = generateTabName(
 				h.makeDeps(),
@@ -438,7 +505,7 @@ describe('Tab Naming IPC Handlers', () => {
 					userMessage: 'Build a login form',
 					agentType: 'claude-code',
 					cwd: '/test/project',
-					useUtilityAgent: false,
+					useModelMap: false,
 				},
 				controller.signal
 			);
@@ -447,12 +514,13 @@ describe('Tab Naming IPC Handlers', () => {
 			expect(h.mockProcessManager.spawn).toHaveBeenCalledWith(
 				expect.objectContaining({ toolType: 'claude-code' })
 			);
-			expect(h.mockSettingsStore.get).not.toHaveBeenCalledWith('utilityAgentId', null);
+			expect(h.mockSettingsStore.get).not.toHaveBeenCalledWith('modelMap');
 			controller.abort();
 			await expect(pending).resolves.toBeNull();
 		});
 
-		it('uses the session agent when no utility agent is configured (backward compatible)', async () => {
+		it('uses the session agent when the Model Map follows the session (backward compatible)', async () => {
+			// Default settings (both slots on the session provider) must leave the session agent untouched.
 			const turn = await h.startTurn();
 
 			expect(h.mockAgentDetector.getAgent).toHaveBeenCalledWith('claude-code');
@@ -477,7 +545,7 @@ describe('Tab Naming IPC Handlers', () => {
 			expect(h.mockProcessManager.spawn.mock.calls[0][0].command).toBe(process.execPath);
 		});
 
-		it("ignores the agent's own binary when a utility agent of another provider names the tab", async () => {
+		it("ignores the agent's own binary when a mapped provider of another provider names the tab", async () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue({
 				id: 'codex',
 				name: 'OpenAI Codex',
@@ -485,7 +553,7 @@ describe('Tab Naming IPC Handlers', () => {
 				path: '/usr/local/bin/codex',
 				args: [],
 			} as AgentConfig);
-			h.setSettings({ utilityAgentId: 'codex' });
+			h.setSettings({ modelMap: housekeepingProvider('codex', 'gpt-4o-mini') });
 
 			void invokeHandler('tabNaming:generateTabName', {
 				...DEFAULT_REQUEST,
@@ -1288,8 +1356,8 @@ describe('Tab Naming IPC Handlers', () => {
 			};
 			const grokAgent = { ...BASE_CLAUDE_AGENT, id: 'grok', name: 'Grok', command: 'grok' };
 
-			function useGrokUtility(model: string | null = 'grok-utility') {
-				h.setSettings({ utilityAgentId: 'grok', utilityModelId: model });
+			function useGrokMappedProvider(model: string | null = 'grok-utility') {
+				h.setSettings({ modelMap: housekeepingProvider('grok', model) });
 				h.mockAgentDetector.getAgent.mockImplementation(async (id: string) =>
 					id === 'grok' ? grokAgent : null
 				);
@@ -1301,16 +1369,15 @@ describe('Tab Naming IPC Handlers', () => {
 				);
 			}
 
-			it("a Grok utility agent's effort refusal keeps the failure with one spawn", async () => {
-				useGrokUtility();
+			it('a Grok mapped provider refusing the requested provider cheap effort keeps the failure with one spawn', async () => {
+				useGrokMappedProvider();
 				const turn = await h.startTurn(SLACK_REQ);
 
-				// Grok's own ladder, not the requesting provider's `low`. With no
-				// advertised menu it sends no cheap effort, so the refused value is
-				// the agent's own and the failure stands.
-				expect(
-					(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomEffort
-				).toBeUndefined();
+				// The cheap ladder is the utility provider's own: Grok has none, so no
+				// effort from the requested provider's ladder reaches it.
+				expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).toMatchObject({
+					sessionCustomEffort: undefined,
+				});
 				expect((h.mockProcessManager.spawn.mock.calls[0][0] as ProcessConfig).toolType).toBe(
 					'grok'
 				);
@@ -1337,7 +1404,7 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 
 			it('keeps an uppercase refusal with no selectable menu, read from the output alone', async () => {
-				useGrokUtility();
+				useGrokMappedProvider();
 				const result = await h.runWithOutput(
 					"--effort/--reasoning-effort: unknown effort level 'LOW'; this model has no selectable effort levels",
 					SLACK_REQ,
@@ -1350,7 +1417,7 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 
 			it('a distinct value on the refusal menu is a diagnostic, not a fallback to retry on', async () => {
-				useGrokUtility();
+				useGrokMappedProvider();
 				h.mockAgentConfigsStore.get.mockReturnValue({ grok: { effort: 'low' } });
 				const turn = await h.startTurn(SLACK_REQ);
 
@@ -1369,7 +1436,7 @@ describe('Tab Naming IPC Handlers', () => {
 				});
 			});
 
-			it('a Grok session agent (no utility agent) keeps its refusal with one spawn', async () => {
+			it('a Grok session agent (no mapped provider) keeps its refusal with one spawn', async () => {
 				h.mockAgentDetector.getAgent.mockResolvedValue(grokAgent);
 				const turn = await h.startTurn({ ...SLACK_REQ, agentType: 'grok' });
 
@@ -1384,8 +1451,8 @@ describe('Tab Naming IPC Handlers', () => {
 				expect(h.mockAgentDetector.getAgent).toHaveBeenCalledExactlyOnceWith('grok');
 			});
 
-			it('the Grok rule keys on the agent that ran: a Grok session named by a Codex utility agent still retries once', async () => {
-				h.setSettings({ utilityAgentId: 'codex', utilityModelId: null });
+			it('the Grok rule keys on the agent that ran: a Grok session named by a Codex mapped provider still retries once', async () => {
+				h.setSettings({ modelMap: housekeepingProvider('codex') });
 				h.mockAgentDetector.getAgent.mockResolvedValue({ ...BASE_CLAUDE_AGENT, id: 'codex' });
 				const turn = await h.startTurn(SLACK_REQ);
 
@@ -1407,7 +1474,7 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 
 			it('a Grok refusal followed by a clean exit is not retried and reads the answer it gave', async () => {
-				useGrokUtility();
+				useGrokMappedProvider();
 				const turn = await h.startTurn(SLACK_REQ);
 
 				turn.emitError(GROK_REFUSAL);
@@ -1419,7 +1486,7 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 
 			it('an ordinary Grok failure is not reported as an effort refusal', async () => {
-				useGrokUtility();
+				useGrokMappedProvider();
 				const turn = await h.startTurn(SLACK_REQ);
 
 				turn.emitError({ ...GROK_REFUSAL, message: 'Not logged in' });
@@ -1434,6 +1501,13 @@ describe('Tab Naming IPC Handlers', () => {
 
 	describe('model on a provider with no cheap tier', () => {
 		const CODEX_AGENT = { ...BASE_CLAUDE_AGENT, id: 'codex', name: 'Codex', command: 'codex' };
+		// Codex has a cheap tier on this branch, so the no-tier cases run on OpenCode.
+		const NO_TIER_AGENT = {
+			...BASE_CLAUDE_AGENT,
+			id: 'opencode',
+			name: 'OpenCode',
+			command: 'opencode',
+		};
 		const namingModel = () =>
 			(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomModel as string | undefined;
 
@@ -1445,10 +1519,10 @@ describe('Tab Naming IPC Handlers', () => {
 			return model;
 		}
 
-		it('runs a Codex naming turn on the model its chat turns use', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+		it('runs a naming turn on the model its chat turns use', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
-			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				'gpt-5.5-mini'
 			);
 		});
@@ -1456,9 +1530,9 @@ describe('Tab Naming IPC Handlers', () => {
 		it.each([undefined, '  '])(
 			'leaves the model to the provider when the chat has none (%j)',
 			async (sessionCustomModel) => {
-				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+				h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
-				expect(await nameWith({ agentType: 'codex', sessionCustomModel })).toBeUndefined();
+				expect(await nameWith({ agentType: 'opencode', sessionCustomModel })).toBeUndefined();
 			}
 		);
 
@@ -1466,20 +1540,20 @@ describe('Tab Naming IPC Handlers', () => {
 			expect(await nameWith({ sessionCustomModel: 'opus' })).toBe('haiku');
 		});
 
-		it('never hands the chat model to a utility agent of another provider', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue({ ...CODEX_AGENT, id: 'opencode' });
-			h.setSettings({ utilityAgentId: 'opencode' });
+		it('never hands the chat model to a mapped provider of another kind', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({ ...NO_TIER_AGENT, id: 'qwen3-coder' });
+			h.setSettings({ modelMap: housekeepingProvider('qwen3-coder', null) });
 
-			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				undefined
 			);
 		});
 
 		it("takes the chat's own arguments with the chat's model", async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
 			const turn = await h.startTurn({
-				agentType: 'codex',
+				agentType: 'opencode',
 				sessionCustomModel: 'gpt-5.5-mini',
 				sessionCustomArgs: '-c foo=1',
 			});
@@ -1581,12 +1655,12 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 		});
 
-		it('leaves a chosen utility model in charge', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
-			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+		it('leaves the Model Map model in charge', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
+			h.setSettings({ modelMap: housekeepingProvider('opencode', 'gpt-4o-mini') });
 
 			// Sent once, as the session model, so no later model flag can replace it.
-			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				'gpt-4o-mini'
 			);
 			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
@@ -1594,9 +1668,9 @@ describe('Tab Naming IPC Handlers', () => {
 
 		// Codex refuses `-m` given twice ("cannot be used multiple times"), so the
 		// command line the real builders make from these inputs has one model flag.
-		it('puts one model flag on the command line for a chosen utility model', async () => {
+		it('puts one model flag on the command line for a chosen Model Map model', async () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
-			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+			h.setSettings({ modelMap: housekeepingProvider('codex', 'gpt-4o-mini') });
 			await nameWith({ agentType: 'claude-code' });
 
 			const actual = await vi.importActual<
@@ -1615,7 +1689,7 @@ describe('Tab Naming IPC Handlers', () => {
 		});
 	});
 
-	describe('cheap tier with a utility agent of another provider', () => {
+	describe('cheap tier with a mapped provider of another provider', () => {
 		async function nameWith(request: Partial<TabNamingRequest>) {
 			const turn = await h.startTurn(request);
 			const { sessionCustomModel, sessionCustomEffort } = (applyAgentConfigOverrides as Mock).mock
@@ -1625,14 +1699,14 @@ describe('Tab Naming IPC Handlers', () => {
 			return { model: sessionCustomModel, effort: sessionCustomEffort };
 		}
 
-		it('takes it from the utility agent that runs the turn', async () => {
+		it('takes it from the mapped provider that runs the turn', async () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue({
 				...BASE_CLAUDE_AGENT,
 				id: 'opencode',
 				name: 'OpenCode',
 				command: 'opencode',
 			});
-			h.setSettings({ utilityAgentId: 'opencode' });
+			h.setSettings({ modelMap: housekeepingProvider('opencode') });
 
 			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
 			expect(await nameWith({ agentType: 'claude-code' })).toEqual({
@@ -1641,8 +1715,8 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 		});
 
-		it('gives a Claude Code utility agent its own cheap model when the chat runs on Codex', async () => {
-			h.setSettings({ utilityAgentId: 'claude-code' });
+		it('gives a mapped Claude Code its own cheap model when the chat runs on Codex', async () => {
+			h.setSettings({ modelMap: housekeepingProvider('claude-code') });
 
 			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toEqual({
 				model: 'haiku',
@@ -1654,9 +1728,9 @@ describe('Tab Naming IPC Handlers', () => {
 			['another provider', 'codex'],
 			['the same provider', 'claude-code'],
 		])(
-			'never replaces a utility model the user chose, for a chat on %s',
+			'never replaces a Model Map model the user chose, for a chat on %s',
 			async (_label, agentType) => {
-				h.setSettings({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' });
+				h.setSettings({ modelMap: housekeepingProvider('claude-code', 'sonnet') });
 
 				const { model } = await nameWith({ agentType, sessionCustomModel: 'gpt-5.5-mini' });
 				expect(model).toBe('sonnet');
@@ -1727,7 +1801,7 @@ describe('Tab Naming IPC Handlers', () => {
 					grok: { model: 'grok-default', customEnvVars: { GROK_HOME: '/utility-account' } },
 				});
 				h.mockSettingsStore.get.mockImplementation((key, fallback) =>
-					key === 'utilityAgentId' ? 'grok' : key === 'utilityModelId' ? 'grok-utility' : fallback
+					key === 'modelMap' ? housekeepingProvider('grok', 'grok-utility') : fallback
 				);
 
 				const userMessage =
@@ -1856,8 +1930,7 @@ describe('Tab Naming IPC Handlers', () => {
 				};
 				const configs = { grok: provider };
 				const settings = {
-					utilityAgentId: utility ? 'grok' : null,
-					utilityModelId: utility ? 'selected-utility-model' : null,
+					modelMap: utility ? housekeepingProvider('grok', 'selected-utility-model') : null,
 					shellEnvVars: { GROK_HOME: '/selected-global', SNAPSHOT_GLOBAL: 'selected' },
 				};
 				h.mockAgentConfigsStore.get.mockReturnValue(configs);
@@ -1931,8 +2004,7 @@ describe('Tab Naming IPC Handlers', () => {
 					model: 'replacement-model',
 					customEnvVars: { GROK_HOME: '/replacement-provider' },
 				};
-				settings.utilityAgentId = 'codex';
-				settings.utilityModelId = 'replacement-utility-model';
+				settings.modelMap = housekeepingProvider('codex', 'replacement-utility-model');
 				settings.shellEnvVars.GROK_HOME = '/edited-global';
 				settings.shellEnvVars.SNAPSHOT_GLOBAL = 'edited';
 				customPaths.grok = '/replacement/grok';
@@ -2177,6 +2249,158 @@ describe('Tab Naming IPC Handlers', () => {
 			await spawnThrowing(errnoError('spawn EFTYPE', 'EFTYPE'));
 			expect(h.mockProcessManager.off).toHaveBeenCalledWith('data', expect.any(Function));
 			expect(h.mockProcessManager.off).toHaveBeenCalledWith('exit', expect.any(Function));
+		});
+	});
+
+	describe('Local Models assignment', () => {
+		const localSource = { type: 'local', modelId: 'qwen3-1.7b' } as const;
+		const request = (sessionId = 'agent-1') =>
+			invokeHandler('tabNaming:generateTabName', {
+				userMessage: 'add dark mode to the React app',
+				agentType: 'claude-code',
+				cwd: '/test/project',
+				sessionId,
+			});
+		const okWith = (json: unknown, text = '') => ({
+			status: 'ok',
+			text,
+			...(json !== undefined ? { json } : {}),
+			source: localSource,
+			durationMs: 120,
+		});
+
+		it('asks the router with the local prompt, the message, and a JSON schema', async () => {
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: 'Dark Mode Toggle' }));
+
+			await request();
+
+			expect(runLocalTask).toHaveBeenCalledWith(
+				'tab-naming',
+				expect.objectContaining({
+					system: 'LOCAL NAMING PROMPT',
+					prompt: 'add dark mode to the React app',
+					jsonSchema: expect.objectContaining({ required: ['name'] }),
+					signal: expect.any(AbortSignal),
+				})
+			);
+		});
+
+		it('uses the assigned model name and never spawns an agent', async () => {
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: 'Dark Mode Toggle' }));
+
+			expect(await request()).toBe('Dark Mode Toggle');
+			expect(h.mockAgentDetector.getAgent).not.toHaveBeenCalled();
+			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('sanitizes the model reply with the same rules as an agent reply', async () => {
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: '**Dark Mode Toggle**.' }));
+			expect(await request()).toBe('Dark Mode Toggle');
+
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: '</parameter> (no content)' }));
+			expect(await request()).toBeNull();
+		});
+
+		it('falls back to the raw text when the reply did not parse as JSON', async () => {
+			(runLocalTask as Mock).mockResolvedValue(okWith(undefined, 'Tab name: Dark Mode Toggle'));
+			expect(await request()).toBe('Dark Mode Toggle');
+		});
+
+		it('never asks the assigned model for a plugin title, which pins its agent', async () => {
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: 'Dark Mode Toggle' }));
+
+			const pending = generateTabName(h.makeDeps(), {
+				userMessage: 'add dark mode to the React app',
+				agentType: 'claude-code',
+				cwd: '/test/project',
+				useModelMap: false,
+			});
+			await vi.waitFor(() => expect(h.mockProcessManager.spawn).toHaveBeenCalledOnce());
+			expect(runLocalTask).not.toHaveBeenCalled();
+			void pending.catch(() => undefined);
+		});
+
+		it('skips naming silently when the assignment is off', async () => {
+			(runLocalTask as Mock).mockResolvedValue({ status: 'off' });
+
+			expect(await request()).toBeNull();
+			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(h.mockSafeSend).not.toHaveBeenCalled();
+		});
+
+		it('skips naming when the model is unavailable and toasts once per agent', async () => {
+			(runLocalTask as Mock).mockResolvedValue({
+				status: 'unavailable',
+				source: localSource,
+				reason: 'Qwen3 1.7B is not downloaded. Download it in Settings.',
+				code: 'model-not-installed',
+			});
+
+			expect(await request('agent-1')).toBeNull();
+			expect(await request('agent-1')).toBeNull();
+			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+			expect(h.mockSafeSend).toHaveBeenCalledTimes(1);
+			expect(h.mockSafeSend).toHaveBeenCalledWith(
+				'remote:notifyToast',
+				expect.objectContaining({
+					color: 'yellow',
+					sessionId: 'agent-1',
+					message: 'Qwen3 1.7B is not downloaded. Download it in Settings.',
+				})
+			);
+
+			// A different agent gets its own notice.
+			await request('agent-2');
+			expect(h.mockSafeSend).toHaveBeenCalledTimes(2);
+		});
+
+		it('re-arms the notice after the model works again for that agent', async () => {
+			const unavailable = {
+				status: 'unavailable',
+				source: localSource,
+				reason: 'Ollama is not running.',
+				code: 'network',
+			};
+			(runLocalTask as Mock).mockResolvedValue(unavailable);
+			await request();
+			(runLocalTask as Mock).mockResolvedValue(okWith({ name: 'Dark Mode Toggle' }));
+			await request();
+			(runLocalTask as Mock).mockResolvedValue(unavailable);
+			await request();
+
+			expect(h.mockSafeSend).toHaveBeenCalledTimes(2);
+		});
+
+		it('returns null when the assigned model was cancelled', async () => {
+			(runLocalTask as Mock).mockResolvedValue({ status: 'cancelled', source: localSource });
+
+			expect(await request()).toBeNull();
+			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('returns null and reports an unexpected router failure without spawning', async () => {
+			(runLocalTask as Mock).mockRejectedValue(new Error('engine exploded'));
+
+			expect(await request()).toBeNull();
+			expect(captureException).toHaveBeenCalled();
+			expect(h.mockProcessManager.spawn).not.toHaveBeenCalled();
+		});
+
+		it('keeps the existing agent spawn path for use-provider', async () => {
+			const turn = await h.startTurn({
+				userMessage: 'add dark mode to the React app',
+				sessionId: 'agent-1',
+			});
+			expect(h.mockProcessManager.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({
+					toolType: 'claude-code',
+					prompt: expect.stringContaining('You are a tab naming assistant'),
+				})
+			);
+			turn.finish('Dark Mode Toggle');
+
+			expect(await turn.resultPromise).toBe('Dark Mode Toggle');
+			expect(h.mockSafeSend).not.toHaveBeenCalled();
 		});
 	});
 });

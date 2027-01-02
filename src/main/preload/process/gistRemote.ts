@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import type { CreateGistResult } from '../../../shared/gitUtils';
 import { errorText } from '../../../shared/serializeError';
 import { subscribeIpcSyncFallback } from '../ipc-helpers';
 
@@ -16,6 +17,7 @@ export function createGistRemoteApi() {
 				description: string,
 				isPublic: boolean,
 				agentSessionId: string | undefined,
+				allowSecrets: boolean,
 				responseChannel: string
 			) => void
 		): (() => void) =>
@@ -25,11 +27,10 @@ export function createGistRemoteApi() {
 				callback
 			),
 
-		/** Send response for remote create-gist */
-		sendRemoteCreateGistResponse: (
-			responseChannel: string,
-			result: { success: boolean; gistUrl?: string; error?: string }
-		): void => {
+		/**
+		 * Send response for remote create-gist
+		 */
+		sendRemoteCreateGistResponse: (responseChannel: string, result: CreateGistResult): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
 	};

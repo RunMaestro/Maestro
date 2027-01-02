@@ -18,6 +18,7 @@ import { getTabKindColor } from './tabBarUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTabStore } from '../../stores/tabStore';
 import { isGistPublishableFile } from '../FilePreview/filePreviewUtils';
+import { hostShellAvailable, openFileForUserLabel } from '../../services/hostShell';
 import {
 	openFileInDefaultApp,
 	openFileInObsidian,
@@ -238,10 +239,11 @@ export const FileTab = memo(function FileTab({
 						onClick={handleCopyFileName}
 					/>
 
+					{/* A remote file opens its fetched copy; a browser downloads it */}
 					{hasDiskPath && (
 						<TabOverlayMenuItem
 							icon={ExternalLink}
-							label="Open in Default App"
+							label={openFileForUserLabel()}
 							onClick={() => {
 								void openFileInDefaultApp({ path: tab.path, sshRemoteId });
 							}}
@@ -258,7 +260,8 @@ export const FileTab = memo(function FileTab({
 						/>
 					)}
 
-					{hasDiskPath && (
+					{/* A remote file reveals its fetched copy; the host's file manager, so desktop only */}
+					{hasDiskPath && hostShellAvailable() && (
 						<TabOverlayMenuItem
 							icon={FolderOpen}
 							label={getRevealLabel(window.maestro.platform)}

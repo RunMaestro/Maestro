@@ -10,20 +10,25 @@ import {
 	AlertCircle,
 	FolderTree,
 	ChevronRight,
+	Award,
 	Crown,
 	Pin,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
+import { GroupPill } from './ui/GroupPill';
 import { WorktreePill } from './ui/WorktreePill';
 import { CueIndicator } from './SessionList/CueIndicator';
 import { StartupCommandIndicator } from './SessionList/StartupCommandIndicator';
 import { WizardIndicator } from './SessionList/WizardIndicator';
+import { AgentVoiceIndicator } from './SessionList/AgentVoiceIndicator';
 import { WindowBadge } from './SessionList/WindowBadge';
 import { AgentModePill } from './SessionList/AgentModePill';
 import { AutoRunErrorBadge } from './SessionList/AutoRunErrorBadge';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { groupLedBy } from '../../shared/groupLead';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
@@ -34,7 +39,6 @@ import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { isImeComposing } from '../utils/ime';
 import { hasUnreadVisibleTab } from '../utils/tabHelpers';
-import { abbreviateGroupName } from '../../shared/formatters';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
@@ -314,14 +318,20 @@ const SessionItemInner = memo(function SessionItemInner({
 		primaryAgentId,
 	} = displayPrefs;
 	const isPrimaryAgent = primaryAgentId === session.id;
+	// The Group Lead mark: the group names this agent and it is still a member.
+	const leadOfGroup = useSessionStore((s) =>
+		session.groupId ? groupLedBy(session, s.groups)?.name : undefined
+	);
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
 	// and a user on a handheld already knows which agent is which. State that
 	// needs attention (AUTO, ERR, unread, wizard) stays.
 	const phone = usePhoneLayout();
-	const worktreeProviderName =
-		showWorktreeProvider && !phone ? getAgentDisplayName(session.toolType) : undefined;
+	const providerName =
+		!phone && (variant !== 'worktree' || showWorktreeProvider)
+			? getAgentDisplayName(session.toolType)
+			: undefined;
 	const worktreeBranchName = showWorktreeBranchName ? session.worktreeBranch : undefined;
 	const cueIndicatorVisible = maestroCueEnabled && showLeftPanelCueIndicator && !phone;
 	const startupCommandTabCount =
@@ -531,6 +541,18 @@ const SessionItemInner = memo(function SessionItemInner({
 								<Crown size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
+						{/* Group Lead marker: this agent is its group's gateway
+						    (Group Settings > General > Group Lead). */}
+						{leadOfGroup && (
+							<span
+								className="shrink-0 inline-flex"
+								title={`Group Lead of ${leadOfGroup}`}
+								aria-label={`Group Lead of ${leadOfGroup}`}
+								data-testid="session-group-lead"
+							>
+								<Award size={11} style={{ color: theme.colors.warning }} />
+							</span>
+						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
 							style={{ color: theme.colors.textMain }}
@@ -559,6 +581,10 @@ const SessionItemInner = memo(function SessionItemInner({
 						/>
 						{/* Inline wizard indicator: shown while /wizard is in dialog or doc-gen phase. */}
 						<WizardIndicator active={wizardActive} generatingDocs={wizardGeneratingDocs} />
+						{/* A Cappella: holds the voice floor, is being spoken, or has a wake
+						    phrase. Reads the voice stores itself and renders null when the
+						    Encore Feature is off, so nothing needs threading through here. */}
+						<AgentVoiceIndicator sessionId={session.id} theme={theme} />
 						{/* Auto Run parked on an error: amber while an automatic resume is
 						    still coming, red once only a person can continue it. */}
 						<AutoRunErrorBadge
@@ -574,17 +600,17 @@ const SessionItemInner = memo(function SessionItemInner({
 				)}
 
 				{/* Optional provider and branch share one line beneath worktree child names. */}
-				{variant === 'worktree' && (worktreeProviderName || worktreeBranchName) && !isEditing && (
+				{variant === 'worktree' && (providerName || worktreeBranchName) && !isEditing && (
 					<div
 						className="flex items-center gap-1 min-w-0 text-2xs mt-0.5"
 						style={{ color: theme.colors.textDim }}
 					>
-						{worktreeProviderName && (
-							<span className="shrink-0" title={`Provider: ${worktreeProviderName}`}>
-								{worktreeProviderName}
+						{providerName && (
+							<span className="shrink-0" title={`Provider: ${providerName}`}>
+								{providerName}
 							</span>
 						)}
-						{worktreeProviderName && worktreeBranchName && (
+						{providerName && worktreeBranchName && (
 							<span className="shrink-0" aria-hidden="true">
 								·
 							</span>
@@ -599,7 +625,10 @@ const SessionItemInner = memo(function SessionItemInner({
 
 				{/* Session metadata row (hidden for compact worktree variant, and on a phone) */}
 				{variant !== 'worktree' && !phone && (
-					<div className="row-meta flex items-center gap-2 text-2xs mt-0.5 opacity-70">
+					<div
+						className="row-meta flex items-center gap-2 text-2xs mt-0.5"
+						style={{ color: theme.colors.textDim }}
+					>
 						{/* Session Jump Number Badge (Opt+Cmd+NUMBER) */}
 						{jumpNumber && (
 							<div
@@ -612,8 +641,10 @@ const SessionItemInner = memo(function SessionItemInner({
 								{jumpNumber}
 							</div>
 						)}
-						<Activity className="row-provider-icon w-3 h-3" />{' '}
-						<span className="row-provider">{getAgentDisplayName(session.toolType)}</span>
+						<Activity className="row-provider-icon w-3 h-3 shrink-0" />
+						<span className="row-provider truncate" title={`Provider: ${providerName}`}>
+							{providerName}
+						</span>
 						<AgentModePill theme={theme} session={session} />
 					</div>
 				)}
@@ -628,18 +659,12 @@ const SessionItemInner = memo(function SessionItemInner({
 				{!phone && <WindowBadge windowNumber={otherWindowNumber} />}
 				{/* Group badge (only in bookmark variant when session belongs to a group).
 				    Hidden entirely when showGroupLabelInBookmarks is off. Abbreviated by
-				    default; the showFullGroupLabelInBookmarks setting swaps in the full group
-				    name, truncated with the complete value available on hover. */}
+				    default, or the group's own shortLabel when the user set one
+				    (groupBadgeLabel, inside GroupPill); the showFullGroupLabelInBookmarks
+				    setting swaps in the full group name, truncated with the complete value
+				    available on hover. */}
 				{variant === 'bookmark' && group && showGroupLabelInBookmarks && !phone && (
-					<span
-						className={`row-group-chip text-3xs px-1 py-0.5 rounded${
-							showFullGroupLabelInBookmarks ? ' max-w-[140px] truncate' : ''
-						}`}
-						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						title={group.name}
-					>
-						{showFullGroupLabelInBookmarks ? group.name : abbreviateGroupName(group.name)}
-					</span>
+					<GroupPill theme={theme} group={group} full={showFullGroupLabelInBookmarks} />
 				)}
 				{/* Git Dirty Indicator (only in wide mode) - placed before GIT for vertical alignment */}
 				{showLeftPanelGitIndicator &&

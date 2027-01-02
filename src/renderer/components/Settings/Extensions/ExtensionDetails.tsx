@@ -63,9 +63,8 @@ interface ExtensionDetailsProps {
 	onUninstall: (record: PluginRecord) => void;
 	onRevoke: (id: string) => void;
 	getGrants: (id: string) => Promise<PluginGrantsSnapshot>;
-	/** First-party feature config body rendered in the Settings sub-tab (from
-	 * the Plugins tab). Absent for plugins and for features with no inline
-	 * config. */
+	/** Config body Maestro itself owns, rendered in the Settings sub-tab (from
+	 * the Plugins tab). Absent for tiles with no such config. */
 	settingsBody?: ReactNode;
 	/** A deep link into this tile's settings. Each new request shows the
 	 * Settings sub-tab, even when the pane was already open on Help. */
@@ -889,9 +888,10 @@ export function ExtensionDetails({
 			    Pianola's workspace link - whichever applies to this extension. */}
 			{activeSubTab === 'settings' && (
 				<div className="mt-5" data-testid="extension-settings-panel">
-					{/* First-party feature with an inline config body */}
-					{!isPlugin && settingsBody ? (
-						ext.state === 'enabled' ? (
+					{/* Config body Maestro owns. A plugin's stays editable while the plugin
+					    is off: the setting is the host's, not the plugin's. */}
+					{settingsBody ? (
+						ext.state === 'enabled' || isPlugin ? (
 							settingsBody
 						) : isPianola ? null : (
 							<div

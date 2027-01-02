@@ -1,5 +1,6 @@
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import { ActivityHeatmap } from '../../ActivityHeatmap';
+import { AutoDriveStats } from '../../AutoDriveStats';
 import { DelegationTrendChart } from '../../DelegationTrendChart';
 import { DurationTrendsChart } from '../../DurationTrendsChart';
 import { PianolaStats } from '../../PianolaStats';
@@ -46,6 +47,14 @@ export function ActivityView({
 					<PianolaStats timeRange={timeRange} theme={theme} />
 				</DashboardSection>
 			)}
+
+			<DashboardSection
+				sectionId="auto-drive"
+				chartName="Auto Drive"
+				style={{ animationDelay: '0ms' }}
+			>
+				<AutoDriveStats timeRange={timeRange} theme={theme} />
+			</DashboardSection>
 
 			<DashboardSection
 				sectionId="activity-heatmap"

@@ -874,7 +874,9 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 		expect(runCrewChaosDrill).toHaveBeenCalledTimes(1);
 
 		// openUiSurface refuses when off, deep-links when on
-		expect(openUiSurface('crew', 'roster', { persona: 'hipster' }).ok).toBe(false);
+		expect(
+			openUiSurface({ surface: 'crew', tab: 'roster', params: { persona: 'hipster' } }).ok
+		).toBe(false);
 
 		// The hamburger menu's footer prints the version, a build-time constant.
 		vi.stubGlobal('__APP_VERSION__', '1.0.0');
@@ -920,7 +922,9 @@ describe('CrewModal, App Wiring & Setup Card', () => {
 				}));
 			});
 
-			expect(openUiSurface('crew', 'roster', { persona: 'hipster' }).ok).toBe(true);
+			expect(
+				openUiSurface({ surface: 'crew', tab: 'roster', params: { persona: 'hipster' } }).ok
+			).toBe(true);
 			expect(useCrewStore.getState().activeTab).toBe('roster');
 			expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
 			useModalStore.getState().closeModal('crewHq');

@@ -12,7 +12,6 @@ import { MAESTRO_LINKS } from './ui/MaestroLinks';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
-import { MaestroFlags } from './ui/MaestroFlags';
 import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { AboutHero } from './About/AboutHero';
 import { AboutStatsTicket } from './About/AboutStatsTicket';
@@ -191,14 +190,6 @@ export function AboutModal({
 									)}
 								</TheatreButton>
 							)}
-						</div>
-
-						{/* Origin: the line and the flags share one row */}
-						<div className="flex items-center justify-center gap-3 pb-0.5">
-							<span className="theatre-mono about-footer" style={{ color: theme.colors.textDim }}>
-								Born in Austin, TX
-							</span>
-							<MaestroFlags width={34} />
 						</div>
 					</div>
 				</div>

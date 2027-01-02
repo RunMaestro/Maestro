@@ -29,6 +29,7 @@
 import type { ToolType, AgentError, CallUsage, UsageStats } from '../../types';
 import { isValidAgentId } from '../../agentIds';
 import type { ClaudeCostState } from '../../claudeCostTracker';
+import type { TurnRefusal } from '../../modelRefusal';
 import type { CallTimingSignal } from '../../tokenSpeed';
 import type { TurnTerminal } from '../streaming/turn-outcome';
 
@@ -144,6 +145,13 @@ export interface ParsedEvent {
 
 	/** Model named by this provider event, never a configuration fallback. */
 	reportedModel?: string;
+
+	/**
+	 * The model the provider says this turn runs on, read from its own payload
+	 * (Claude Code's `init`, the Codex thread). Never a configured or requested
+	 * model: a turn sent on Auto with no model named shows this as what it ran on.
+	 */
+	servedModel?: string;
 
 	/**
 	 * Structured settlement, when supplied by the protocol/lifecycle adapter.
@@ -400,18 +408,24 @@ export interface AgentOutputParser {
 	extractCallTiming?(raw: unknown): CallTimingSignal | null;
 
 	/**
-	 * A nonfatal notice the user must see that rides on an event the parser
-	 * otherwise turns into something else (e.g. Claude's assistant message that
-	 * ended in a cyber-safeguard refusal: the event is still the assistant's
-	 * text, and the refusal would be silent). The main process shows it on the
-	 * same channel as a `warning` event. Runs before `parseJsonObject`.
+	 * What the model's refusals came to in a turn, returned once, on the event that
+	 * ends the turn. Stateful: the host passes it every raw event exactly once,
+	 * before `detectErrorFromParsed`, because a provider can also report a refused
+	 * turn as a failed one. Check `recovered` before acting: a refusal the provider
+	 * recovered from by itself is reported too, for the statistics. Set `notice` on one
+	 * that stands when the turn would otherwise end without a word about it.
 	 *
-	 * Optional. Return `null` for every event without a notice, and return a
-	 * given notice once (a provider can repeat one message across events).
+	 * Optional. Implement it only from the provider's structured evidence.
 	 *
 	 * @param raw - The raw JSON object as the provider emitted it
 	 */
-	extractNotice?(raw: unknown): string | null;
+	extractRefusal?(raw: unknown): TurnRefusal | null;
+
+	/**
+	 * The refusal of a turn whose process went away before it wrote its ending.
+	 * Called once, after the last event.
+	 */
+	endRefusal?(): TurnRefusal | null;
 
 	/**
 	 * Extract slash commands from an event (if present)
@@ -499,6 +513,11 @@ const parserRegistry = new Map<ToolType, AgentOutputParser>();
  * Register an output parser implementation
  * @param parser - The parser implementation to register
  */
+/** Whether the event is a tool call, on its own or alongside text. */
+export function isToolUseEvent(event: Pick<ParsedEvent, 'type' | 'toolUseBlocks'>): boolean {
+	return event.type === 'tool_use' || !!event.toolUseBlocks?.length;
+}
+
 export function registerOutputParser(parser: AgentOutputParser): void {
 	parserRegistry.set(parser.agentId, parser);
 }

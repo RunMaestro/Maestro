@@ -14,6 +14,9 @@ export const TRANSLATION_PROVIDER_VERSIONS = {
 	codex: { minVersion: '0.162.1', testedVersions: ['0.162.1', '0.163.0', '0.178.0', '0.180.0'] },
 	/** Schema pinned at public source 2bdd1d6: an unqualified version has no mapping. */
 	grok: { minVersion: '1.0.70', testedVersions: ['1.0.70'], exactVersionsOnly: true },
+	/** The v2 `session export` / `session import` JSON. OpenCode 1.x wrote another shape. */
+	opencode: { minVersion: '2.5.1', testedVersions: ['2.5.1'] },
+	antigravity: { minVersion: '1.6.0', testedVersions: ['1.6.5'] },
 } as const satisfies Record<string, TranslationVersionSupport>;
 
 /** Share strict schema compatibility and test coverage rules across every entry point. */
@@ -48,64 +51,39 @@ export function translationVersionLimitation(
 	return undefined;
 }
 
-export const TRANSLATION_DIRECTIONS: readonly TranslationDirection[] = [
-	{
-		source: 'claude-code',
-		destination: 'codex',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS['claude-code'].minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS.codex.minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions,
+type TranslationProvider = keyof typeof TRANSLATION_PROVIDER_VERSIONS;
+
+function declaredDirection(
+	source: TranslationProvider,
+	destination: TranslationProvider
+): TranslationDirection {
+	const from = TRANSLATION_PROVIDER_VERSIONS[source];
+	const to = TRANSLATION_PROVIDER_VERSIONS[destination];
+	return {
+		source,
+		destination,
+		sourceMinVersion: from.minVersion,
+		destinationMinVersion: to.minVersion,
+		sourceTestedVersions: from.testedVersions,
+		destinationTestedVersions: to.testedVersions,
 		verification: 'unverified',
-	},
-	{
-		source: 'codex',
-		destination: 'claude-code',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS.codex.minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS['claude-code'].minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions,
-		verification: 'unverified',
-	},
-	// Grok: declared with the host seams that read a Grok source and
-	// bind a Grok destination to GROK_HOME. Fixture-tested only, never certified.
-	{
-		source: 'grok',
-		destination: 'claude-code',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS.grok.minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS['claude-code'].minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions,
-		verification: 'unverified',
-	},
-	{
-		source: 'grok',
-		destination: 'codex',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS.grok.minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS.codex.minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions,
-		verification: 'unverified',
-	},
-	{
-		source: 'claude-code',
-		destination: 'grok',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS['claude-code'].minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS.grok.minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS['claude-code'].testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions,
-		verification: 'unverified',
-	},
-	{
-		source: 'codex',
-		destination: 'grok',
-		sourceMinVersion: TRANSLATION_PROVIDER_VERSIONS.codex.minVersion,
-		destinationMinVersion: TRANSLATION_PROVIDER_VERSIONS.grok.minVersion,
-		sourceTestedVersions: TRANSLATION_PROVIDER_VERSIONS.codex.testedVersions,
-		destinationTestedVersions: TRANSLATION_PROVIDER_VERSIONS.grok.testedVersions,
-		verification: 'unverified',
-	},
-];
+	};
+}
+
+/**
+ * Antigravity has no way in: its conversation store is an unpublished protobuf database with no
+ * import, so it is a source only. A tab that moves to it carries its transcript as text instead.
+ */
+const TRANSLATION_DESTINATIONS = ['claude-code', 'codex', 'grok', 'opencode'] as const;
+
+/** Grok is fixture-tested only. Every pair stays unverified until it has recorded evidence. */
+export const TRANSLATION_DIRECTIONS: readonly TranslationDirection[] = (
+	Object.keys(TRANSLATION_PROVIDER_VERSIONS) as TranslationProvider[]
+).flatMap((source) =>
+	TRANSLATION_DESTINATIONS.filter((destination) => destination !== source).map((destination) =>
+		declaredDirection(source, destination)
+	)
+);
 
 /** A discovery hint only; native preflight still checks versions, scope and payload. */
 export function getDeclaredTranslationDirection(

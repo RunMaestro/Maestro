@@ -31,6 +31,12 @@ import {
 	type EncoreSettingsReader,
 } from '../../../shared/encoreFeatureDefaults';
 import { parseCueAutoRunCompletion } from '../../../shared/cue/contracts';
+import {
+	parseCueOnBattery,
+	type CueOnBattery,
+	type CueOnBatteryWriteResult,
+} from '../../../shared/cue/battery-hold';
+import type { CueBatteryList } from '../../../shared/cue/battery-list';
 import type { CueEngine } from '../../cue/cue-engine';
 import type {
 	CueGraphSession,
@@ -39,6 +45,7 @@ import type {
 	CueSettings,
 } from '../../cue/cue-types';
 import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
+import type { CueScreenStatus } from '../../../shared/cue/screen-status';
 import type { CueRunProgress, CueRunStory } from '../../../shared/cue/run-story';
 import type { CueFleetRunGroup, CueFleetSummary } from '../../../shared/cue/fleet-summary';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
@@ -141,6 +148,16 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:getSettings',
 		withIpcErrorLogging(handlerOpts('getSettings'), async (): Promise<CueSettings> => {
 			return requireEngine().getSettings();
+		})
+	);
+
+	// Which check screens outside text now (the Safety tab, and
+	// `maestro-cli cue quarantine status` through the same reader).
+	ipcMain.handle(
+		'cue:getScreenStatus',
+		withIpcErrorLogging(handlerOpts('getScreenStatus'), async (): Promise<CueScreenStatus> => {
+			const { readCueScreenStatus } = await import('../../cue/cue-screen-status');
+			return readCueScreenStatus(getCueEngine());
 		})
 	);
 
@@ -248,6 +265,34 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('getFleetSummary'), async (): Promise<CueFleetSummary> => {
 			return requireEngine().getFleetSummary();
 		})
+	);
+
+	// What every subscription does on battery, and why: the Battery tab. Same
+	// call as `maestro-cli cue battery`.
+	ipcMain.handle(
+		'cue:getBatteryList',
+		withIpcErrorLogging(handlerOpts('getBatteryList'), async (): Promise<CueBatteryList> => {
+			return requireEngine().getBatteryList();
+		})
+	);
+
+	// Set or remove (`null`) a subscription's `on_battery` in its cue.yaml.
+	ipcMain.handle(
+		'cue:setSubscriptionOnBattery',
+		withIpcErrorLogging(
+			handlerOpts('setSubscriptionOnBattery'),
+			async (options: {
+				subscriptionId: string;
+				onBattery: CueOnBattery | null;
+			}): Promise<CueOnBatteryWriteResult> => {
+				requireCue();
+				const onBattery = parseCueOnBattery(options.onBattery);
+				if (!onBattery && options.onBattery !== null) {
+					return { ok: false, error: 'Unknown On battery choice.' };
+				}
+				return requireEngine().setSubscriptionOnBattery(options.subscriptionId, onBattery);
+			}
+		)
 	);
 
 	// What ran in one window of the fleet chart ("click an hour").

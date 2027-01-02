@@ -3,8 +3,8 @@
  *
  * The Overview's Query Source donut, the split bar, the summary card, and the
  * Activity trend chart all read these colors (accent = interactive, muted
- * slate = Auto Run, warning = Cue) rather than inventing a second mapping for
- * the same three categories. The milestone track is deliberately NOT in this
+ * slate = Auto Run, success = Auto Drive, warning = Cue) rather than inventing a
+ * second mapping for the same four categories. The milestone track is deliberately NOT in this
  * palette: it is an achievement, and it borrows the badge gold instead.
  */
 
@@ -18,8 +18,9 @@ import {
 export interface DelegationPalette {
 	interactive: string;
 	autoRun: string;
+	autoDrive: string;
 	cue: string;
-	/** Auto Run + Cue drawn as one bar, where the two aren't split apart. */
+	/** Auto Run + Auto Drive + Cue drawn as one bar, where the two aren't split apart. */
 	delegated: string;
 }
 
@@ -46,9 +47,17 @@ function mutedAutoColor(theme: Theme): string {
 export function delegationColors(theme: Theme, colorBlindMode = false): DelegationPalette {
 	const interactive = colorBlindMode ? COLORBLIND_BINARY_PALETTE.primary : theme.colors.accent;
 	const autoRun = colorBlindMode ? COLORBLIND_BINARY_PALETTE.secondary : mutedAutoColor(theme);
+	// Magenta (Wong index 5) is the next hue apart from blue, orange, and teal.
+	const autoDrive = colorBlindMode ? COLORBLIND_AGENT_PALETTE[5] : theme.colors.success;
 	// Teal (Wong index 2) contrasts with the blue/orange binary pair.
 	const cue = colorBlindMode ? COLORBLIND_AGENT_PALETTE[2] : theme.colors.warning;
-	return { interactive, autoRun, cue, delegated: colorBlindMode ? autoRun : theme.colors.warning };
+	return {
+		interactive,
+		autoRun,
+		autoDrive,
+		cue,
+		delegated: colorBlindMode ? autoRun : theme.colors.warning,
+	};
 }
 
 /** Badge gold, the milestone-track fill. Matches the achievement card's language. */

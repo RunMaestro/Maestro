@@ -19,8 +19,11 @@ import type { CueEvent } from '../../../main/cue/cue-types';
 
 const DEBOUNCE_MS = 50;
 const SETTLE_MS = 400;
-/** macOS reports a file written just before a watch starts as changed: let the fixtures age first. */
-const FIXTURE_AGE_MS = 1500;
+/**
+ * How long the fixtures sit before the watch starts. A busy macOS `fseventsd`
+ * delivers writes late, so a watch opened right after them reports them as changes.
+ */
+const FIXTURE_SETTLE_MS = 2000;
 const WAIT_TIMEOUT_MS = 8000;
 const TEST_TIMEOUT_MS = 30000;
 const RM_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 50 } as const;
@@ -133,7 +136,7 @@ describe('cue-file-watcher skipped folders (real filesystem)', () => {
 	it(
 		'fires for a change in the project but not for one inside a cache folder',
 		async () => {
-			await delay(FIXTURE_AGE_MS);
+			await delay(FIXTURE_SETTLE_MS);
 			const events: CueEvent[] = [];
 			const cleanup = createCueFileWatcher({
 				watchGlob: '**/*.py',

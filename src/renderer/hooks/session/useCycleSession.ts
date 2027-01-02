@@ -93,7 +93,20 @@ export interface CycleSessionDeps {
 
 export interface UseCycleSessionReturn {
 	/** Cycle to next or previous session/group chat in visual order */
-	cycleSession: (dir: 'next' | 'prev') => void;
+	cycleSession: (dir: 'next' | 'prev') => CycleRowJump;
+	/** Land on one row of that same order by position. */
+	jumpToCycleRow: (position: CycleRowPosition) => CycleRowJump;
+}
+
+/** A row of the cycle order: 0-based, or the last row. */
+export type CycleRowPosition = number | 'last';
+
+/** What a jump did: how many rows the cycle walks, and whether the position named one. */
+export interface CycleRowJump {
+	count: number;
+	landed: boolean;
+	/** The group chat it landed on. One opens only after its record loads, so it may not be in front yet. */
+	groupChatId?: string;
 }
 
 type VisualOrderItem = SidebarRow;
@@ -103,10 +116,26 @@ type VisualOrderItem = SidebarRow;
 // ============================================================================
 
 /**
- * Cycle to the next or previous agent / group chat / starred row in visual
- * Left Bar order. Reads all store state at call time.
+ * The rows the agent cycle walks, where the cursor is among them, and how to
+ * land on one. Built at call time from the stores, so Next Agent and "agent
+ * three" always count the same list.
  */
-export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void {
+interface CycleOrder {
+	rows: VisualOrderItem[];
+	/** The row in front, or -1 when it is not in the list (filtered out, say). */
+	currentIndex: number;
+	/** Land on `rows[index]`, exactly as a step onto it does. */
+	activate: (index: number) => CycleRowJump;
+	/** The sidebar search text narrowing the list, trimmed. */
+	filterQuery: string;
+	unreadOnly: boolean;
+}
+
+/**
+ * The agent / group chat / starred rows in visual Left Bar order. Reads all
+ * store state at call time.
+ */
+function buildCycleOrder(deps: CycleSessionDeps): CycleOrder {
 	const nav = useSidebarNavStore.getState();
 	const sortedSessions = deps.sortedSessions ?? nav.sortedSessions;
 	const starredItems = deps.starredItems ?? nav.starredItems;
@@ -384,27 +413,6 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		visualOrder.push(...scopedOrder);
 	}
 
-	if (visualOrder.length === 0) {
-		// A shortcut that does nothing and explains nothing is indistinguishable
-		// from a broken one. When the list is empty BECAUSE OF A FILTER the user
-		// can clear, say so; the center flash is the existing affordance for a
-		// momentary answer to a keypress, so nothing new is invented here.
-		//
-		// Stay silent when there is simply nothing to cycle (no agents at all,
-		// sidebar closed) - there is no misunderstanding to correct, and a flash
-		// on every stray Cmd+] in an empty workspace is noise.
-		if (cycleQuery) {
-			notifyCenterFlash({
-				message: 'No agents match the filter',
-				detail: cycleQuery,
-				color: 'yellow',
-			});
-		} else if (showUnreadAgentsOnly) {
-			notifyCenterFlash({ message: 'No unread agents', color: 'yellow' });
-		}
-		return;
-	}
-
 	// Determine what is currently active (session or group chat)
 	const currentActiveId = activeGroupChatId || activeSessionId;
 	const currentIsGroupChat = activeGroupChatId !== null;
@@ -479,23 +487,85 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		}
 	};
 
+	return {
+		rows: visualOrder,
+		currentIndex,
+		activate: (index) => {
+			setCyclePosition(index);
+			activateVisualItem(visualOrder[index]);
+			return landedOn(visualOrder, index);
+		},
+		filterQuery: cycleQuery,
+		unreadOnly: showUnreadAgentsOnly,
+	};
+}
+
+/** The answer for a landing on `rows[index]`. */
+function landedOn(rows: readonly VisualOrderItem[], index: number): CycleRowJump {
+	const row = rows[index];
+	return {
+		count: rows.length,
+		landed: true,
+		...(row.type === 'groupChat' ? { groupChatId: row.id } : {}),
+	};
+}
+
+/**
+ * Cycle to the next or previous agent / group chat / starred row in visual
+ * Left Bar order. Reads all store state at call time.
+ */
+export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): CycleRowJump {
+	const order = buildCycleOrder(deps);
+	const { rows, currentIndex } = order;
+
+	if (rows.length === 0) {
+		// A shortcut that does nothing and explains nothing is indistinguishable
+		// from a broken one. When the list is empty BECAUSE OF A FILTER the user
+		// can clear, say so; the center flash is the existing affordance for a
+		// momentary answer to a keypress, so nothing new is invented here.
+		//
+		// Stay silent when there is simply nothing to cycle (no agents at all,
+		// sidebar closed) - there is no misunderstanding to correct, and a flash
+		// on every stray Cmd+] in an empty workspace is noise.
+		if (order.filterQuery) {
+			notifyCenterFlash({
+				message: 'No agents match the filter',
+				detail: order.filterQuery,
+				color: 'yellow',
+			});
+		} else if (order.unreadOnly) {
+			notifyCenterFlash({ message: 'No unread agents', color: 'yellow' });
+		}
+		return { count: 0, landed: false };
+	}
+
 	if (currentIndex === -1) {
 		// Current item not visible, select first visible item
-		setCyclePosition(0);
-		activateVisualItem(visualOrder[0]);
-		return;
+		return order.activate(0);
 	}
 
 	// Move to next/prev in visual order
 	let nextIndex;
 	if (dir === 'next') {
-		nextIndex = currentIndex === visualOrder.length - 1 ? 0 : currentIndex + 1;
+		nextIndex = currentIndex === rows.length - 1 ? 0 : currentIndex + 1;
 	} else {
-		nextIndex = currentIndex === 0 ? visualOrder.length - 1 : currentIndex - 1;
+		nextIndex = currentIndex === 0 ? rows.length - 1 : currentIndex - 1;
 	}
 
-	setCyclePosition(nextIndex);
-	activateVisualItem(visualOrder[nextIndex]);
+	return order.activate(nextIndex);
+}
+
+/**
+ * Land on one row of the cycle order by position ("agent three", "last agent"),
+ * so a position and a walk can never disagree about which agent is where. A
+ * position past the end lands nowhere and reports how many rows there are.
+ */
+export function jumpToCycleRow(position: CycleRowPosition, deps: CycleSessionDeps): CycleRowJump {
+	const order = buildCycleOrder(deps);
+	const count = order.rows.length;
+	const index = position === 'last' ? count - 1 : position;
+	if (index < 0 || index >= count) return { count, landed: false };
+	return index === order.currentIndex ? landedOn(order.rows, index) : order.activate(index);
 }
 
 // ============================================================================
@@ -510,9 +580,11 @@ export function useCycleSession(deps: CycleSessionDeps): UseCycleSessionReturn {
 	const depsRef = useRef(deps);
 	depsRef.current = deps;
 
-	const cycle = useCallback((dir: 'next' | 'prev') => {
-		cycleSession(dir, depsRef.current);
-	}, []);
+	const cycle = useCallback((dir: 'next' | 'prev') => cycleSession(dir, depsRef.current), []);
+	const jump = useCallback(
+		(position: CycleRowPosition) => jumpToCycleRow(position, depsRef.current),
+		[]
+	);
 
-	return { cycleSession: cycle };
+	return { cycleSession: cycle, jumpToCycleRow: jump };
 }

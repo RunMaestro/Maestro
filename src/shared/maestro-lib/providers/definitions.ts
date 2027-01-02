@@ -787,6 +787,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		stdinPromptArgs: ['--query-file', '-'],
 		modelArgs: (modelId: string) => ['-m', modelId],
 		imageArgs: (imagePath: string) => ['--image', imagePath],
+		toolCallsUnreported: true, // only its native gateway reports them
 		configOptions: [
 			textModelOption(
 				'-m',
@@ -909,6 +910,7 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// --disabled-tools. The `=` form keeps a user's own --disabled-tools, which adds to it.
 		readOnlyArgs: ['--disabled-tools=Execute'],
 		readOnlyCliEnforced: true, // exec default plus the disabled shell tool
+		toolCallsUnreported: true, // stream-json has messages and the completion only
 
 		// YOLO mode (same as batchModeArgs, kept for explicit yoloMode requests)
 		yoloModeArgs: ['--skip-permissions-unsafe'],

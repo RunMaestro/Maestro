@@ -18,6 +18,7 @@ import {
 	CueHistoryGroup,
 	HistoryEntry,
 	HistoryEntryType,
+	ToolType,
 	SshRemoteConfig,
 } from '../../../shared/types';
 import {
@@ -98,6 +99,7 @@ function cachedToGraphData(
 		userCount: number;
 		cueCount: number;
 		agentCount: number;
+		relayCount: number;
 		hostCounts: Record<string, number>;
 	},
 	fromCache: boolean
@@ -112,6 +114,7 @@ function cachedToGraphData(
 		userCount: cached.userCount,
 		cueCount: cached.cueCount,
 		agentCount: cached.agentCount,
+		relayCount: cached.relayCount,
 		hostCounts: cached.hostCounts,
 		cached: fromCache,
 	};
@@ -574,6 +577,7 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 						userCount: agg.userCount,
 						cueCount: agg.cueCount,
 						agentCount: agg.agentCount,
+						relayCount: agg.relayCount,
 						hostCounts: agg.hostCounts,
 						computedAt: Date.now(),
 					});
@@ -864,10 +868,17 @@ export function registerHistoryHandlers(deps: HistoryHandlerDependencies): void 
 		'history:updateSessionName',
 		withIpcErrorLogging(
 			handlerOpts('updateSessionName'),
-			async (agentSessionId: string, sessionName: string) => {
+			async (
+				agentSessionId: string,
+				sessionName: string,
+				provider?: ToolType,
+				ownerSessionId?: string
+			) => {
 				const count = await historyManager.updateSessionNameByClaudeSessionId(
 					agentSessionId,
-					sessionName
+					sessionName,
+					provider,
+					ownerSessionId
 				);
 				logger.info(
 					`Updated sessionName for ${count} history entries with agentSessionId ${agentSessionId}`,

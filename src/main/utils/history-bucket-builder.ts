@@ -31,6 +31,8 @@ export interface BucketAggregateResult {
 	userCount: number;
 	cueCount: number;
 	agentCount: number;
+	/** Relay turns. They have no bar of their own; the filter UI reads this to decide on its RELAY pill. */
+	relayCount: number;
 	/**
 	 * Per-host entry counts within the same window the buckets cover. Key
 	 * is the entry's `hostname`, or `LOCAL_HOST_AGG_KEY` for entries with no
@@ -145,6 +147,7 @@ export function buildBucketAggregate(
 			userCount: 0,
 			cueCount: 0,
 			agentCount: 0,
+			relayCount: 0,
 			hostCounts: {},
 		};
 	}
@@ -155,6 +158,7 @@ export function buildBucketAggregate(
 	let userCount = 0;
 	let cueCount = 0;
 	let agentCount = 0;
+	let relayCount = 0;
 	const hostCounts: Record<string, number> = {};
 
 	for (const entry of filtered) {
@@ -164,6 +168,7 @@ export function buildBucketAggregate(
 		else if (entry.type === 'USER') userCount++;
 		else if (entry.type === 'CUE') cueCount++;
 		else if (entry.type === 'AGENT') agentCount++;
+		else if (entry.type === 'RELAY') relayCount++;
 		const hostKey = entry.hostname || LOCAL_HOST_AGG_KEY;
 		hostCounts[hostKey] = (hostCounts[hostKey] ?? 0) + 1;
 	}
@@ -232,6 +237,7 @@ export function buildBucketAggregate(
 		userCount,
 		cueCount,
 		agentCount,
+		relayCount,
 		hostCounts,
 	};
 }
@@ -252,6 +258,8 @@ export interface HistoryGraphData {
 	userCount: number;
 	cueCount: number;
 	agentCount: number;
+	/** Relay turns. They have no bar of their own; the filter UI reads this to decide on its RELAY pill. */
+	relayCount: number;
 	/**
 	 * Per-host entry counts in the same window the buckets cover. Key is
 	 * the entry's `hostname`, or `"__local__"` for entries with no
@@ -280,6 +288,7 @@ export function aggregateToGraphData(
 		userCount: agg.userCount,
 		cueCount: agg.cueCount,
 		agentCount: agg.agentCount,
+		relayCount: agg.relayCount,
 		hostCounts: agg.hostCounts,
 		cached,
 	};

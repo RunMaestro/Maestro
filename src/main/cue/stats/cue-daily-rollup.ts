@@ -20,6 +20,7 @@
  * Pure: `cue-db.ts` owns the SQL and calls in here.
  */
 
+import { isCueRunSkipped } from '../../../shared/cue/contracts';
 import { parseLocalYmd } from '../../../shared/localDay';
 import type { CueSlowRun } from '../../../shared/cue-stats-types';
 import { storedReportedInputTokens } from '../../../shared/modelUsage';
@@ -28,7 +29,7 @@ import type { CueRunAttribution } from './cue-run-attribution';
 import {
 	addRunTotals,
 	attributeCueEvents,
-	classifyStatus,
+	classifyRun,
 	computeDuration,
 	emptyRunTotals,
 	eventRunTotals,
@@ -61,6 +62,7 @@ export interface CueHourStats {
 	occurrences: number;
 	successCount: number;
 	failureCount: number;
+	refusedCount: number;
 	inputTokens: number;
 	outputTokens: number;
 }
@@ -133,12 +135,13 @@ function buildProfile(
 	const hours = new Map<number, CueHourStats>();
 	const durations: number[] = [];
 	for (const event of events) {
-		const { isSuccess, isFailure } = classifyStatus(event.status);
+		const { isSuccess, isFailure, isRefused } = classifyRun(event);
 		const tokens = attribution.tokensByEvent.get(event.id);
 		addHour(hours, new Date(event.createdAt).getHours(), {
 			occurrences: 1,
 			successCount: isSuccess ? 1 : 0,
 			failureCount: isFailure ? 1 : 0,
+			refusedCount: isRefused ? 1 : 0,
 			inputTokens: storedReportedInputTokens(tokens?.agentType, tokens),
 			outputTokens: tokens?.outputTokens ?? 0,
 		});
@@ -158,6 +161,7 @@ function buildProfile(
 				pipelineId: event.pipelineId ?? null,
 				agentType: attribution.agentTypeByEvent.get(event.id) ?? null,
 				status: event.status,
+				refusal: event.refusal ?? null,
 				startedAtMs: event.createdAt,
 				durationMs,
 				tokens: tokens
@@ -177,15 +181,21 @@ function addHour(hours: Map<number, CueHourStats>, hour: number, stats: CueHourS
 	current.occurrences += stats.occurrences;
 	current.successCount += stats.successCount;
 	current.failureCount += stats.failureCount;
+	current.refusedCount += stats.refusedCount;
 	current.inputTokens += stats.inputTokens;
 	current.outputTokens += stats.outputTokens;
 }
 
-/** Collapse ONE local day of runs. The caller guarantees `events` share a day. */
+/**
+ * Collapse ONE local day of runs. The caller guarantees `events` share a day.
+ * An event a gate or the injection screen skipped is not a run, so no total
+ * counts it, exactly as the live statistics leave it out.
+ */
 export function buildCueDailyRollup(
-	events: CueStatsEventRecord[],
+	dayEvents: CueStatsEventRecord[],
 	resolved: CueRunAttribution
 ): { stats: CueDailyStats[]; profiles: CueDailyProfile[] } {
+	const events = dayEvents.filter((event) => !isCueRunSkipped(event.status));
 	const attribution = attributeCueEvents(events, resolved);
 	const stats = new Map<string, CueDailyStats>();
 	const eventsByType = new Map<string, CueStatsEventRecord[]>();
@@ -254,6 +264,7 @@ export function serializeCueDailyProfile(profile: CueDailyProfile): SerializedCu
 				s.failureCount,
 				s.inputTokens,
 				s.outputTokens,
+				s.refusedCount,
 			])
 		),
 		durations: JSON.stringify(Array.from(profile.durations)),
@@ -270,8 +281,27 @@ export function parseCueDailyProfile(
 		type,
 		hours: new Map(
 			hours.map(
-				([hour, occurrences, successCount, failureCount, inputTokens, outputTokens]) =>
-					[hour, { occurrences, successCount, failureCount, inputTokens, outputTokens }] as const
+				([
+					hour,
+					occurrences,
+					successCount,
+					failureCount,
+					inputTokens,
+					outputTokens,
+					// Days rolled up before refusals were counted have no seventh number.
+					refusedCount = 0,
+				]) =>
+					[
+						hour,
+						{
+							occurrences,
+							successCount,
+							failureCount,
+							refusedCount,
+							inputTokens,
+							outputTokens,
+						},
+					] as const
 			)
 		),
 		durations: new Map(JSON.parse(serialized.durations) as Array<[number, number]>),

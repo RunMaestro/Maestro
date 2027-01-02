@@ -75,6 +75,13 @@ describe('canonical terminal creation attaches to the host registry', () => {
 		expect(manager.write(id, 'Write-Output shared-terminal\r')).toBe(true);
 		expect(pty.write).toHaveBeenCalledWith('Write-Output shared-terminal\r');
 	});
+	it('announces every write to a terminal PTY, so a spoken "run it?" can hear Enter pressed by hand', () => {
+		const input = vi.fn();
+		manager.on('terminal-input', input);
+		manager.spawnTerminalTab(terminalConfig());
+		expect(manager.write(id, 'npm test\r')).toBe(true);
+		expect(input).toHaveBeenCalledWith(id, 'npm test\r');
+	});
 	it('reuses the same host-owned SSH terminal rather than restarting its interactive connection', () => {
 		const config = {
 			sessionId: id,

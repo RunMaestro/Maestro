@@ -21,6 +21,7 @@ import { resolveSshPath } from './ssh-path';
 import { buildSshOptionArgs } from '../../sshOptions';
 import { parseDataUrl, buildImagePromptPrefix } from './image-refs';
 import { stripBlankEnvVars } from '../../agentEnvironment';
+import { buildClaudeTokenLine } from '../../claudeTokenFile';
 import type { PromptDelivery, PromptFileDestination } from './prompt-delivery';
 import { buildRemoteFolderTrustLine, folderTrustEnv } from './folder-trust';
 
@@ -468,6 +469,10 @@ export async function buildSshCommandWithStdin(
 	const folderTrustLine = buildRemoteFolderTrustLine(remoteOptions.command, remoteOptions.args);
 	if (folderTrustLine) scriptLines.push(folderTrustLine);
 
+	// A Claude account whose one-year token the user keeps on this host.
+	const claudeTokenLine = buildClaudeTokenLine(remoteOptions.command, mergedEnv);
+	if (claudeTokenLine) scriptLines.push(claudeTokenLine);
+
 	if (artifact) {
 		const bytes = Buffer.from(artifact.content, 'utf8');
 		const digest = createHash('sha256').update(bytes).digest('hex');
@@ -846,7 +851,12 @@ export async function buildSshCommand(
 		remoteOptions.includeNodeVersionManagers === false
 			? { includeNodeVersionManagers: false }
 			: undefined;
-	const wrappedCommand = wrapRemoteCommandWithPath(remoteCommand, wrapOpts);
+	// A Claude account whose one-year token the user keeps on this host.
+	const claudeTokenLine = buildClaudeTokenLine(remoteOptions.command, mergedEnv);
+	const wrappedCommand = wrapRemoteCommandWithPath(
+		claudeTokenLine ? `${claudeTokenLine}; ${remoteCommand}` : remoteCommand,
+		wrapOpts
+	);
 	args.push(wrappedCommand);
 
 	// Log the command being built - use debug level for hot-path non-agent calls

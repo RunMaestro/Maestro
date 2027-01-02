@@ -156,7 +156,7 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 			// refresh against the new path (or leave cleared if root is empty).
 			window.maestro.cue
 				.removeSession(session.id)
-				.then(() => {
+				.then(async () => {
 					if (!root) return;
 					return refreshOnceSaved(session.id, root);
 				})

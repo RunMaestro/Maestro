@@ -1,8 +1,10 @@
 import { generateUUID } from '../../uuid';
 import { canonicalJson } from '../../canonicalJson';
+import { getAgentDisplayName } from '../../agentMetadata';
 import { formatCount } from '../../formatters';
 import { translationHash } from './identity';
 import { translationVersionLimitation } from './support';
+import { activeContextRecords } from './context-window';
 import { encodeGrokCwdDirname } from './native-records';
 import type {
 	TranslationAdapter,
@@ -192,6 +194,7 @@ export class TranslationRegistry {
 
 export function planTranslation(options: {
 	agentId: string;
+	tabId?: string;
 	source: TranslationIdentity;
 	destination: TranslationIdentity;
 	scope: TranslationScope;
@@ -202,7 +205,13 @@ export function planTranslation(options: {
 	newRecords?: Record<string, number>;
 	resources?: TranslationArtifact[];
 }): TranslationPlan {
-	const { source, destination, registry, conversations } = options;
+	const { source, destination, registry } = options;
+	const conversations =
+		options.tabId === undefined
+			? options.conversations
+			: options.conversations.filter((c) => c.tabId === options.tabId);
+	if (options.tabId !== undefined && (!options.tabId || conversations.length !== 1))
+		throw new Error('Single-tab translation requires exactly one matching conversation');
 	const noop =
 		source.provider === destination.provider && source.accountRoot === destination.accountRoot;
 	const direction = registry.direction(source, destination);
@@ -220,9 +229,17 @@ export function planTranslation(options: {
 	for (const resource of options.resources ?? []) payloadClasses.add(resource.kind);
 	const limitations: TranslationLimitation[] = noop
 		? []
-		: [...(options.limitations ?? []), ...conversations.flatMap((c) => c.limitations)];
+		: [
+				...(options.limitations ?? []).filter(
+					(limitation) =>
+						options.tabId === undefined ||
+						limitation.tabId === undefined ||
+						limitation.tabId === options.tabId
+				),
+				...conversations.flatMap((c) => c.limitations),
+			];
 	if (!noop) {
-		if (destination.provider === 'codex' || destination.provider === 'grok')
+		if (['codex', 'grok', 'opencode'].includes(destination.provider))
 			for (const conversation of conversations) {
 				if (
 					conversation.records.some(
@@ -238,7 +255,7 @@ export function planTranslation(options: {
 						message:
 							destination.provider === 'codex'
 								? 'Assistant image output is preserved in the archive but is not projected into Codex assistant Responses messages.'
-								: 'Assistant image output is preserved in the archive but is not projected: Grok assistant messages have no image field.',
+								: `Assistant image output is preserved in the archive but is not projected: ${getAgentDisplayName(destination.provider)} assistant messages have no image field.`,
 					});
 			}
 		if (destination.provider === 'grok')
@@ -325,6 +342,7 @@ export function planTranslation(options: {
 		schemaVersion: 1,
 		id: generateUUID(),
 		agentId: options.agentId,
+		...(options.tabId !== undefined && { tabId: options.tabId }),
 		source,
 		destination,
 		scope: options.scope,
@@ -338,13 +356,28 @@ export function planTranslation(options: {
 		verification:
 			direction?.verification === 'verified' && unique.length === 0 ? 'verified' : 'unverified',
 		limitations: unique,
-		tabs: conversations.map((c) => ({
-			tabId: c.tabId,
-			sourceSessionId: c.nativeSessionId,
-			records: c.records.length,
-			newRecords: options.newRecords?.[c.tabId] ?? c.records.length,
-		})),
+		tabs: conversations.map((c) => {
+			const activeRecords = activeContextRecords(c.records).length;
+			return {
+				tabId: c.tabId,
+				sourceSessionId: c.nativeSessionId,
+				records: c.records.length,
+				activeRecords,
+				archivedRecords: c.records.length - activeRecords,
+				newRecords: options.newRecords?.[c.tabId] ?? c.records.length,
+			};
+		}),
 		counts: {
+			messages: conversations.reduce(
+				(n, c) =>
+					n +
+					c.records.filter(
+						(record) =>
+							(record.role === 'user' || record.role === 'assistant') &&
+							record.blocks.some((block) => block.kind === 'text' || block.kind === 'attachment')
+					).length,
+				0
+			),
 			records: conversations.reduce((n, c) => n + c.records.length, 0),
 			artifacts: artifacts.length,
 			bytes: artifacts.reduce((n, a) => n + Buffer.from(a.bytesBase64, 'base64').length, 0),
@@ -353,6 +386,7 @@ export function planTranslation(options: {
 			canonicalJson({
 				source,
 				destination,
+				tabId: options.tabId,
 				scope: options.scope,
 				conversations,
 				resources: options.resources ?? [],
@@ -360,4 +394,11 @@ export function planTranslation(options: {
 			})
 		),
 	};
+}
+
+/** The same planner and acceptance gates, scoped to one native conversation. */
+export function planTabTranslation(
+	options: Parameters<typeof planTranslation>[0] & { tabId: string }
+): TranslationPlan {
+	return planTranslation(options);
 }

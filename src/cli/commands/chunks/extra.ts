@@ -3,6 +3,7 @@
 // Dataview, Pianola, and headless SDK runner dependencies.
 
 export { accountList, accountSwitch } from '../account';
+export { accountHosts, accountHostAdd, accountHostRemove, accountSignIn } from '../account-hosts';
 export * as gaugeCmd from '../throughput-gauge';
 export { sessionList, sessionShow } from '../session';
 export { journey } from '../journey';
@@ -54,6 +55,7 @@ export * as statsCmd from '../stats';
 export * as leaderboardCmd from '../leaderboard';
 export * as autoRunCtrlCmd from '../auto-run-control';
 export * as steerAutoRunCmd from '../steer-auto-run';
+export * as autoDriveCmd from '../auto-drive';
 export * as reviewCmd from '../diff-review';
 export * as promptLinkCmd from '../prompt-link';
 export { recallOpen, recallRecent, recallSearch } from '../recall';
@@ -65,3 +67,44 @@ export * as themeCmd from '../theme';
 export { encoreList, encoreSet } from '../encore';
 export * as chCmd from '../computer-history';
 export { mcpServe } from '../mcp';
+
+// The acappella branch: logs clear, app stats, Group Settings and lifecycle,
+// the Delegation Graph, and the context footprint audit.
+export { logsClear } from '../logs';
+export { appStats } from '../app-stats';
+export { groupSettings } from '../group-settings';
+export { updateGroupSettings } from '../update-group-settings';
+export { runGroupLifecycle } from '../run-group-lifecycle';
+export { delegationGraph } from '../delegation-graph';
+export { agentFootprint } from '../agent-footprint';
+export {
+	sketchAudit,
+	sketchBotDecision,
+	sketchBotPolicy,
+	sketchChat,
+	sketchClear,
+	sketchClose,
+	sketchDelete,
+	sketchDeleteElements,
+	sketchLoad,
+	sketchExport,
+	sketchKick,
+	sketchLink,
+	sketchList,
+	sketchNew,
+	sketchOpen,
+	sketchOwner,
+	sketchRead,
+	sketchRename,
+	sketchRenameTab,
+	sketchRequests,
+	sketchResetLink,
+	sketchRevokeLink,
+	sketchRotate,
+	sketchScreeningConsent,
+	sketchShare,
+	sketchStats,
+	sketchUnlock,
+	sketchUnshare,
+	sketchUnsuspend,
+} from '../sketch';

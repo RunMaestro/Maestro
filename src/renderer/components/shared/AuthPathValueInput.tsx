@@ -56,25 +56,31 @@ export function AuthPathValueInput({
 		};
 	}, [homeDir]);
 
+	const valueInput = (extraClassName: string) => (
+		<input
+			type="text"
+			value={value}
+			onChange={(event) => onChange(event.target.value)}
+			onBlur={onBlur}
+			onClick={(event) => event.stopPropagation()}
+			placeholder="value"
+			className={`${className} ${extraClassName}`}
+			style={style}
+		/>
+	);
+
+	// Both branches sit in the same container, so a row with a path picker and a
+	// row without one give the value column the same width, and the Custom path
+	// input shares the picker's line instead of stacking under it: every row stays
+	// one line tall and its key, `=` and buttons line up with the rows around it.
 	if (knownPaths.length === 0) {
-		return (
-			<input
-				type="text"
-				value={value}
-				onChange={(event) => onChange(event.target.value)}
-				onBlur={onBlur}
-				onClick={(event) => event.stopPropagation()}
-				placeholder="value"
-				className={className}
-				style={style}
-			/>
-		);
+		return <div className={containerClassName}>{valueInput('w-full')}</div>;
 	}
 
 	const normalizedHomeDir = homeDir?.replace(/[\\/]+$/, '');
 
 	return (
-		<div className={containerClassName}>
+		<div className={`${containerClassName} flex gap-2`}>
 			<select
 				aria-label={`Known ${envVarKey} paths`}
 				value={showCustomInput ? CUSTOM_AUTH_PATH_OPTION : value}
@@ -88,7 +94,7 @@ export function AuthPathValueInput({
 				}}
 				onBlur={onBlur}
 				onClick={(event) => event.stopPropagation()}
-				className={`${className} w-full`}
+				className={`${className} ${showCustomInput ? 'w-28 shrink-0' : 'w-full'}`}
 				style={style}
 			>
 				{knownPaths.map((path) => {
@@ -107,18 +113,7 @@ export function AuthPathValueInput({
 				})}
 				<option value={CUSTOM_AUTH_PATH_OPTION}>Custom…</option>
 			</select>
-			{showCustomInput && (
-				<input
-					type="text"
-					value={value}
-					onChange={(event) => onChange(event.target.value)}
-					onBlur={onBlur}
-					onClick={(event) => event.stopPropagation()}
-					placeholder="value"
-					className={`${className} w-full mt-2`}
-					style={style}
-				/>
-			)}
+			{showCustomInput && valueInput('flex-1 min-w-0')}
 		</div>
 	);
 }

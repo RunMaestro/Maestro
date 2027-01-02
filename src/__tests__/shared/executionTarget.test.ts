@@ -5,6 +5,7 @@ import {
 	isPairedStationSession,
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 	PAIRED_STATION_REMOTE_PREFIX,
+	turnHostPointer,
 } from '../../shared/executionTarget';
 import {
 	buildSharedHistoryContext,
@@ -23,6 +24,25 @@ import {
 import { spawnPtyForTab } from '../../renderer/services/terminalSpawn';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import type { Session, TerminalTab } from '../../renderer/types';
+
+describe('turnHostPointer', () => {
+	const lifted = (extra: Record<string, unknown> = {}) => ({
+		liftedTo: { peer: 'tome', agentId: 'a1', at: 1, ...extra },
+	});
+
+	it('names the host of a lifted agent only while hosted agents are on', () => {
+		expect(turnHostPointer(lifted(), true)?.peer).toBe('tome');
+		expect(turnHostPointer(lifted(), false)).toBeUndefined();
+	});
+
+	it('names no host for an agent that was never lifted', () => {
+		expect(turnHostPointer({}, true)).toBeUndefined();
+	});
+
+	it('always names the host of a paired station, whatever the setting says', () => {
+		expect(turnHostPointer(lifted({ stationRemoteId: 'paired:st-1' }), false)?.peer).toBe('tome');
+	});
+});
 
 describe('executionTarget classification', () => {
 	it('identifies paired station remote IDs by prefix', () => {

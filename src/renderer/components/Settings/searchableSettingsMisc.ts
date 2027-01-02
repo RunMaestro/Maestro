@@ -1,5 +1,5 @@
 /**
- * Shortcuts, Theme, SSH, Environment, Prompts, and About tab searchable-settings entries.
+ * Shortcuts, Theme, SSH, Prompts, and About tab searchable-settings entries.
  *
  * Part of the searchableSettings.ts domain-file split, mirroring the
  * settingsStore.ts / settingsMetadata.ts slice decomposition (see
@@ -139,47 +139,6 @@ export const SSH_SETTINGS: SearchableSetting[] = [
 	},
 ];
 
-// ---------------------------------------------------------------------------
-// Environment Tab
-// ---------------------------------------------------------------------------
-export const ENVIRONMENT_SETTINGS: SearchableSetting[] = [
-	{
-		id: 'environment-host-media',
-		tab: 'environment',
-		tabLabel: 'Environment',
-		label: 'Host media tools',
-		description: 'Configure the local Whisper model directory and check actual host media status',
-		keywords: [
-			'whisper',
-			'model directory',
-			'speech recognition',
-			'transcription',
-			'relay',
-			'discord',
-			'ffmpeg',
-			'ffprobe',
-			'whisper-cli',
-			'model-directory',
-			'MAESTRO_MEDIA_MODEL_DIR',
-			'host media tools',
-			'available profiles',
-			'available models',
-			'missing prerequisites',
-			'check status',
-			'save directory',
-			'base',
-			'small',
-		],
-	},
-	{
-		id: 'environment-global-vars',
-		tab: 'environment',
-		tabLabel: 'Environment',
-		label: 'Global Environment Variables',
-		description: 'Variables that apply to all terminal sessions and AI agents',
-		keywords: ['env', 'environment', 'variable', 'api key', 'proxy', 'path', 'global'],
-	},
-];
 export const PROMPTS_SETTINGS: SearchableSetting[] = [
 	{
 		id: 'prompts-editor',

@@ -43,7 +43,12 @@ import { isTranscriptParked, PARKED_TRANSCRIPT_UNREADABLE } from '../../../share
 import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
-import { codifyTurnSettings } from '../../utils/providerTabSessions';
+import {
+	captureQueuedTurnSettings,
+	codifyQueuedTurnSettings,
+	projectTabProvider,
+} from '../../utils/providerTabSessions';
+import { settleAutoTurn } from '../../services/autoTurn';
 import { enqueuePromptForTab, sendQueuedItemNow } from '../../services/queuedPrompt';
 import { getGrokCommandScope, getGrokSlashCommandRefusal } from '../../slashCommands';
 import { canonicalJson } from '../../../shared/canonicalJson';
@@ -70,6 +75,10 @@ import {
 	PERSON_WRITING_REASON,
 } from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
+import {
+	migrationHoldsTab,
+	pendingTranslationSource,
+} from '../../../shared/maestro-lib/translation/send';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
 import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
 import { dispatchShellCommand } from '../../services/shellCommand';
@@ -79,6 +88,7 @@ import {
 } from '../../services/maestroBuiltinCommands';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { logger } from '../../utils/logger';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { sentFromFields } from '../../services/thisComputer';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { userInputHold } from '../../utils/userInputActivity';
@@ -105,9 +115,6 @@ export interface UseRemoteHandlersDeps {
 	/** SSH remote configs from app initialization */
 	sshRemoteConfigs: Array<{ id: string; name: string }>;
 }
-
-// The direct-command receipt is a handover. Managed admission still needs native proof.
-const REMOTE_SPAWN_ACK_GRACE_MS = 1500;
 
 // A native start can outlive the listener that reserved it.
 const pendingRemoteStarts = new Set<string>();
@@ -140,14 +147,14 @@ function isPersonWritingIn(tabId: string | undefined): boolean {
 	);
 }
 
-// The same values are compared at reservation and passed to the native spawn.
 /**
- * The settings a remote dispatch launches with. The model, effort and Cyber Access Program are the
+ * The settings a remote dispatch launches with, compared at reservation and passed to the native
+ * spawn. The model, effort and Cyber Access Program are the
  * target tab's own, the same ones stamped on it: they travel together, since one without the other
  * can be a pair Codex refuses on every turn.
  */
 function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) {
-	const { turnModel, turnEffort, turnCyberAccessProgram } = codifyTurnSettings(tab, session);
+	const settings = captureQueuedTurnSettings(tab, session);
 	return {
 		codexTransport: session.codexTransport,
 		harnessControlMode: session.harnessControlMode,
@@ -156,9 +163,9 @@ function remoteLaunchSettings(session: Session, tab: Session['aiTabs'][number]) 
 		sessionCustomArgs: session.customArgs,
 		sessionAdditionalDirectories: session.additionalDirectories,
 		sessionCustomEnvVars: session.customEnvVars,
-		sessionCustomModel: turnModel,
-		sessionCustomEffort: turnEffort,
-		sessionCyberAccessProgram: turnCyberAccessProgram,
+		sessionCustomModel: settings.model,
+		sessionCustomEffort: settings.effort,
+		sessionCyberAccessProgram: settings.cyberAccessProgram ?? undefined,
 		sessionCustomContextWindow: session.customContextWindow,
 		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 	};
@@ -265,6 +272,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				 *  command arrived over `remote:executeCommand`; absent for
 				 *  in-renderer synthetic dispatches. */
 				receiptChannel?: string;
+				/** The place in a consult chain this command's turn takes, set when
+				 *  another agent's `maestro-cli dispatch` sent it. Handed to the
+				 *  spawn so the delegated turn's own consults spend the chain it
+				 *  descends from (shared/consultBudget.ts). */
+				consultChain?: ConsultChain;
 				pianolaDispatchId?: string;
 				/** Refuse unless this is still the target tab's last message
 				 *  (`dispatch --if-last-message`). */
@@ -280,12 +292,24 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				literalPrompt,
 				mentionRouting,
 				receiptChannel,
+				consultChain,
 				pianolaDispatchId,
 				ifLastMessageId,
 			} = customEvent.detail;
 
-			// Receipts confirm handover to native launch or to the queue.
+			// The sender's success flag is this receipt, not the fact that an IPC
+			// send happened. It is the command's OUTCOME: `accepted: true` once the
+			// turn started or the prompt was queued (never after the agent
+			// replies), `false` with the reason on every drop branch below.
 			// Managed admissions confirm the exact native start separately.
+			//
+			// No timer answers for a slow step. This command was claimed from main
+			// before it got here, so main knows this renderer has it and how long
+			// to wait is the sender's decision (`src/shared/remoteCommandReceipt.ts`).
+			// A grace timer used to ack a slow spawn from here, and missed the
+			// slow steps before the spawn: on a large worktree the system prompt's
+			// `git status` outlasted the sender, which reported a prompt that then
+			// ran normally as "not delivered (renderer-timeout)".
 			let receiptSent = false;
 			const reportDelivery = (
 				accepted: boolean,
@@ -309,7 +333,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			});
 
 			// Find the session directly from sessionsRef (not from React state which may be stale)
-			const session = sessionsRef.current.find((s) => s.id === sessionId);
+			let session = sessionsRef.current.find((s) => s.id === sessionId);
 			if (!session) {
 				logger.info('[Remote] ERROR: Session not found in sessionsRef:', undefined, sessionId);
 				reportDelivery(false, 'session-not-found');
@@ -441,6 +465,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 			const targetTab = requestedTab ?? getActiveTab(session);
 			const writeTabId = targetTab?.id;
+			// Everything below (capabilities, commands, the spawn) is the target
+			// tab's provider, not the agent default.
+			session = projectTabProvider(session, targetTab).agent;
 
 			// A hosted agent's turns run on its Federation host, so the message goes there as
 			// typed (the composer's `sendHostedTurn()`), with the tab's own settings. The host
@@ -592,6 +619,8 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				return;
 			}
 
+			const submittedSettings = captureQueuedTurnSettings(targetTab, session);
+
 			// Checked again after the capability lookup, before any branch that hands the
 			// prompt over without a further await.
 			if (hasMovedOn()) {
@@ -641,14 +670,15 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						reportDelivery(false, 'command-target-unavailable');
 						return;
 					}
+					const liveAgent = projectTabProvider(liveSession, liveTab).agent;
 					if (
-						liveSession.toolType !== session.toolType ||
+						liveAgent.toolType !== session.toolType ||
 						(session.toolType === 'grok' &&
 							canonicalJson({
-								...getGrokCommandScope({ ...liveSession, activeTabId: writeTabId }),
+								...getGrokCommandScope({ ...liveAgent, activeTabId: writeTabId }),
 								pid: undefined,
 								state: undefined,
-								remoteCwd: liveSession.remoteCwd,
+								remoteCwd: liveAgent.remoteCwd,
 								permissionMode: resolveTabPermissionMode(liveTab),
 							}) !== grokCommandScope)
 					) {
@@ -812,7 +842,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, 'tab-busy');
 					return;
 				}
-				dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
+				// `consultChain` is set when another agent's `maestro-cli dispatch` sent
+				// this prompt: its mentions are then that agent's consults, and spend
+				// the chain the prompt arrived in.
+				dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images, {
+					consultChain,
+				});
 				// The bubble below lands in this tab, so name it from the message just as
 				// the composer does for a leading mention (it names before planning).
 				requestTabAutoNameForMessage(session, writeTabId, command, 'remote');
@@ -844,7 +879,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
 			let pendingStartId: string | undefined;
-			let handoverTimer: ReturnType<typeof setTimeout> | undefined;
 			let targetSessionId: string | undefined;
 			let claimedProviderHandoff:
 				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
@@ -872,6 +906,24 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 				const promptToSend = typeof imagePrompt === 'string' ? imagePrompt : await imagePrompt;
 
+				// Pending native context uses the queue's shared send gate. A warning
+				// can then hold the original message and its captured settings safely.
+				if (
+					pendingTranslationSource(session, dispatchTabId, session.toolType) ||
+					migrationHoldsTab(session, dispatchTabId)
+				) {
+					const queued = enqueuePromptForTab({
+						sessionId,
+						tabId: dispatchTabId,
+						text: promptToSend,
+						turnSettings: submittedSettings,
+						images,
+						consultChain,
+					});
+					reportDelivery(!!queued, queued ? undefined : 'translation-queue-unavailable');
+					return;
+				}
+
 				// Get agent configuration for this session's tool type
 				const agent = await window.maestro.agents.get(session.toolType);
 				if (!agent) {
@@ -889,6 +941,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				const appendSystemPrompt = await prepareMaestroSystemPrompt({
 					session,
 					activeTabId: dispatchTabId,
+					consultChain,
 				});
 
 				const remoteImages = images && images.length > 0 ? images : undefined;
@@ -933,19 +986,20 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						refusal = `tab-closed-before-spawn:${dispatchTabId}`;
 						return s;
 					}
+					const liveAgent = projectTabProvider(s, currentTab).agent;
 					const livePermissionMode =
 						currentTab.readOnlyMode === true ? 'readonly' : resolveTabPermissionMode(currentTab);
 					// The prepared spawn belongs to the original tab and provider binding.
 					if (
 						targetLifetime.removed ||
 						s.createdAt !== session.createdAt ||
-						s.toolType !== session.toolType ||
+						liveAgent.toolType !== session.toolType ||
 						currentTab.createdAt !== tabCreatedAt ||
 						(currentTab.agentSessionId ?? null) !== tabAgentSessionId ||
 						livePermissionMode !== effectivePermissionMode ||
 						canonicalJson(currentTab.nativeSessionBinding ?? null) !==
 							canonicalJson(targetTab.nativeSessionBinding ?? null) ||
-						canonicalJson(remoteLaunchSettings(s, currentTab)) !== launchFingerprint
+						canonicalJson(remoteLaunchSettings(liveAgent, currentTab)) !== launchFingerprint
 					) {
 						refusal = 'dispatch-target-changed';
 						return s;
@@ -972,7 +1026,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 									state: 'busy' as const,
 									thinkingStartTime: busyOwner ? startedAt : tab.thinkingStartTime,
 									logs: [...tab.logs, userLogEntry],
-									...codifyTurnSettings(tab, s),
+									...codifyQueuedTurnSettings({ turnSettings: submittedSettings }, tab, s),
 								}
 							: tab
 					);
@@ -1054,6 +1108,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						tabId: targetTab.id,
 						type: 'message',
 						text: promptToSend,
+						// A resend of a delegated turn stays in the chain it was
+						// admitted to, rather than rooting a fresh one.
+						...(consultChain ? { consultChain } : {}),
 						automated: true,
 					});
 				}
@@ -1070,8 +1127,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					}
 				}
 
+				// A command that lands on an agent set to the Auto model took the tab
+				// with a pending stamp just above. Settle it before the spawn: the
+				// router's answer decides the model, effort and place. Null on a named
+				// model, which keeps what this path has always passed. A tier target
+				// that cannot be used throws, into the catch below.
+				const autoLaunch = await settleAutoTurn({
+					sessionId,
+					tabId: dispatchTabId,
+					prompt: promptToSend,
+				});
+
 				if (disposed || targetLifetime.removed) throw new Error('DispatchTargetUnavailable');
-				handoverTimer = setTimeout(() => reportDelivery(true), REMOTE_SPAWN_ACK_GRACE_MS);
 				const spawnResult = await window.maestro.process.spawn({
 					sessionId: targetSessionId,
 					transcriptBoundaryId: userLogEntry.id,
@@ -1094,6 +1161,18 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					agentSessionId: tabAgentSessionId ?? undefined,
 					readOnlyMode: isReadOnly,
 					permissionMode: effectivePermissionMode,
+					...(autoLaunch
+						? {
+								sessionCustomModel: autoLaunch.model,
+								sessionCustomEffort: autoLaunch.effort,
+								...(autoLaunch.runOn ? { runOnOverride: autoLaunch.runOn } : {}),
+							}
+						: {
+								sessionCustomModel: submittedSettings.model,
+								sessionCustomEffort: submittedSettings.effort,
+								runOnOverride: submittedSettings.runOn,
+							}),
+					...(consultChain ? { consultChain } : {}),
 				});
 				if (spawnResult?.success === false)
 					throw new Error(spawnResult.error ?? 'Agent spawn was refused');
@@ -1106,7 +1185,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// Trailing mention: this agent answers AND the mentioned agent is
 				// consulted alongside it, or handed the answer when it ends.
 				if (mentionPlan && writeTabId) {
-					dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
+					dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images, {
+						consultChain,
+					});
 				}
 			} catch (error: unknown) {
 				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
@@ -1129,11 +1210,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					});
 				}
 				const errorMessage = error instanceof Error ? error.message : String(error);
-				// Reports the failure honestly for everything that fails before the
-				// grace timer fires - the pre-handover failures (agent config
-				// lookup, prompt preparation) and now also a spawn that rejects
-				// fast, which is the common missing-binary case. Still a no-op if a
-				// slow spawn already acked; nothing can un-say a sent receipt.
+				// Reports every failure honestly, however late it comes: the steps
+				// before the spawn (agent config lookup, prompt preparation) and a
+				// spawn that rejects, which is the common missing-binary case.
 				reportDelivery(false, `remote-spawn-error:${errorMessage}`);
 				const errorLogEntry: LogEntry = {
 					id: generateId(),
@@ -1176,7 +1255,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						: settled;
 				});
 			} finally {
-				clearTimeout(handoverTimer);
 				if (pendingStartId) pendingRemoteStarts.delete(pendingStartId);
 			}
 		};
@@ -1206,11 +1284,11 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 		await toggleGlobalLive();
 		if (isLiveMode) {
 			setSuccessFlashNotification(
-				'Remote Control: OFFLINE - See the radio icon at top of left panel'
+				'Remote Control: OFFLINE - Turn it on again from the radio icon in the Left Bar'
 			);
 		} else {
 			setSuccessFlashNotification(
-				'Remote Control: LIVE - Click the green radio icon at top of left panel for QR code'
+				'Remote Control: LIVE - Click the green radio icon in the Left Bar for the QR code'
 			);
 		}
 		setTimeout(() => setSuccessFlashNotification(null), 4000);

@@ -11,6 +11,7 @@ import { Bell, Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 import type { AITab, UnifiedTab, UnifiedTabRef } from '../../types';
 import {
 	aiTabPassesUnreadFilter,
+	getSketchTabLabel,
 	getTabDisplayName,
 	hasDraft,
 	hasUnreadVisibleTab,
@@ -33,6 +34,13 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useModalStore } from '../../stores/modalStore';
 import { AITab as AITabComponent } from './AITab';
 import { BrowserTabItem } from './BrowserTabItem';
+import { SketchTabItem } from './SketchTabItem';
+import {
+	closeSketchTabInSession,
+	createSketchInSession,
+	requestSketchTabRename,
+	selectSketchTabInSession,
+} from '../../services/sketchTabs';
 import { FileTab } from './FileTab';
 import { TerminalTabItem } from './TerminalTabItem';
 import { GroupTabChip } from './GroupTabChip';
@@ -51,6 +59,7 @@ import type { TabBarProps } from './types';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { ScrollPositionRail } from '../ui/ScrollPositionRail';
 import { logger } from '../../utils/logger';
+import { canUseSketchBook } from '../../utils/sketchBookAvailability';
 import { canStarTab } from '../../utils/starredSessions';
 
 /** Approximate width of the sticky right "+" button area (px) */
@@ -76,6 +85,7 @@ function TabBarInner({
 	onTabReorder,
 	onTabStar,
 	onTabMarkUnread,
+	onPreviewContinuity,
 	onMergeWith,
 	onSendToAgent,
 	onSummarizeAndContinue,
@@ -102,6 +112,7 @@ function TabBarInner({
 	onBrowserTabClose,
 	onBrowserTabRename,
 	onBrowserTabResetName,
+	activeSketchTabId,
 	onUnifiedTabReorder,
 	activeTerminalTabId,
 	inputMode = 'ai',
@@ -155,6 +166,10 @@ function TabBarInner({
 
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const sketchBookAvailable = useSettingsStore((s) => canUseSketchBook(s.encoreFeatures));
+	const handleNewSketchBook = useCallback(() => {
+		if (sessionId) void createSketchInSession(sessionId);
+	}, [sessionId]);
 
 	// Snoozed tabs are a cross-agent concept, so the count and the list opener
 	// come straight from the stores rather than through TabBar's prop surface.
@@ -163,6 +178,11 @@ function TabBarInner({
 	);
 	const openSnoozedTabs = useCallback(() => {
 		useModalStore.getState().openModal('snoozedTabs');
+	}, []);
+	// Every agent's sketches, like See All Snoozed Tabs beside it; the modal's
+	// search narrows the list to one agent by name.
+	const openSketchBooks = useCallback(() => {
+		useModalStore.getState().openModal('sketchBooks');
 	}, []);
 	const openRecall = useCallback(() => {
 		useModalStore.getState().openModal('recall');
@@ -209,7 +229,7 @@ function TabBarInner({
 		? activeGroupId
 		: inputMode === 'terminal'
 			? activeTerminalTabId || activeTabId
-			: activeFileTabId || activeBrowserTabId || activeTabId;
+			: activeFileTabId || activeBrowserTabId || activeSketchTabId || activeTabId;
 
 	// The span of the strip the sticky groups leave uncovered. Studio measures
 	// the groups actually painted over the right end (the "+N" overflow button
@@ -268,6 +288,7 @@ function TabBarInner({
 		activeTabId,
 		activeFileTabId,
 		activeBrowserTabId,
+		activeSketchTabId,
 		activeTerminalTabId,
 		activeGroupId,
 		inputMode,
@@ -362,7 +383,7 @@ function TabBarInner({
 			return nonAiTabPassesUnreadFilter(
 				ut.type,
 				ut.id,
-				{ activeFileTabId, activeBrowserTabId, activeTerminalTabId },
+				{ activeFileTabId, activeBrowserTabId, activeSketchTabId, activeTerminalTabId },
 				{
 					showFilePreviewsInUnreadFilter,
 					showBrowserTabsInUnreadFilter,
@@ -384,6 +405,7 @@ function TabBarInner({
 		showTerminalTabsInUnreadFilter,
 		showBrowserTabsInUnreadFilter,
 		activeBrowserTabId,
+		activeSketchTabId,
 		stuckTabIds,
 		queuedTabIds,
 	]);
@@ -826,6 +848,8 @@ function TabBarInner({
 					return getTerminalTabDisplayName(ut.data, terminalIndexById.get(ut.id) ?? 0);
 				case 'browser':
 					return getBrowserTabLabel(ut.data);
+				case 'sketch':
+					return getSketchTabLabel(ut.data);
 				case 'group':
 					return ut.data.name;
 			}
@@ -944,6 +968,7 @@ function TabBarInner({
 		onRename: handleRenameRequest,
 		onStar: onTabStar && canStarTab(tab) ? onTabStar : undefined,
 		onMarkUnread: onTabMarkUnread || undefined,
+		onPreviewContinuity: onPreviewContinuity || undefined,
 		onMergeWith: onMergeWith || undefined,
 		onSendToAgent: onSendToAgent || undefined,
 		onSummarizeAndContinue: onSummarizeAndContinue || undefined,
@@ -1276,6 +1301,7 @@ function TabBarInner({
 						openTabCount={unifiedTabs?.length ?? tabs.length}
 						onShowSnoozedTabs={openSnoozedTabs}
 						snoozedTabCount={snoozedTabCount}
+						onShowSketchBooks={sketchBookAvailable ? openSketchBooks : undefined}
 					/>
 				)}
 				<button
@@ -1337,7 +1363,8 @@ function TabBarInner({
 							activeBrowserTabId,
 							activeTerminalTabId,
 							inputMode,
-							activeGroupId
+							activeGroupId,
+							activeSketchTabId
 						);
 						const prevTab = index > 0 ? displayedUnifiedTabs[index - 1] : null;
 						const isPrevActive = prevTab
@@ -1348,7 +1375,8 @@ function TabBarInner({
 									activeBrowserTabId,
 									activeTerminalTabId,
 									inputMode,
-									activeGroupId
+									activeGroupId,
+									activeSketchTabId
 								)
 							: false;
 
@@ -1500,6 +1528,41 @@ function TabBarInner({
 									/>
 								</React.Fragment>
 							);
+						} else if (unifiedTab.type === 'sketch') {
+							const sketchTab = unifiedTab.data;
+							return (
+								<React.Fragment key={unifiedTab.id}>
+									{showSeparator && separator}
+									<SketchTabItem
+										tab={sketchTab}
+										isActive={isActive}
+										theme={theme}
+										onSelect={(tabId) => sessionId && selectSketchTabInSession(sessionId, tabId)}
+										onClose={(tabId) => sessionId && closeSketchTabInSession(sessionId, tabId)}
+										onRename={(tabId) => sessionId && requestSketchTabRename(sessionId, tabId)}
+										onDragStart={handleDragStart}
+										onDragOver={handleDragOver}
+										onDragEnd={handleDragEnd}
+										onDrop={handleDrop}
+										isDragging={draggingTabId === sketchTab.id}
+										isDragOver={dragOverTabId === sketchTab.id}
+										registerRef={(el) => registerTabRef(sketchTab.id, el)}
+										onSnooze={onSnooze || undefined}
+										onMoveToFirst={
+											!isFirstTab && onUnifiedTabReorder ? handleMoveToFirst : undefined
+										}
+										onMoveToLast={!isLastTab && onUnifiedTabReorder ? handleMoveToLast : undefined}
+										isFirstTab={isFirstTab}
+										isLastTab={isLastTab}
+										onCloseOtherTabs={onCloseOtherTabs ? handleTabCloseOther : undefined}
+										onCloseTabsLeft={onCloseTabsLeft ? handleTabCloseLeft : undefined}
+										onCloseTabsRight={onCloseTabsRight ? handleTabCloseRight : undefined}
+										totalTabs={allTabs.length}
+										tabIndex={originalIndex}
+										shortcutHint={shortcutHint}
+									/>
+								</React.Fragment>
+							);
 						} else if (unifiedTab.type === 'group') {
 							// A tiled group is one unified tab: render its chip inline at its order
 							// position (so navigation, indexing, and display all agree). Only the
@@ -1603,6 +1666,8 @@ function TabBarInner({
 				fileTabKeys={tabShortcuts.newFileTab?.keys ?? ['Alt', 'n']}
 				browserTabKeys={tabShortcuts.newBrowserTab?.keys ?? ['Meta', 'b']}
 				terminalKeys={shortcuts.toggleMode?.keys ?? ['Meta', 'j']}
+				onNewSketchBook={sketchBookAvailable && sessionId ? handleNewSketchBook : undefined}
+				sketchBookKeys={shortcuts.newSketchBook?.keys}
 				isOverflowing={isOverflowing}
 				stickyRef={stickyRightRef}
 			/>

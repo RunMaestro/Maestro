@@ -16,10 +16,12 @@ import path from 'path';
 import type { MemoryTarget } from '../shared/agentMemory';
 import { getProviderProfileConfig } from '../shared/providerProfiles';
 import {
-	discoverClaudeMemoryPath,
-	resolveMemoryRepositoryRoot,
-} from '../shared/maestro-lib/translation/memory';
+	providerOverridesFor,
+	type ProviderOverridesHolder,
+} from '../shared/maestro-lib/agents/providerOverrides';
+import { resolveMemoryRepositoryRoot } from '../shared/maestro-lib/translation/memory';
 import { readProjectKnowledge } from '../shared/maestro-lib/translation/knowledge-binding';
+import type { ToolType } from '../shared/types';
 import { parseCustomArgs } from '../shared/maestro-lib/launch/agent-args';
 import { resolveHermesHome } from '../shared/maestro-lib/providers/hermes-home';
 import {
@@ -28,7 +30,7 @@ import {
 	type QwenMemoryInput,
 } from '../shared/maestro-lib/providers/qwen-memory';
 import { resolveAgentAccountDir, resolveLiveAgentEnvValue } from './agents/provider-account-dirs';
-import { memoryLayoutFor, type MemoryLayout } from './memory-manager';
+import { memoryLayoutFor, resolveProviderMemoryLayout, type MemoryLayout } from './memory-manager';
 import { isInitialized } from './stores/instances';
 import { getAgentConfigsStore, getSessionsStore } from './stores/getters';
 import { execGitReadOnly } from './utils/remote-git';
@@ -51,8 +53,17 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 		if (agentRoot && path.resolve(agentRoot) !== path.resolve(projectPath)) {
 			throw new Error('Memory scope does not match the selected local agent');
 		}
-		if (toolType !== 'claude-code' && storedMemoryDirectory(session.projectKnowledge)) {
-			const shared = readProjectKnowledge(session.projectKnowledge)?.memoryDirectory;
+		// A tab can run another provider than the agent, so read what that provider has.
+		const { projectKnowledge } = providerOverridesFor(
+			session as unknown as ProviderOverridesHolder,
+			toolType as ToolType
+		);
+		if (
+			toolType !== 'claude-code' &&
+			projectKnowledge?.memoryDirectory &&
+			!projectKnowledge.remoteHost
+		) {
+			const shared = readProjectKnowledge(projectKnowledge)?.memoryDirectory;
 			if (!shared) throw new Error('The shared project memory folder now leads somewhere else');
 			return {
 				...memoryLayoutFor('claude-code', { projectPath, accountDir: shared }),
@@ -83,29 +94,17 @@ export async function resolveMemoryLayout(target: MemoryTarget): Promise<MemoryL
 	const accountDir =
 		(agentId && resolveAgentAccountDir(agentId, { sessions })) ||
 		path.join(os.homedir(), config.defaultSubdir);
-	const layout = memoryLayoutFor(toolType, { projectPath, accountDir });
-	if (toolType !== 'claude-code') return layout;
-
-	return {
-		...layout,
-		directoryPath: await discoverClaudeMemoryPath(
-			projectPath,
-			accountDir,
-			await claudeMemoryProjectRoot(projectPath)
-		),
-	};
+	return resolveProviderMemoryLayout(toolType, { projectPath, accountDir, readCommonDirectory });
 }
 
-function storedMemoryDirectory(knowledge: unknown): unknown {
-	return (knowledge as { memoryDirectory?: unknown } | undefined)?.memoryDirectory;
+async function readCommonDirectory(cwd: string): Promise<string | undefined> {
+	const result = await execGitReadOnly(['rev-parse', '--git-common-dir'], cwd);
+	return result.exitCode === 0 ? result.stdout : undefined;
 }
 
 /** Claude keys a worktree's memory by its main checkout rather than by the worktree path. */
 export function claudeMemoryProjectRoot(projectPath: string): Promise<string> {
-	return resolveMemoryRepositoryRoot(projectPath, async (cwd) => {
-		const result = await execGitReadOnly(['rev-parse', '--git-common-dir'], cwd);
-		return result.exitCode === 0 ? result.stdout : undefined;
-	});
+	return resolveMemoryRepositoryRoot(projectPath, readCommonDirectory);
 }
 
 /**

@@ -8,6 +8,12 @@
  */
 
 import type { CueSusFactorBlock } from '../../main/cue/cue-db';
+import {
+	asRecord,
+	extractLabelsText,
+	extractWebhookScorableText,
+	nonBlankString,
+} from '../../shared/cue/outside-text';
 import { CUE_HELD_ITEM_TTL_MS } from '../../shared/cue/policy-registry';
 
 export interface CueQuarantineGroup {
@@ -35,26 +41,6 @@ export interface CueQuarantineDetails {
 
 type UnknownRecord = Record<string, unknown>;
 
-function asRecord(value: unknown): UnknownRecord | null {
-	return value && typeof value === 'object' && !Array.isArray(value)
-		? (value as UnknownRecord)
-		: null;
-}
-
-function textOf(value: unknown): string | null {
-	return typeof value === 'string' && value.trim() !== '' ? value : null;
-}
-
-function labelNames(value: unknown): string | null {
-	if (!Array.isArray(value)) return textOf(value);
-	return textOf(
-		value
-			.map((entry) => textOf(entry) ?? textOf(asRecord(entry)?.name))
-			.filter((name) => name !== null)
-			.join(', ')
-	);
-}
-
 /**
  * The blocks that still need a decision, one group per held text. Input order is
  * kept. A block older than the held-item limit leaves the list and stays blocked.
@@ -76,7 +62,15 @@ export function groupOpenQuarantines(
 }
 
 /**
- * Must cover every field `extractGitHubScorableText()` scores (main process): a
+ * The delivery that speaks for a card: the newest one a detector scored, or the
+ * newest one when nothing could score the text (every delivery is `held`).
+ */
+export function leadQuarantineBlock(group: CueQuarantineGroup): CueSusFactorBlock {
+	return group.blocks.find((block) => block.outcome !== 'held') ?? group.blocks[0];
+}
+
+/**
+ * Must cover every field `extractGitHubScorableText()` scores: a
  * scored field missing here is text the user approves without seeing.
  */
 function gitHubSections(payload: UnknownRecord): CueQuarantineSection[] {
@@ -87,31 +81,33 @@ function gitHubSections(payload: UnknownRecord): CueQuarantineSection[] {
 		author: string | null = null,
 		url: string | null = null
 	) => {
-		const text = textOf(value);
+		const text = nonBlankString(value);
 		if (text !== null) sections.push({ label, text, author, url });
 	};
 
 	const comments = Array.isArray(payload.new_comments) ? payload.new_comments : [];
 	for (const entry of comments) {
 		const comment = asRecord(entry);
-		add('New comment', comment?.body, textOf(comment?.author), textOf(comment?.url));
+		add(
+			'New comment',
+			comment?.body,
+			nonBlankString(comment?.author),
+			nonBlankString(comment?.url)
+		);
 	}
 	add('Review', payload.review_body);
 	add('Review', asRecord(payload.review)?.body);
 	add('Title', payload.title);
-	add('Description', payload.body, textOf(payload.author));
+	add('Description', payload.body, nonBlankString(payload.author));
 	add('Branch', payload.head_branch);
-	const labels = labelNames(payload.labels);
+	const labels = extractLabelsText(payload.labels);
 	add('Labels', labels);
 	if (payload.label !== labels) add('Label', payload.label);
 	return sections;
 }
 
 function webhookSections(payload: UnknownRecord): CueQuarantineSection[] {
-	const { body } = payload;
-	const text =
-		textOf(body) ??
-		(body && typeof body === 'object' ? JSON.stringify(body, null, 2) : textOf(payload.raw_body));
+	const text = extractWebhookScorableText(payload);
 	return text ? [{ label: 'Webhook body', text, author: null, url: null }] : [];
 }
 
@@ -144,8 +140,8 @@ export function readQuarantineDetails(block: CueSusFactorBlock): CueQuarantineDe
 	const webhookItem = asRecord(webhookBody?.pull_request) ?? asRecord(webhookBody?.issue);
 	const sections = isWebhook ? webhookSections(payload) : gitHubSections(payload);
 	return {
-		title: textOf(webhookItem?.title) ?? textOf(payload.title),
-		author: textOf(asRecord(webhookItem?.user)?.login) ?? textOf(payload.author),
+		title: nonBlankString(webhookItem?.title) ?? nonBlankString(payload.title),
+		author: nonBlankString(asRecord(webhookItem?.user)?.login) ?? nonBlankString(payload.author),
 		sections: sections.length > 0 ? sections : [rawSection(JSON.stringify(payload, null, 2))],
 	};
 }

@@ -25,13 +25,16 @@ export function agentKeepsTranscripts(session: Session): boolean {
 
 /**
  * Hidden tabs a feature reads and writes in place, by the marker the feature sets: a consult tab its
- * asker reuses, a Quick Chat tab its window draws. Such a tab always keeps its rows in memory. A new
+ * asker reuses, a Quick Chat tab its window draws, a document chat its document's panel draws. Such a
+ * tab always keeps its rows in memory. A new
  * feature that works with a hidden tab this way adds its marker here, and nowhere else.
  *
  * Quick Chat keeps one hidden tab per day for good, so a day that is over lets go of its rows.
  */
 export function isTranscriptReadInPlace(tab: AITab, now: number = Date.now()): boolean {
-	return Boolean(tab.consultOrigin || (tab.quickChat && !isPastQuickChatDailyTab(tab, now)));
+	return Boolean(
+		tab.consultOrigin || tab.documentOrigin || (tab.quickChat && !isPastQuickChatDailyTab(tab, now))
+	);
 }
 
 /** A row something may still write to, or that is only a copy of a host's row. */

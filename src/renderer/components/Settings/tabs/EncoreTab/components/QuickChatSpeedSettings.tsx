@@ -16,6 +16,7 @@ import {
 	useAgentModelEffortOptions,
 } from '../../../../../hooks/agent/useAgentModelEffortOptions';
 import type { Session, Theme } from '../../../../../types';
+import { getSessionSshRemoteId } from '../../../../../utils/sessionHelpers';
 import { formatModelDisplayName } from '../../../../../utils/modelFamily';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard } from '../../../primitives';
@@ -40,11 +41,17 @@ export function QuickChatSpeedSettings({
 	onChange,
 }: QuickChatSpeedSettingsProps) {
 	const provider = agent?.toolType;
-	const options = useAgentModelEffortOptions(provider, undefined, agent, {
-		// The model these turns run, so a per-model effort list is that model's.
-		model:
-			(provider && resolveQuickChatTurnSettings(provider, settings).model) || agent?.customModel,
-	});
+	const options = useAgentModelEffortOptions(
+		provider,
+		agent && getSessionSshRemoteId(agent),
+		undefined,
+		agent,
+		{
+			// The model these turns run, so a per-model effort list is that model's.
+			model:
+				(provider && resolveQuickChatTurnSettings(provider, settings).model) || agent?.customModel,
+		}
+	);
 	if (!agent || !provider) return null;
 
 	const choice = quickChatTurnChoice(provider, settings);

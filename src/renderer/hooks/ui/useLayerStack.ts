@@ -65,9 +65,13 @@ export interface LayerStackAPI {
 	/**
 	 * Close the topmost layer by calling its Escape handler
 	 * Respects onBeforeClose for modals
+	 *
+	 * `skipPassive` closes the topmost layer that owns the keyboard instead,
+	 * passing over panels that declared `blocksAppShortcuts: false` (the Voice
+	 * HUD): a spoken "close that" means the modal, never the surface listening.
 	 * @returns true if layer was closed, false if close was prevented
 	 */
-	closeTopLayer: () => Promise<boolean>;
+	closeTopLayer: (options?: { skipPassive?: boolean }) => Promise<boolean>;
 
 	/**
 	 * Get all layers in priority order (highest priority last)
@@ -280,27 +284,32 @@ export function useLayerStack(): LayerStackAPI {
 	 * Close the topmost layer
 	 * Handles onBeforeClose for modals
 	 */
-	const closeTopLayer = useCallback(async (): Promise<boolean> => {
-		const current = layersRef.current;
-		const topLayer = current[current.length - 1];
-		if (!topLayer) return false;
+	const closeTopLayer = useCallback(
+		async (options?: { skipPassive?: boolean }): Promise<boolean> => {
+			const current = layersRef.current;
+			const topLayer = options?.skipPassive
+				? [...current].reverse().find(blocksAppShortcuts)
+				: current[current.length - 1];
+			if (!topLayer) return false;
 
-		// Check if it's a modal with onBeforeClose callback
-		if (topLayer.type === 'modal' && topLayer.onBeforeClose) {
-			const canClose = await topLayer.onBeforeClose();
-			if (!canClose) {
-				return false; // Close was prevented
+			// Check if it's a modal with onBeforeClose callback
+			if (topLayer.type === 'modal' && topLayer.onBeforeClose) {
+				const canClose = await topLayer.onBeforeClose();
+				if (!canClose) {
+					return false; // Close was prevented
+				}
 			}
-		}
 
-		// Get the handler from refs (most up-to-date version)
-		const handler = handlerRefs.current.get(topLayer.id);
-		if (handler) {
-			handler();
-		}
+			// Get the handler from refs (most up-to-date version)
+			const handler = handlerRefs.current.get(topLayer.id);
+			if (handler) {
+				handler();
+			}
 
-		return true;
-	}, []);
+			return true;
+		},
+		[]
+	);
 
 	/**
 	 * Debug API - only available in development mode

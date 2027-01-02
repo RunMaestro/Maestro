@@ -1,11 +1,21 @@
 import { tabHasTranscript } from '../../../shared/parkedTranscript';
-import { translatedHistorySessionId } from '../../../shared/maestro-lib/translation/session';
+import {
+	resolveHistorySession,
+	translationSessionTabs,
+} from '../../../shared/maestro-lib/translation/session';
 import {
 	updateProviderSlot,
 	type NativeSessionBinding,
 } from '../../../shared/maestro-lib/agents/providerSwap';
 import { useCallback, useRef } from 'react';
-import type { Session, LogEntry, UsageStats, ThinkingMode, HistoryEntryType } from '../../types';
+import type {
+	Session,
+	LogEntry,
+	UsageStats,
+	ThinkingMode,
+	HistoryEntryType,
+	ToolType,
+} from '../../types';
 import { useSessionStore, selectSessionById, selectActiveSession } from '../../stores/sessionStore';
 import { focusAiTabInSession, createTab, getActiveTab } from '../../utils/tabHelpers';
 import { generateId } from '../../utils/ids';
@@ -15,6 +25,11 @@ import { resolveSessionProjectPath } from '../../components/AgentSessionsBrowser
 import type { RightPanelHandle } from '../../components/RightPanel';
 import { logger } from '../../utils/logger';
 import { isSynopsisRequest } from '../../utils/transcriptMessages';
+import {
+	resolveTabProvider,
+	resolveTurnProvider,
+	switchTabProviderFor,
+} from '../../utils/providerTabSessions';
 import {
 	loadResumableSession,
 	matchesNativeSessionBinding,
@@ -35,6 +50,8 @@ export interface HistoryEntryInput {
 	summary: string;
 	fullResponse?: string;
 	agentSessionId?: string;
+	/** Native owner supplied by a background turn when its tab is unavailable. */
+	provider?: ToolType;
 	usageStats?: UsageStats;
 	/** Optional override for background operations (prevents cross-agent bleed) */
 	sessionId?: string;
@@ -123,6 +140,8 @@ export interface UseAgentSessionManagementReturn {
  * Optional behavior overrides for {@link UseAgentSessionManagementReturn.handleResumeSession}.
  */
 export interface ResumeSessionOptions {
+	/** Explicit native owner supplied by a provider-scoped browser or History record. */
+	provider?: ToolType;
 	/**
 	 * Caller admission, checked before loading and at each mutation boundary.
 	 * The final updater check receives the exact proposed session so callers can
@@ -209,6 +228,20 @@ export function useAgentSessionManagement(
 
 			const shouldIncludeContextUsage = !entry.sessionId || entry.sessionId === activeSession?.id;
 
+			const entryTab = entrySession
+				? translationSessionTabs(entrySession).find((tab) =>
+						entry.tabId
+							? tab.id === entry.tabId
+							: entry.agentSessionId
+								? tab.agentSessionId === entry.agentSessionId ||
+									tab.turnSessionId === entry.agentSessionId
+								: tab.id === entrySession.activeTabId
+					)
+				: undefined;
+			const provider =
+				entry.provider ??
+				(entrySession && entryTab ? resolveTurnProvider(entryTab, entrySession) : undefined);
+
 			// Resolve the Claude token source for this turn. Token source belongs on
 			// the ENTRY, not the agent: a Dynamic-mode agent flips between TUI and API
 			// across turns, so we snapshot the resolved mode at write time. An explicit
@@ -225,7 +258,7 @@ export function useAgentSessionManagement(
 						...(entry.tokenSourceReason ? { tokenSourceReason: entry.tokenSourceReason } : {}),
 					};
 				}
-				if (entrySession?.toolType === 'claude-code') {
+				if (entrySession && (provider ?? entrySession.toolType) === 'claude-code') {
 					const ci = entrySession.claudeInteractive;
 					return {
 						tokenSource: ci?.mode ?? 'api',
@@ -243,6 +276,7 @@ export function useAgentSessionManagement(
 					summary: entry.summary,
 					fullResponse: entry.fullResponse,
 					agentSessionId: entry.agentSessionId,
+					...(provider ? { provider } : {}),
 					sessionId: targetSessionId,
 					// Lets main resolve which Web Login account started this turn.
 					...(entry.tabId ? { tabId: entry.tabId } : {}),
@@ -337,12 +371,10 @@ export function useAgentSessionManagement(
 				(!!opts?.targetSessionId ||
 					useSessionStore.getState().activeSessionId === targetSession.id) &&
 				opts?.canResume?.(nextSession) !== false;
-			const scoped = requiresNativeOwnership(targetSession.toolType, opts?.nativeSessionBinding);
-			const matchesTab = (tab: Session['aiTabs'][number], binding = opts?.nativeSessionBinding) =>
-				tab.agentSessionId === agentSessionId &&
-				(!scoped || matchesNativeSessionBinding(tab.nativeSessionBinding, binding));
+			let native: ReturnType<typeof resolveHistorySession>;
 			try {
-				agentSessionId = translatedHistorySessionId(targetSession, agentSessionId);
+				native = resolveHistorySession(targetSession, agentSessionId, opts?.provider);
+				agentSessionId = native.agentSessionId;
 			} catch (error) {
 				if (!opts?.suppressUnavailableFlash)
 					showFlash?.(error instanceof Error ? error.message : String(error));
@@ -366,12 +398,30 @@ export function useAgentSessionManagement(
 				return false;
 			}
 
+			// A History entry names its native provider; a Grok (or any bound)
+			// conversation also has to match the native session it was bound to,
+			// on whichever slot of the tab holds that provider.
+			const scoped = requiresNativeOwnership(native.provider, opts?.nativeSessionBinding);
+			const matchesTab = (
+				tab: Session['aiTabs'][number],
+				binding = opts?.nativeSessionBinding,
+				owner: Session = targetSession
+			) => {
+				const slot =
+					native.provider === resolveTabProvider(tab, owner)
+						? tab
+						: tab.providerSessions?.[native.provider];
+				return (
+					slot?.agentSessionId === agentSessionId &&
+					(!scoped || matchesNativeSessionBinding(slot?.nativeSessionBinding, binding))
+				);
+			};
 			// Check if a tab with this agentSessionId already exists. A closed tab that
 			// is still parked (mid-turn, or holding queued messages) counts: opening a
 			// second tab with a new id would strand its queued messages.
 			const findHeldTab = (s: Session, binding = opts?.nativeSessionBinding) =>
 				[...(s.aiTabs ?? []), ...(s.orphanedThinkingTabs ?? [])].find((tab) =>
-					matchesTab(tab, binding)
+					matchesTab(tab, binding, s)
 				);
 			const existingTab = findHeldTab(targetSession);
 
@@ -381,9 +431,9 @@ export function useAgentSessionManagement(
 				// context lookup are shared with every other way a conversation is
 				// reopened (see loadResumableSession).
 				const resumable = await loadResumableSession({
-					...(targetSession.toolType === 'grok' ? { ownerAgentId: targetSession.id } : {}),
+					...(native.provider === 'grok' ? { ownerAgentId: targetSession.id } : {}),
 					nativeSessionBinding: opts?.nativeSessionBinding,
-					toolType: targetSession.toolType,
+					toolType: native.provider,
 					projectRoot: resolvedProjectRoot,
 					sshRemoteId,
 					agentSessionId,
@@ -428,7 +478,7 @@ export function useAgentSessionManagement(
 						if (
 							existingTab &&
 							![...s.aiTabs, ...(s.orphanedThinkingTabs ?? [])].some(
-								(tab) => tab.id === existingTab.id && matchesTab(tab)
+								(tab) => tab.id === existingTab.id && matchesTab(tab, undefined, s)
 							)
 						) {
 							return s;
@@ -450,6 +500,8 @@ export function useAgentSessionManagement(
 							const focused = focusAiTabInSession(s, freshExistingTab.id);
 							const updatedTabs = focused.aiTabs.map((tab) => {
 								if (tab.id !== freshExistingTab.id) return tab;
+								// Restore the requested native owner without changing the agent default.
+								tab = switchTabProviderFor(tab, s, native.provider);
 								// Already-loaded tabs own newer metadata than History's snapshot.
 								if (tabHasTranscript(tab)) return { ...tab, origin: origin ?? tab.origin };
 								return {
@@ -457,7 +509,9 @@ export function useAgentSessionManagement(
 									logs: messages,
 									name: name ?? tab.name,
 									starred: isStarred || tab.starred,
-									usageStats: finalUsageStats ?? tab.usageStats,
+									usageStats: tab.pendingTranslation
+										? tab.usageStats
+										: (finalUsageStats ?? tab.usageStats),
 									origin: origin ?? tab.origin,
 									...(!tab.pinnedMessages?.length && pinnedMessages.length > 0
 										? { pinnedMessages }
@@ -473,6 +527,8 @@ export function useAgentSessionManagement(
 						// Create tab from the CURRENT session state (not stale closure value)
 						const result = createTab(s, {
 							agentSessionId,
+							sourceProvider: native.provider,
+							providerSessions: native.providerSessions,
 							logs: messages,
 							name,
 							origin,
@@ -483,19 +539,17 @@ export function useAgentSessionManagement(
 							showThinking: defaultShowThinking,
 						});
 						if (!result) return s;
-
+						const reopened = switchTabProviderFor(result.tab, s, native.provider);
+						const boundTab = nativeSessionBinding
+							? updateProviderSlot(reopened, s, native.provider, { nativeSessionBinding })
+							: reopened;
 						const nextSession = {
 							...result.session,
 							aiTabs: result.session.aiTabs.map((tab) =>
-								tab.id !== result.tab.id
-									? tab
-									: {
-											...(nativeSessionBinding
-												? updateProviderSlot(tab, s, s.toolType, { nativeSessionBinding })
-												: tab),
-											...resumesOnHost(s),
-										}
+								tab.id === boundTab.id ? { ...boundTab, ...resumesOnHost(s) } : tab
 							),
+							activeFileTabId: null,
+							inputMode: 'ai' as const,
 						};
 						if (!selectionIsCurrent(s, nextSession)) return s;
 						resumed = true;

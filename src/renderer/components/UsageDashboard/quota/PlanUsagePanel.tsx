@@ -1,6 +1,6 @@
 /**
  * PlanUsagePanel - per-account plan quota burndown, one panel for every
- * source on the Provider Usage tab.
+ * source on the Providers tab.
  *
  * One row per account (a `CLAUDE_CONFIG_DIR`, a `CODEX_HOME`, or Antigravity's
  * one login), each a stack of

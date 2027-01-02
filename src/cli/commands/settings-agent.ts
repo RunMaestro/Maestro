@@ -20,12 +20,12 @@ import type { SessionInfo } from '../../shared/types';
 import {
 	formatSettingsList,
 	formatSettingDetail,
-	formatError,
 	formatSuccess,
 	formatWarning,
 	type SettingDisplay,
 } from '../output/formatter';
 import { emitJsonl } from '../output/jsonl';
+import { failCommand } from '../services/session-command';
 import { withMaestroClient } from '../services/maestro-client';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { readCliServerInfo } from '../../shared/maestro-lib/client/discovery';
@@ -86,12 +86,7 @@ interface AgentResetOptions {
 
 function failSettingsAgent(error: unknown, json?: boolean, prefix?: string): never {
 	const message = error instanceof Error ? error.message : 'Unknown error';
-	if (json) {
-		console.error(JSON.stringify({ error: message }));
-	} else {
-		console.error(formatError(prefix ? `${prefix}: ${message}` : message));
-	}
-	return process.exit(1);
+	return failCommand(prefix ? `${prefix}: ${message}` : message, json);
 }
 
 type SettingsTarget = { kind: 'provider'; id: string } | { kind: 'agent'; agent: SessionInfo };

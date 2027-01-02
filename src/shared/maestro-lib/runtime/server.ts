@@ -109,11 +109,13 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const handle = createRequestHandler(runtime, {
 		liveTabs: runtime.liveTabs,
 		retryingTabs: runtime.retryingTabs,
+		autoDrives: runtime.autoDrives,
 		pianolaDrives: runtime.pianolaDrives,
 	});
 	const frameState = createFrameState(
 		runtime.liveTabs,
 		runtime.retryingTabs,
+		runtime.autoDrives,
 		runtime.pianolaDrives
 	);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
@@ -186,6 +188,7 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 			clients: sockets.size,
 			work: work(described.cueRuns),
 			cue: described.cue,
+			autoDrive: runtime.autoDrives(),
 			...(described.preventingSleep !== undefined
 				? { preventingSleep: described.preventingSleep }
 				: {}),

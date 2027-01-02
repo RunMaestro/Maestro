@@ -13,6 +13,7 @@ import { useCallback } from 'react';
 import { Copy, MessageSquarePlus, Quote, Send } from 'lucide-react';
 import type { Theme } from '../types';
 import { ContextMenu, ContextMenuItem } from './ui/ContextMenu';
+import { contextMenuIconStyle } from './ui/ContextMenuHeader';
 
 export interface TerminalSelectionContextMenuState {
 	x: number;
@@ -67,12 +68,16 @@ export function TerminalSelectionContextMenu({
 		onDismiss();
 	}, [onComment, onDismiss]);
 
+	// Icons in the accent, labels in the main text color: the shared
+	// right-click menu look (see ContextMenuHeader).
+	const iconStyle = contextMenuIconStyle(theme);
+
 	return (
 		<ContextMenu x={menu.x} y={menu.y} theme={theme} onDismiss={onDismiss} minWidth="12.5rem">
 			{onComment && (
 				<ContextMenuItem
 					theme={theme}
-					icon={<MessageSquarePlus className="w-3.5 h-3.5" />}
+					icon={<MessageSquarePlus className="w-3.5 h-3.5" style={iconStyle} />}
 					label={commentLabel}
 					onClick={handleComment}
 					testId="selection-menu-comment"
@@ -81,7 +86,7 @@ export function TerminalSelectionContextMenu({
 			{onQuote && (
 				<ContextMenuItem
 					theme={theme}
-					icon={<Quote className="w-3.5 h-3.5" />}
+					icon={<Quote className="w-3.5 h-3.5" style={iconStyle} />}
 					label="Quote in Message"
 					onClick={handleQuote}
 				/>
@@ -89,7 +94,7 @@ export function TerminalSelectionContextMenu({
 			{onCopy && (
 				<ContextMenuItem
 					theme={theme}
-					icon={<Copy className="w-3.5 h-3.5" />}
+					icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
 					label="Copy to Clipboard"
 					onClick={handleCopy}
 				/>
@@ -97,7 +102,7 @@ export function TerminalSelectionContextMenu({
 			{onSendToAgent && (
 				<ContextMenuItem
 					theme={theme}
-					icon={<Send className="w-3.5 h-3.5" />}
+					icon={<Send className="w-3.5 h-3.5" style={iconStyle} />}
 					label="Send to Agent"
 					onClick={handleSend}
 				/>

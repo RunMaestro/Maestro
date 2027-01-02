@@ -16,6 +16,7 @@ import {
 	EyeOff,
 } from 'lucide-react';
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Theme, GroupChatParticipant, SessionState } from '../types';
 import { getStatusColor } from '../utils/theme';
 import { formatCost } from '../utils/formatters';
@@ -26,6 +27,8 @@ import { DURATION_MS } from '../../shared/duration';
 import { Spinner } from './ui/Spinner';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
+import { GhostIconButton } from './ui/GhostIconButton';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { AgentModePill } from './SessionList/AgentModePill';
 import { useSessionStore } from '../stores/sessionStore';
 import { findSessionForParticipantName } from '../../shared/group-chat-types';
@@ -53,6 +56,53 @@ function formatParticipantActivity(timestamp: number): string {
 		return formatRelativeTime(timestamp);
 	}
 	return formatTimestamp(timestamp, 'time');
+}
+
+/** Widest an action's overlay gets before its explanation wraps. */
+const ACTION_TOOLTIP_MAX_WIDTH = 240;
+
+interface CardActionProps {
+	theme: Theme;
+	/** Short accessible name. */
+	name: string;
+	/** What a click does, shown in the hover overlay. */
+	description: string;
+	onClick: () => void;
+	/** Set only on a two-state toggle. */
+	pressed?: boolean;
+	style: CSSProperties;
+	children: ReactNode;
+}
+
+/** One icon-only action on the card, with a hover overlay that says what it does. */
+function CardAction({
+	theme,
+	name,
+	description,
+	onClick,
+	pressed,
+	style,
+	children,
+}: CardActionProps): JSX.Element {
+	return (
+		<HoverTooltip
+			theme={theme}
+			label={description}
+			maxWidth={ACTION_TOOLTIP_MAX_WIDTH}
+			triggerClassName="inline-flex shrink-0"
+			closeOnClick
+		>
+			<GhostIconButton
+				onClick={onClick}
+				ariaLabel={name}
+				pressed={pressed}
+				className="hover:opacity-80 cursor-pointer"
+				style={style}
+			>
+				{children}
+			</GhostIconButton>
+		</HoverTooltip>
+	);
 }
 
 export function ParticipantCard({
@@ -168,7 +218,7 @@ export function ParticipantCard({
 
 	return (
 		<div
-			className="rounded-lg border p-3"
+			className="min-w-0 max-w-full rounded-lg border p-3"
 			style={{
 				backgroundColor: theme.colors.bgMain,
 				borderColor: theme.colors.border,
@@ -176,20 +226,20 @@ export function ParticipantCard({
 				borderLeftColor: color || theme.colors.accent,
 			}}
 		>
-			{/* Row 1: status dot + name (full width) */}
+			{/* Header: status dot + name, session ID aligned right */}
 			<div className="flex items-center gap-2">
 				<div
 					className={`w-2 h-2 rounded-full shrink-0 ${shouldPulse ? 'animate-pulse' : ''}`}
 					style={{ backgroundColor: getStatusColor(state, theme) }}
 					title={getStatusLabel()}
 				/>
-				<span className="font-medium" style={{ color: color || theme.colors.textMain }}>
+				<span
+					className="min-w-0 flex-1 truncate font-medium"
+					style={{ color: color || theme.colors.textMain }}
+					title={participant.name}
+				>
 					{participant.name}
 				</span>
-			</div>
-
-			{/* Row 2: Pills row - mode pill + session ID pill */}
-			<div className="flex items-center gap-2 mt-1.5 flex-wrap">
 				{sourceAgent && <AgentModePill theme={theme} session={sourceAgent} />}
 				{/* Session ID pill */}
 				{isPending ? (
@@ -222,10 +272,10 @@ export function ParticipantCard({
 
 			{/* Stats row: message count + last time (left), agent type (right) */}
 			<div
-				className="text-xs mt-1 flex items-center justify-between"
+				className="text-xs mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
 				style={{ color: theme.colors.textDim }}
 			>
-				<div className="flex items-center gap-2">
+				<div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
 					{participant.messageCount !== undefined && participant.messageCount > 0 && (
 						<span className="flex items-center gap-1" title="Messages sent">
 							<MessageSquare className="w-3 h-3" />
@@ -236,22 +286,31 @@ export function ParticipantCard({
 						<span title="Last activity">{formatParticipantActivity(participant.lastActivity)}</span>
 					)}
 				</div>
-				<span>{participant.agentId}</span>
+				<span className="min-w-0 break-all">{participant.agentId}</span>
 			</div>
 
 			{/* Context gauge + optional cost */}
-			<div className="flex-wrap mt-2 flex items-center gap-2">
-				<div className="flex-1 min-w-[80px]">
-					<div className="flex items-center justify-between mb-1">
-						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-							Context
-						</span>
+			<div className="mt-2 flex flex-wrap items-center gap-2">
+				<div
+					className="min-w-[2.5rem] flex-1"
+					title={
+						contextUsage !== undefined
+							? `Context usage: ${contextUsage}%`
+							: 'Context usage unavailable'
+					}
+				>
+					<div className="mb-1">
 						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 							{contextUsage !== undefined ? `${contextUsage}%` : 'Unavailable'}
 						</span>
 					</div>
 					<div
 						className="h-1 rounded-full overflow-hidden"
+						role="meter"
+						aria-label="Context usage"
+						aria-valuenow={contextUsage}
+						aria-valuemin={0}
+						aria-valuemax={100}
 						style={{ backgroundColor: theme.colors.border }}
 					>
 						{contextUsage !== undefined && (
@@ -268,65 +327,67 @@ export function ParticipantCard({
 				{/* Cost pill (optional) */}
 				{participant.totalCost !== undefined && participant.totalCost > 0 && (
 					<span
-						className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0"
+						className="max-w-full flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded"
 						style={{
 							backgroundColor: `${theme.colors.success}20`,
 							color: theme.colors.success,
 						}}
 						title={costTitle}
 					>
-						<DollarSign className="w-3 h-3" />
-						{formatCost(participant.totalCost).slice(1)}
+						<DollarSign className="w-3 h-3 shrink-0" />
+						<span className="truncate">{formatCost(participant.totalCost).slice(1)}</span>
 					</span>
 				)}
 				{/* Reset button */}
 				{showResetButton && (
-					<button
+					<CardAction
+						theme={theme}
+						name="Reset context"
+						description="Reset context: summarize the current session and start fresh"
 						onClick={handleReset}
-						className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0 hover:opacity-80 transition-opacity cursor-pointer"
 						style={{
 							backgroundColor: `${theme.colors.warning}20`,
 							color: theme.colors.warning,
 							border: `1px solid ${theme.colors.warning}40`,
 						}}
-						title="Reset context: Summarize current session and start fresh"
 					>
 						<RotateCcw className="w-3 h-3" />
-						Reset
-					</button>
+					</CardAction>
 				)}
 				{/* Reset in progress indicator */}
 				{isResetting && (
 					<span
-						className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0 animate-pulse"
+						className="inline-flex items-center justify-center p-1 rounded shrink-0 animate-pulse"
+						role="status"
+						aria-label="Resetting context"
+						title="Resetting context..."
 						style={{
 							backgroundColor: `${theme.colors.warning}20`,
 							color: theme.colors.warning,
 						}}
 					>
 						<Spinner size={12} icon={RotateCcw} decorative />
-						Resetting...
 					</span>
 				)}
 				{/* Remove button */}
 				{showRemoveButton && !confirmRemove && (
-					<button
+					<CardAction
+						theme={theme}
+						name="Remove participant"
+						description="Remove this participant from the group chat (asks you to confirm)"
 						onClick={() => setConfirmRemove(true)}
-						className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0 hover:opacity-80 transition-opacity cursor-pointer"
 						style={{
 							backgroundColor: `${theme.colors.error}20`,
 							color: theme.colors.error,
 							border: `1px solid ${theme.colors.error}40`,
 						}}
-						title="Remove participant from group chat"
 					>
 						<UserMinus className="w-3 h-3" />
-						Remove
-					</button>
+					</CardAction>
 				)}
 				{/* Remove confirmation */}
 				{confirmRemove && !isRemoving && (
-					<span className="flex items-center gap-1 text-2xs shrink-0">
+					<span className="max-w-full flex flex-wrap items-center gap-1 text-2xs">
 						<button
 							onClick={handleRemove}
 							className="px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80 transition-opacity"
@@ -353,30 +414,33 @@ export function ParticipantCard({
 				{/* Remove in progress indicator */}
 				{isRemoving && (
 					<span
-						className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0 animate-pulse"
+						className="inline-flex items-center justify-center p-1 rounded shrink-0 animate-pulse"
+						role="status"
+						aria-label="Removing participant"
+						title="Removing participant..."
 						style={{
 							backgroundColor: `${theme.colors.error}20`,
 							color: theme.colors.error,
 						}}
 					>
 						<UserMinus className="w-3 h-3" />
-						Removing...
 					</span>
 				)}
 				{/* Peek button - always visible */}
-				<button
+				<CardAction
+					theme={theme}
+					name="Peek at live output"
+					description={peekOpen ? 'Hide live output' : 'Show live output'}
 					onClick={() => setPeekOpen((v) => !v)}
-					className="flex items-center gap-0.5 text-2xs px-1.5 py-0.5 rounded shrink-0 hover:opacity-80 transition-opacity cursor-pointer"
+					pressed={peekOpen}
 					style={{
 						backgroundColor: peekOpen ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
 						color: peekOpen ? theme.colors.accent : theme.colors.textDim,
 						border: `1px solid ${peekOpen ? theme.colors.accent + '60' : theme.colors.border}`,
 					}}
-					title="Peek at live output"
 				>
 					{peekOpen ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-					Peek
-				</button>
+				</CardAction>
 			</div>
 
 			{/* Live output peek panel */}

@@ -1,4 +1,6 @@
 import type { ToolType } from '../../types';
+import type { TranslationTab } from './session';
+import type { TranslationFs } from './fs-port';
 
 export interface TranslationIdentity {
 	provider: ToolType;
@@ -7,6 +9,9 @@ export interface TranslationIdentity {
 	/** Canonical Claude projects directory selected with the account, including shared profile links. */
 	nativeSessionRoot?: string;
 	projectRoot: string;
+	/** Remote identity binds preflight to the selected host and its home, never the local user's. */
+	remoteHost?: string;
+	remoteHome?: string;
 	/** Repository identity for default project memory; session cwd remains projectRoot. */
 	memoryProjectRoot?: string;
 	/** Host-approved user resource roots, e.g. ~/.agents/skills. Never provider home defaults. */
@@ -26,7 +31,15 @@ export interface RecordOrigin {
 
 export type PortableBlock =
 	| { kind: 'text'; text: string }
-	| { kind: 'tool-call'; callId: string; name: string; input: unknown; custom?: boolean }
+	| {
+			kind: 'tool-call';
+			callId: string;
+			name: string;
+			input: unknown;
+			custom?: boolean;
+			/** Stopped source turn: retain evidence, omit this call from native projection. */
+			interrupted?: boolean;
+	  }
 	| { kind: 'tool-result'; callId: string; output: unknown; isError?: boolean; custom?: boolean }
 	| { kind: 'attachment'; artifactId: string; mediaType: string; native: unknown }
 	| { kind: 'opaque'; native: unknown };
@@ -43,6 +56,8 @@ export interface PortableRecord {
 	timestamp?: string;
 	phase?: string;
 	boundary?: 'compaction' | 'fork';
+	/** Source context after its latest compaction. Older checkpoints without this field are active. */
+	window?: 'archived' | 'active';
 	/** Native record is evidence. It must never become a foreign system instruction. */
 	native: unknown;
 }
@@ -66,10 +81,16 @@ export interface TranslationArtifact {
 /**
  * What an agent's provider must be told about because it does not load it by
  * itself: Claude's project memory and resources in another provider's format.
- * Stored on the agent record as `projectKnowledge`. Every path is the live
- * file or folder on this machine, never a copy.
+ * Stored on the agent record as `projectKnowledge`, and parked per provider under
+ * `providerOverrides`. Every path is the live file or folder on the machine the
+ * provider runs on, never a copy.
  */
 export interface ProjectKnowledge {
+	/**
+	 * The SSH host the paths are on: the hash of its remote config. Unset for this
+	 * machine. A launch anywhere else does not use them.
+	 */
+	remoteHost?: string;
 	/** Claude's project memory folder, the one store both providers read and write. */
 	memoryDirectory?: string;
 	resources?: Array<{ kind: TranslationArtifact['kind']; path: string }>;
@@ -78,7 +99,7 @@ export interface ProjectKnowledge {
 export interface TranslationLimitation {
 	code: string;
 	message: string;
-	severity: 'warning' | 'block';
+	severity: 'info' | 'warning' | 'block';
 	artifactId?: string;
 	tabId?: string;
 	/** On an entry that stands for many: a hash of them all, so consent to it covers exactly those. */
@@ -98,9 +119,13 @@ export interface TranslationScope {
 	/** Exact paths selected by the user; never an implicit account-wide import. */
 	selectedUserResources: string[];
 	projectKnowledge: true;
+	/** Explicit per-switch consent for native files in the project. Defaults to false. */
+	projectResourcesIntoRepo?: boolean;
 }
 
 export interface TranslationCheckpoint {
+	/** Last committed journal; prevents a stale tab plan from replacing newer lineage. */
+	operationId?: string;
 	/** Every observed native record, including display projections and opaque rows. */
 	observed: Record<string, string>;
 	/** Written native IDs -> original lineage; repeated text is not an identity. */
@@ -138,6 +163,8 @@ export interface OwnedTranslationWrite {
 	created: boolean;
 	/** Provider-owned indexes cannot be undone by unlinking a rollout. */
 	cleanup?: 'retain';
+	/** Exact operation-owned addition to the local git exclude file. */
+	gitExcludeBlock?: string;
 	backup?: TranslationArtifact;
 	resourceKey?: string;
 	format?: 'markdown' | 'toml' | 'binary';
@@ -183,6 +210,8 @@ export interface TranslationPlan {
 	schemaVersion: 1;
 	id: string;
 	agentId: string;
+	/** Absent for an agent-wide switch. A scoped operation never changes other tabs. */
+	tabId?: string;
 	source: TranslationIdentity;
 	destination: TranslationIdentity;
 	scope: TranslationScope;
@@ -192,12 +221,39 @@ export interface TranslationPlan {
 	tabs: Array<{
 		tabId: string;
 		sourceSessionId: string | null;
+		/** Total retained records, including archive-only evidence. */
 		records: number;
+		/** Optional only for plans saved before compaction-aware projection. */
+		activeRecords?: number;
+		archivedRecords?: number;
 		newRecords: number;
 	}>;
-	counts: { records: number; artifacts: number; bytes: number };
+	/** Native identities only; these conversations are translated on their next send. */
+	deferredTabs?: TranslationTab[];
+	counts: { records: number; messages?: number; artifacts: number; bytes: number };
 	fingerprint: string;
 }
+
+/** Transcript evidence of a committed import, without private account paths or native content. */
+export interface ContextTranslationRecord {
+	operationId: string;
+	source: Pick<TranslationIdentity, 'provider' | 'version'>;
+	destination: Pick<TranslationIdentity, 'provider' | 'version'>;
+	verification: TranslationPlan['verification'];
+	counts: TranslationPlan['counts'];
+	/** Committed plan warnings have passed the operation's acceptance gate. */
+	limitations: TranslationLimitation[];
+}
+
+/** A transcript marker for a conversation no converter could carry: it went as plain text. */
+export interface ContextCarriedAsTextRecord {
+	asText: true;
+	source: Pick<TranslationIdentity, 'provider'>;
+	destination: Pick<TranslationIdentity, 'provider'>;
+}
+
+/** What a transcript's context marker holds: a native conversion, or a plain-text carry. */
+export type ContextMarkerRecord = ContextTranslationRecord | ContextCarriedAsTextRecord;
 
 export type TranslationOperationState =
 	| 'planned'
@@ -212,12 +268,14 @@ export type TranslationOperationState =
 /** Persist this reference, not private native content, on the Maestro agent. */
 export interface ProviderMigrationState {
 	operationId: string;
+	tabId?: string;
 	destination: ToolType;
 	state: TranslationOperationState | 'deferred';
 	verification: 'unverified' | 'verified';
 	error?: string;
 	acceptLimitations?: boolean;
 	selectedUserResources?: string[];
+	projectResourcesIntoRepo?: boolean;
 	/** Canonical complete limitations; legacy code/artifact keys require renewed review. */
 	acceptedLimitationCodes?: string[];
 }
@@ -232,11 +290,25 @@ export interface TranslationResult {
 
 export interface TranslationRequest {
 	agentId: string;
+	tabId?: string;
 	destination: ToolType;
-	action: 'plan' | 'apply' | 'status' | 'recover' | 'rollback';
+	/** `knowledge` changes nothing: it reports what a tab that continues without a conversion must be told. */
+	action: 'plan' | 'apply' | 'status' | 'recover' | 'rollback' | 'knowledge';
 	acceptLimitations?: boolean;
 	planId?: string;
 	selectedUserResources?: string[];
+	projectResourcesIntoRepo?: boolean;
+}
+
+/**
+ * How a tab continues on a provider its conversation cannot be converted for: with the visible
+ * transcript as plain text ahead of the next message, or without the earlier conversation.
+ */
+export const TRANSLATION_FALLBACKS = ['transcript', 'fresh'] as const;
+export type TranslationFallback = (typeof TRANSLATION_FALLBACKS)[number];
+
+export function isTranslationFallback(value: unknown): value is TranslationFallback {
+	return (TRANSLATION_FALLBACKS as readonly unknown[]).includes(value);
 }
 
 export interface TranslationReport {
@@ -246,6 +318,8 @@ export interface TranslationReport {
 	error?: string;
 	/** A plain switch (no conversion): state that could not be parked, one line each. */
 	notices?: string[];
+	/** Answer to `knowledge`: the project files the destination does not load by itself. */
+	projectKnowledge?: ProjectKnowledge;
 }
 
 export class TranslationSourceBusyError extends Error {
@@ -278,16 +352,27 @@ export interface TranslationAdapter extends TranslationVersionSupport {
 }
 
 export interface TranslationStageContext {
+	/** Native files only; recordIntent always writes the host's local archive. */
+	nativeFs?: TranslationFs;
 	operationId: string;
 	destination: TranslationIdentity;
 	/** Must journal ownership BEFORE any provider mutation. */
 	recordIntent(mapping: TranslationTabMapping): Promise<void>;
 	codex?: TranslationRpc;
+	openCode?: OpenCodeSessionPort;
 	/**
 	 * The destination agent's selected model. A Grok `summary.json` requires
 	 * `current_model_id`; the source model is never copied and none is invented.
 	 */
 	destinationModel?: string;
+}
+
+/** OpenCode's own session transport. Its database belongs to a running server, never to Maestro. */
+export interface OpenCodeSessionPort {
+	/** The exported session as OpenCode wrote it, or null when OpenCode says there is no such session. */
+	exportSession(sessionId: string): Promise<Buffer | null>;
+	/** Creates the session the document names. OpenCode refuses an ID that exists. */
+	importSession(document: string, directory: string): Promise<void>;
 }
 
 export interface TranslationRpc {

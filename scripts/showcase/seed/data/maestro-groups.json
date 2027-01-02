@@ -10,7 +10,24 @@
 			"id": "00000000-0000-4000-a000-000000000002",
 			"name": "PROJECTS",
 			"emoji": "📁",
-			"collapsed": false
+			"collapsed": false,
+			"lifecycle": {
+				"onboarding": {
+					"enabled": true,
+					"prompt": "You are {{AGENT_NAME}}, just created in {{AGENT_PATH}} ({{LIFECYCLE_EVENT}}).\n\n1. Copy .env.example to .env if .env is missing.\n2. Install dependencies with the project's package manager.\n3. Run the test suite once and report anything that fails.\n\nIf this is a worktree of {{PARENT_AGENT_NAME}}, reuse its .env from {{PARENT_PATH}}.",
+					"triggers": ["agent", "worktree"],
+					"tabName": "Onboarding",
+					"tier": "low"
+				},
+				"offboarding": {
+					"enabled": true,
+					"prompt": "{{AGENT_NAME}} at {{AGENT_PATH}} is being removed ({{LIFECYCLE_EVENT}}).\n\n1. Stop any dev server it started.\n2. Push unpushed commits to backup/{{GIT_BRANCH}}.\n3. Drop its preview database if one exists.\n\nReport what you cleaned up in one short list.",
+					"triggers": ["worktree"],
+					"runsInAgentId": "00000000-0000-4000-a000-000000000027",
+					"tabName": "Teardown",
+					"timeoutMinutes": 10
+				}
+			}
 		}
 	]
 }

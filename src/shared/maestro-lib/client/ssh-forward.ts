@@ -436,6 +436,8 @@ interface Waiter<E> {
 /** The forward for one remote. Owned by the manager; callers hold leases. */
 class RemoteForward<E> {
 	refs = 0;
+	/** The record the last attempt dialed. An edit reaches {@link remote} first, this at the next start. */
+	dialed: SshRemoteConfig | undefined;
 	private remote: SshRemoteConfig;
 	private current: SshForwardState<E> = { status: 'starting' };
 	private readonly listeners = new Set<(state: SshForwardState<E>) => void>();
@@ -614,6 +616,7 @@ class RemoteForward<E> {
 		this.setState({ status: 'starting' });
 
 		const remote = this.remote;
+		this.dialed = remote;
 		const label = remoteLabel(remote);
 		try {
 			const plan = await this.plan(remote);
@@ -805,6 +808,14 @@ export class SshForwardManager<E = ForwardedHostEndpoint> {
 		}
 		forward.refs++;
 		return this.leaseOn(remote.id, forward);
+	}
+
+	/**
+	 * The record `remoteId`'s forward was dialed with, which an edited remote no longer
+	 * matches until the forward starts again. Undefined with no forward.
+	 */
+	dialedRemote(remoteId: string): SshRemoteConfig | undefined {
+		return this.forwards.get(remoteId)?.dialed;
 	}
 
 	/** Remote ids with a live forward. */

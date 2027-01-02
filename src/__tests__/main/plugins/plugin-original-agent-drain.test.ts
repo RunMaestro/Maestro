@@ -25,6 +25,7 @@ vi.mock('node:child_process', async (original) => ({
 	execFile: native.execFile,
 }));
 vi.mock('../../../cli/services/storage', () => ({
+	readSettingValue: () => undefined,
 	getAgentCustomPath: () => undefined,
 	readAgentConfig: () => ({}),
 	readSshRemotes: () => [],
@@ -123,6 +124,11 @@ describe(
 					hasPluginTools: () => false,
 					spawn: spawnAgent,
 					prepareSystemPrompt: async () => undefined,
+					// The fixture agent has no Auto model, so the router is never consulted.
+					resolveAutoTurn: async () => {
+						throw new Error('resolveAutoTurn is unreachable for a non-Auto fixture agent');
+					},
+					noteAutoSessionLaunch: vi.fn(),
 					issueRunToken: vi.fn(),
 					revokeRunToken: vi.fn(),
 					cliScriptPath: () => '/fixture/cli',

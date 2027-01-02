@@ -1943,6 +1943,27 @@ describe('agentSessions IPC handlers', () => {
 				path.resolve('/accounts/codex-gmail')
 			);
 			expect(result).toEqual({ success: true, linesRemoved: 0, notInTranscript: true });
+
+			await handlers.get('agentSessions:deleteMessagePair')!(
+				{} as any,
+				'codex',
+				'/project',
+				'session-1',
+				'log-1',
+				'text',
+				undefined,
+				'bench-lab',
+				{ newest: true }
+			);
+			expect(mockStorage.deleteMessagePair).toHaveBeenLastCalledWith(
+				'/project',
+				'session-1',
+				'log-1',
+				'text',
+				undefined,
+				path.resolve('/accounts/codex-gmail'),
+				{ newest: true }
+			);
 		});
 
 		it('refuses an owned delete whose owner is gone or runs another provider', async () => {

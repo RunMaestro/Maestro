@@ -5,6 +5,9 @@ import {
 	starTabThroughDesktop,
 } from '../../../services/desktopTabEdit';
 import { requestFileDeletion } from '../../../services/fileDeletion';
+import { talkWithDocument } from '../../../services/documentVoice';
+import { requestDocumentChatPanel } from '../../../services/documentChatPanel';
+import { isTalkableDocumentPath } from '../../../../shared/fileKinds';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import {
 	BROWSER_VIEWPORT_PRESETS,
@@ -26,6 +29,8 @@ interface BuildActiveTabContextCommandsArgs {
 	 * Context (ai) / Buffer (terminal) / Content (browser) / none (file).
 	 */
 	activeTabType?: ActiveTabInfo['activeTabType'];
+	/** The A Cappella Encore flag. False drops the voice entry entirely. */
+	voiceEnabled?: boolean;
 	ghCliAvailable?: boolean;
 	setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
 	setQuickActionOpen: (open: boolean) => void;
@@ -38,6 +43,8 @@ interface BuildActiveTabContextCommandsArgs {
 	mainPanelRef?: React.RefObject<MainPanelHandle | null>;
 	toggleTabStarShortcut?: QuickAction['shortcut'];
 	toggleTabUnreadShortcut?: QuickAction['shortcut'];
+	/** Chord that toggles the preview's chat bubble, shown on the palette row. */
+	documentChatShortcut?: QuickAction['shortcut'];
 	/** Chord shown on the browser tab's Design Mode entry. */
 	toggleDesignModeShortcut?: QuickAction['shortcut'];
 }
@@ -80,6 +87,7 @@ export function buildActiveTabContextCommands({
 	activeSessionId,
 	activeGroupChatId,
 	activeTabType,
+	voiceEnabled = false,
 	ghCliAvailable,
 	setSessions,
 	setQuickActionOpen,
@@ -91,6 +99,7 @@ export function buildActiveTabContextCommands({
 	mainPanelRef,
 	toggleTabStarShortcut,
 	toggleTabUnreadShortcut,
+	documentChatShortcut,
 	toggleDesignModeShortcut,
 }: BuildActiveTabContextCommandsArgs): QuickAction[] {
 	if (!activeSession) return [];
@@ -172,6 +181,40 @@ export function buildActiveTabContextCommands({
 				? activeSession.filePreviewTabs.find((tab) => tab.id === activeSession.activeFileTabId)
 				: undefined;
 		if (fileTab) {
+			// Chat with Document is the palette's way to the preview's chat bubble.
+			// It opens the panel rather than the conversation's tab, because the
+			// bubble IS the surface - popping out is a button inside it. Ungated by
+			// A Cappella: typing needs no voice stack, so hiding this behind the
+			// Encore Feature would take text chat away from every default install.
+			if (isTalkableDocumentPath(fileTab.path)) {
+				commands.push({
+					id: 'chatWithPreviewedDocument',
+					keywords: ['chat', 'ask', 'message', 'document', 'conversation'],
+					label: 'File: Chat with Document',
+					subtext: `${fileTab.name}${fileTab.extension}`,
+					shortcut: documentChatShortcut,
+					action: () => {
+						setQuickActionOpen(false);
+						requestDocumentChatPanel();
+					},
+				});
+			}
+			// Talk with Document is the palette's copy of the toolbar microphone and
+			// the Files panel menu entry, and the only one of the three that works
+			// when the toolbar button has been hidden in Settings. Same text-only
+			// gate as the other two: an image or a binary has nothing to talk about.
+			if (voiceEnabled && isTalkableDocumentPath(fileTab.path)) {
+				commands.push({
+					id: 'talkWithPreviewedDocument',
+					keywords: ['voice', 'acappella', 'a cappella', 'talk', 'speak', 'mic'],
+					label: 'File: Talk with Document',
+					subtext: `${fileTab.name}${fileTab.extension}`,
+					action: () => {
+						setQuickActionOpen(false);
+						void talkWithDocument({ path: fileTab.path, sessionId: activeSession.id });
+					},
+				});
+			}
 			commands.push({
 				id: 'deletePreviewedFile',
 				label: 'File: Delete',

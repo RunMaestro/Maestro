@@ -20,12 +20,15 @@ import type {
 	StatsAggregation,
 	StatsTimeRange,
 	StatsTable,
+	AutoDriveEvent,
+	RefusalOutcome,
 	ResilienceEvent,
 	WizardRun,
 	PianolaEvent,
 	UsageExportFormat,
 	UsageExportResult,
 } from '../../shared/stats-types';
+import type { ModelUsage } from '../../shared/local-models/model-usage';
 export type {
 	QueryEvent,
 	AutoRunSession,
@@ -40,6 +43,8 @@ export type { TokenUsageQuery, TokenUsageAggregate } from '../../shared/tokenUsa
 import type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 export type { DelegationDay, DelegationTotals } from '../../shared/delegation';
 import type { StatsIndexingState } from '../../shared/statsIndexing';
+import type { RefusalImportState } from '../../shared/refusalImport';
+import type { RefusalStats } from '../../shared/refusalStats';
 export type { StatsIndexingState } from '../../shared/statsIndexing';
 
 /**
@@ -85,6 +90,16 @@ export function createStatsApi() {
 			'get-autorun-turns-by-hour'
 		),
 		getAggregation: invoke<[range: StatsTimeRange], StatsAggregation>('get-aggregation'),
+		// What every model other than a provider's own did in a range, per source,
+		// task and agent (the Models tab). Names are resolved in the main process.
+		getModelUsage: (range: StatsTimeRange = 'week'): Promise<ModelUsage> =>
+			ipcRenderer.invoke('stats:get-model-usage', range),
+		// Refused turns and their rate (the Refusals tab).
+		getRefusals: invoke<[range: StatsTimeRange], RefusalStats>('get-refusals'),
+		/** Read past refusals out of the transcripts. Returns at once; poll the state. */
+		startRefusalImport: invoke<[days: number], RefusalImportState>('start-refusal-import'),
+		getRefusalImport: invoke<[], RefusalImportState>('get-refusal-import'),
+		cancelRefusalImport: invoke<[], RefusalImportState>('cancel-refusal-import'),
 		// Lifetime token totals per provider, over every recorded turn.
 		getTokenTotalsByAgentType: invoke<[], AgentTypeTokenTotals[]>('get-token-totals-by-agent-type'),
 		getDelegationTotals: (range: StatsTimeRange = 'all'): Promise<DelegationTotals> =>
@@ -122,6 +137,12 @@ export function createStatsApi() {
 		recordImageAnnotation: invoke<[createdAt: number], string | null>('record-image-annotation'),
 		recordResilience: invoke<[event: ResilienceEvent], string | null>('record-resilience'),
 		getResilience: invoke<[range: StatsTimeRange], ResilienceEvent[]>('get-resilience'),
+		recordAutoDrive: invoke<[event: AutoDriveEvent], string | null>('record-auto-drive'),
+		/** Say what became of a refusal main recorded. False when it is not on record. */
+		setRefusalOutcome: invoke<[id: string, outcome: RefusalOutcome], boolean>(
+			'set-refusal-outcome'
+		),
+		getAutoDrive: invoke<[range: StatsTimeRange], AutoDriveEvent[]>('get-auto-drive'),
 		recordWizardRun: invoke<[run: WizardRun], string | null>('record-wizard-run'),
 		getWizardRuns: invoke<[range: StatsTimeRange], WizardRun[]>('get-wizard-runs'),
 		recordPianola: invoke<[event: PianolaEvent], string | null>('record-pianola'),

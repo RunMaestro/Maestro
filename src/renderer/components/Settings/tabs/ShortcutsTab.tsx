@@ -150,7 +150,10 @@ export function ShortcutsTab({ theme, hasNoAgents, onRecordingChange }: Shortcut
 			...sc,
 			isTabShortcut: false,
 		})),
-		...Object.values(tabShortcuts).map((sc) => ({ ...sc, isTabShortcut: true })),
+		...Object.values(availableShortcuts(tabShortcuts, encoreFeatures)).map((sc) => ({
+			...sc,
+			isTabShortcut: true,
+		})),
 	];
 	const totalShortcuts = allShortcuts.length;
 	const unassignedCount = allShortcuts.filter((sc) => !sc.keys?.length).length;

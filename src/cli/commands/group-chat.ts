@@ -11,6 +11,8 @@ import { withMaestroClient, type MaestroClient } from '../services/maestro-clien
 import { resolveAgentId, resolveSshRemoteId } from '../services/storage';
 import type { RemoteGroupChatState } from '../../shared/groupChatRemote';
 import { exitIfMaestroNotRunning, failPlain } from '../services/session-command';
+import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
+import { errorText } from '../../shared/serializeError';
 import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import {
@@ -100,10 +102,10 @@ function bridgeError(reply: BridgeReply): string | undefined {
 function failChat(error: string, jsonPayload: Record<string, unknown>, json?: boolean): never {
 	if (json) console.log(JSON.stringify({ success: false, error, ...jsonPayload }));
 	else console.error(`Error: ${error}`);
-	return process.exit(1);
+	return exitWith(ExitCode.GeneralError);
 }
 
-/** Run a bridge call, translating connection and transport errors to CLI exit 1/3. */
+/** Run a bridge call, translating connection and transport errors to their exit codes (3, 4, 5, else 1). */
 async function runChatAction<T>(
 	options: JsonOption & { checkNotRunning?: boolean },
 	action: () => Promise<T>
@@ -112,7 +114,7 @@ async function runChatAction<T>(
 		return await action();
 	} catch (error) {
 		if (options.checkNotRunning !== false) exitIfMaestroNotRunning(error, { json: options.json });
-		failPlain(error instanceof Error ? error.message : String(error), options.json);
+		failPlain(errorText(error), options.json, exitCodeForError(error));
 	}
 }
 
@@ -227,7 +229,7 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 			console.error(`Error: ${error}`);
 			if (reply.chatId) console.error(`  Chat ID: ${reply.chatId}`);
 		}
-		process.exit(1);
+		exitWith(ExitCode.GeneralError);
 	}
 	if (options.json) {
 		console.log(JSON.stringify({ success: true, chatId: reply.chatId, name }));
@@ -315,7 +317,7 @@ export async function groupChatSteer(
 	} else {
 		console.error(`Error: ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
 	}
-	if (!taken) process.exit(1);
+	if (!taken) exitWith(ExitCode.GeneralError);
 }
 
 /**
@@ -366,7 +368,7 @@ export async function groupChatEdit(
 	} else {
 		console.log(`Edited queued message ${options.item} in ${chatId}`);
 	}
-	if (refusal) process.exit(1);
+	if (refusal) exitWith(ExitCode.GeneralError);
 }
 
 /**
@@ -520,7 +522,11 @@ export function formatWorkflowRun(run: GroupChatWorkflowRun | null): string {
 export async function groupChatWorkflow(chatRef: string, options: WorkflowOptions): Promise<void> {
 	const requested = (['approve', 'cancel', 'dismiss'] as const).filter((flag) => options[flag]);
 	if (requested.length > 1) {
-		failPlain('Pass only one of --approve, --cancel, or --dismiss', options.json);
+		failPlain(
+			'Pass only one of --approve, --cancel, or --dismiss',
+			options.json,
+			ExitCode.InvalidUsage
+		);
 	}
 	const action: GroupChatWorkflowAction = requested[0] ?? 'show';
 	const { chatId, reply } = await runChatAction(options, () =>

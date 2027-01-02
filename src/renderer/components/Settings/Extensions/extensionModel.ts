@@ -165,6 +165,11 @@ export function builtinExtensionKey(flag: keyof EncoreFeatureFlags): string {
 	return `builtin:${flag}`;
 }
 
+/** The `UnifiedExtension.key` of an installed plugin. */
+export function pluginExtensionKey(pluginId: string): string {
+	return `plugin:${pluginId}`;
+}
+
 /** Project a first-party feature flag onto a tile. */
 export function builtinExtension(
 	def: BuiltinFeatureDef,
@@ -198,7 +203,7 @@ export function builtinExtension(
 export function pluginExtension(record: PluginRecord): UnifiedExtension {
 	const m = record.manifest;
 	return {
-		key: `plugin:${record.id}`,
+		key: pluginExtensionKey(record.id),
 		kind: 'plugin',
 		id: record.id,
 		name: m?.name ?? record.id,

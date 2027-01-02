@@ -1,6 +1,14 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Globe, MessageSquare, Plus, Terminal, VenetianMask } from 'lucide-react';
+import {
+	FileText,
+	Globe,
+	MessageSquare,
+	PenTool,
+	Plus,
+	Terminal,
+	VenetianMask,
+} from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -20,6 +28,8 @@ interface NewTabPopoverProps {
 	onNewFileTab?: () => void;
 	onNewBrowserTab?: (options?: { ephemeral?: boolean }) => void;
 	onNewTerminalTab?: () => void;
+	/** New Sketch Book. Absent while the Sketch Book Encore Feature is off. */
+	onNewSketchBook?: () => void;
 	/** Shortcut keys config for new tab */
 	newTabKeys: string[];
 	/** Shortcut keys config for new file tab */
@@ -28,6 +38,8 @@ interface NewTabPopoverProps {
 	browserTabKeys: string[];
 	/** Shortcut keys config for terminal toggle */
 	terminalKeys: string[];
+	/** Shortcut keys config for New Sketch Book */
+	sketchBookKeys?: string[];
 	/** Whether the tab container is overflowing (makes the button sticky) */
 	isOverflowing: boolean;
 	/** The pinned wrapper around the button, for callers that measure what it covers. */
@@ -46,10 +58,12 @@ export const NewTabPopover = memo(function NewTabPopover({
 	onNewFileTab,
 	onNewBrowserTab,
 	onNewTerminalTab,
+	onNewSketchBook,
 	newTabKeys,
 	fileTabKeys,
 	browserTabKeys,
 	terminalKeys,
+	sketchBookKeys = [],
 	isOverflowing,
 	stickyRef,
 }: NewTabPopoverProps) {
@@ -58,7 +72,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 	const popoverRef = useRef<HTMLDivElement>(null);
 
 	// With only AI tabs available the + acts directly, so there is no menu to peek.
-	const hasMenu = Boolean(onNewTerminalTab || onNewBrowserTab || onNewFileTab);
+	const hasMenu = Boolean(onNewTerminalTab || onNewBrowserTab || onNewFileTab || onNewSketchBook);
 	const popover = useHoverPopover({
 		triggerRef: btnRef,
 		contentRef: popoverRef,
@@ -186,19 +200,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 							New AI Chat
 							<ShortcutHint theme={theme} keys={newTabKeys} />
 						</button>
-						{/* Terminal sits second: it is the most-reached-for tab after a chat. */}
-						<button
-							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textMain }}
-							onClick={() => closeAndDo(() => onNewTerminalTab?.())}
-						>
-							<Terminal
-								className="w-3.5 h-3.5"
-								style={{ color: getTabKindColor('terminal', theme) }}
-							/>
-							New Terminal
-							<ShortcutHint theme={theme} keys={terminalKeys} />
-						</button>
+						{/* Order: chat, file, terminal, the browsers, then sketch. */}
 						{onNewFileTab && (
 							<button
 								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
@@ -213,6 +215,18 @@ export const NewTabPopover = memo(function NewTabPopover({
 								<ShortcutHint theme={theme} keys={fileTabKeys} />
 							</button>
 						)}
+						<button
+							className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+							onClick={() => closeAndDo(() => onNewTerminalTab?.())}
+						>
+							<Terminal
+								className="w-3.5 h-3.5"
+								style={{ color: getTabKindColor('terminal', theme) }}
+							/>
+							New Terminal
+							<ShortcutHint theme={theme} keys={terminalKeys} />
+						</button>
 						{/* Browser tabs rely on the Electron <webview>, which is inert in the
 						    web-desktop browser bundle - hide the create affordance there. */}
 						{onNewBrowserTab && !isWebDesktop() && (
@@ -241,6 +255,20 @@ export const NewTabPopover = memo(function NewTabPopover({
 									style={{ color: getTabKindColor('browser', theme) }}
 								/>
 								New Incognito Browser
+							</button>
+						)}
+						{onNewSketchBook && (
+							<button
+								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => closeAndDo(onNewSketchBook)}
+							>
+								<PenTool
+									className="w-3.5 h-3.5"
+									style={{ color: getTabKindColor('sketch', theme) }}
+								/>
+								Sketch Book
+								<ShortcutHint theme={theme} keys={sketchBookKeys} />
 							</button>
 						)}
 					</div>,

@@ -21,6 +21,7 @@ export function toSpawnGroupChatAgentConfig(
 ): SpawnGroupChatAgentConfig {
 	return {
 		sessionId: spawn.processId,
+		maestroAgentId: spawn.maestroAgentId,
 		agentId: spawn.providerId,
 		agent: spawn.agent,
 		command: spawn.command,
@@ -29,6 +30,7 @@ export function toSpawnGroupChatAgentConfig(
 		cwd: spawn.cwd,
 		prompt: spawn.prompt,
 		customEnvVars: spawn.customEnvVars,
+		projectKnowledge: spawn.projectKnowledge,
 		agentConfigValues: spawn.agentConfigValues,
 		sshRemoteConfig: spawn.sshRemoteConfig,
 		sshStore: deps.sshStore,

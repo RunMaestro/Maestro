@@ -53,11 +53,13 @@
 					"context-management",
 					"document-graph",
 					"git-worktrees",
+					"group-lifecycle",
 					"diff-review",
 					"file-review",
 					"agent-collaboration",
 					"group-chat",
 					"cross-agent-mentions",
+					"agent-delegation",
 					"codex-directives",
 					"image-annotator",
 					"media-player",
@@ -70,6 +72,7 @@
 					"device-pairing-protocol",
 					"ssh-remote-execution",
 					"agent-resilience",
+					"local-models",
 					"feedback",
 					"configuration"
 				]
@@ -91,6 +94,7 @@
 				"icon": "flask",
 				"pages": [
 					"encore-features",
+					"voice-mode",
 					"director-notes",
 					"usage-dashboard",
 					"symphony",
@@ -100,6 +104,7 @@
 					"quick-chat",
 					"pianola",
 					"coworking",
+					"sketch-book",
 					"computer-history",
 					"dataview",
 					"maestro-run",
@@ -146,6 +151,10 @@
 		{
 			"source": "/multi-claude",
 			"destination": "/multi-provider"
+		},
+		{
+			"source": "/peer-agents",
+			"destination": "/agent-delegation"
 		},
 		{
 			"source": "/recall",

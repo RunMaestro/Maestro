@@ -45,7 +45,7 @@ function formatNewCommentsForTemplate(comments: GitHubComment[]): string {
 
 /** Optional SusFactor alignment options for building template context. */
 export interface BuildCueTemplateContextOptions {
-	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	/** Whether SusFactor truncation alignment is active (defaults to false). */
 	susfactorEnabled?: boolean;
 	/** Max characters scored & injected when SusFactor is active (defaults to 20,000). */
 	susfactorMaxChars?: number;
@@ -231,6 +231,16 @@ function buildPresenceContext(event: CueEvent): Record<string, string> {
 enricherRegistry.set('presence.return', buildPresenceContext);
 enricherRegistry.set('presence.leave', buildPresenceContext);
 
+/** power.battery / power.ac enricher - the new power source and when it came. */
+function buildPowerContext(event: CueEvent): Record<string, string> {
+	return {
+		powerSource: String(event.payload.power_source ?? ''),
+		powerChangedAt: String(event.payload.changed_at ?? ''),
+	};
+}
+enricherRegistry.set('power.battery', buildPowerContext);
+enricherRegistry.set('power.ac', buildPowerContext);
+
 /** system.wake enricher - how long the computer slept. */
 enricherRegistry.set('system.wake', (event) => ({
 	sleptAt: String(event.payload.slept_at ?? ''),
@@ -297,7 +307,7 @@ enricherRegistry.set('webhook.received', (event, subscription, _runId, options) 
 		options.susfactorMaxChars >= 1
 			? resolveSusFactorMaxChars(options.susfactorMaxChars)
 			: undefined;
-	const susfactorActive = options?.susfactorEnabled !== false || payloadCap !== undefined;
+	const susfactorActive = options?.susfactorEnabled === true || payloadCap !== undefined;
 	const scanCap =
 		payloadCap !== undefined && liveCap !== undefined
 			? Math.min(payloadCap, liveCap)

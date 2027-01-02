@@ -14,6 +14,7 @@ import type { Session, AITab } from '../types';
 import { getTabDisplayName } from './tabHelpers';
 import { logger } from './logger';
 import { captureException } from './sentry';
+import { projectTabProvider, resolveTabNativeProvider } from './providerTabSessions';
 
 /** Window event fired whenever any session's starred state changes. */
 const STARRED_CHANGED_EVENT = 'maestro:starredSessionsChanged';
@@ -80,11 +81,13 @@ export function tabStarNoSessionError(tabId: string): string {
 
 /** The provider session an open tab's star is written to, or null when it has none. */
 export function tabStarredRef(session: Session, tab: AITab): StarredSessionRef | null {
-	if (!canStarTab(tab)) return null;
+	const agentId = resolveTabNativeProvider(tab, session);
+	const nativeTab = projectTabProvider(session, tab, agentId).tab!;
+	if (!canStarTab(nativeTab)) return null;
 	return {
-		agentId: session.toolType || 'claude-code',
+		agentId,
 		projectPath: session.projectRoot,
-		agentSessionId: tab.agentSessionId!,
+		agentSessionId: nativeTab.agentSessionId!,
 	};
 }
 
@@ -109,10 +112,12 @@ export function persistTabStarred(session: Session, tab: AITab, starred: boolean
 
 /** Mirror starred transcripts at a confirmed close boundary before the provider can delete them. */
 export function snapshotClosedTabTranscript(session: Session, tab: AITab): void {
+	const provider = resolveTabNativeProvider(tab, session);
+	tab = projectTabProvider(session, tab, provider).tab!;
 	if (!tab.starred || !tab.agentSessionId || !session.projectRoot) return;
 	void window.maestro.agentSessions
 		.snapshotStarredTranscript(
-			session.toolType || 'claude-code',
+			provider,
 			session.projectRoot,
 			tab.agentSessionId,
 			getTabDisplayName(tab)

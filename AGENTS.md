@@ -5,7 +5,7 @@ This file is short so Codex can load it in full. `CLAUDE.md` holds the detailed 
 ## Before changing code
 
 - Keep the task at the requested scope. State material assumptions and conflicts; proceed when the choice is cheap to reverse.
-- Search for an existing utility, hook, component, type, or test helper before adding one. Start with `docs/agent-guides/` and the "Before Writing New Code" section of `CLAUDE.md`.
+- Search for an existing utility, hook, component, type, or test helper before adding one. Start with `npm run -s utils:find -- <word>`, which searches the index of canonical utilities, then `docs/agent-guides/` and the "Before Writing New Code" section of `CLAUDE.md`.
 - For changes to an agent or tab setting, read `docs/agent-guides/FEDERATION.md` when this branch has it, and decide whether the setting is shared, personal, or machine specific.
 - For provider integration, read `PROVIDER-SUPPORT.md`. For IPC, state, UI, process, CLI, and test work, use the matching guide in `docs/agent-guides/`.
 - For Cue, plugins, settings, and platform work, use the matching `CLAUDE-*.md` guide listed in `CLAUDE.md`. Other domains (voice, stats, group chat, peers) have a guide in `docs/agent-guides/`.
@@ -14,6 +14,7 @@ This file is short so Codex can load it in full. `CLAUDE.md` holds the detailed 
 
 - Every new UI action needs a `maestro-cli` path that uses the same implementation and reports a verifiable result. Record coverage in `docs/agent-guides/CLI-UI-PARITY.md`.
 - A new modal, panel, or dashboard needs the entry and exit paths described in `docs/agent-guides/UI-PATTERNS.md`. Read that guide before building the surface.
+- Every local model call goes through `runLocalInference()`: use a Local Models service or a task, never an engine, an inference package, or a hardcoded local server. ESLint enforces it. Read `docs/agent-guides/LOCAL-MODELS.md`.
 - Any UI/UX change requires rendered screenshots embedded in the PR description or comment; upload them with `node scripts/upload-pr-screenshot.mjs --pr <number> <images...>` (see `CLAUDE.md`).
 - Do not edit `docs/releases.md` by hand; release tooling owns it.
 

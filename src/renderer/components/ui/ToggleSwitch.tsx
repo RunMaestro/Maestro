@@ -106,11 +106,13 @@ export interface ToggleSwitchProps {
 	/**
 	 * Overrides the checked-state track color. Defaults to the theme accent; pass
 	 * a color only when the surrounding surface gives "on" its own meaning (the
-	 * LIVE panel is green because everything else in it is).
+	 * Remote Control modal is green because everything else in it is).
 	 */
 	activeColor?: string;
 	/** Pill size. Defaults to the full-size toggle used in settings panes. */
 	size?: ToggleSwitchSize;
+	/** Write "On" or "Off" beside the pill, for a switch with no label of its own. */
+	showState?: boolean;
 }
 
 /**
@@ -127,6 +129,7 @@ export function ToggleSwitch({
 	busy = false,
 	activeColor,
 	size = 'md',
+	showState = false,
 }: ToggleSwitchProps): React.ReactElement {
 	const isBlocked = disabled || busy;
 
@@ -138,6 +141,8 @@ export function ToggleSwitch({
 				if (!isBlocked) onChange(!checked);
 			}}
 			className={`focus-ring rounded-full flex-shrink-0 ${
+				showState ? 'flex items-center gap-2 whitespace-nowrap ' : ''
+			}${
 				busy
 					? 'cursor-wait animate-pulse'
 					: disabled
@@ -151,6 +156,11 @@ export function ToggleSwitch({
 			title={title}
 			disabled={isBlocked}
 		>
+			{showState && (
+				<span className="text-sm" style={{ color: theme.colors.textDim }} aria-hidden="true">
+					{checked ? 'On' : 'Off'}
+				</span>
+			)}
 			<ToggleSwitchTrack
 				checked={checked}
 				theme={theme}

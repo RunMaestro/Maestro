@@ -11,6 +11,7 @@ export interface CommandAccordionCardProps {
 	commandLabel?: ReactNode;
 	descriptionLabel: ReactNode;
 	prompt: string;
+	/** One-line pills beside the command name. The description gives up its width before they do. */
 	badges?: ReactNode;
 	isExpanded: boolean;
 	onToggleExpand: () => void;
@@ -109,14 +110,20 @@ export function CommandAccordionCard({
 						onClick={onToggleExpand}
 						className="w-full px-3 py-2.5 flex phone:flex-wrap items-center justify-between gap-x-2 hover:bg-white/5 transition-colors"
 					>
-						<div className="flex items-center gap-2">
+						<div className="flex items-center gap-2 shrink-0 max-w-full">
 							{isExpanded ? (
-								<ChevronDown className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								<ChevronDown
+									className="w-3.5 h-3.5 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
 							) : (
-								<ChevronRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								<ChevronRight
+									className="w-3.5 h-3.5 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
 							)}
 							<span
-								className="font-mono font-bold text-sm whitespace-nowrap"
+								className="font-mono font-bold text-sm truncate"
 								style={{ color: theme.colors.accent }}
 							>
 								{commandLabel ?? command}
@@ -124,7 +131,7 @@ export function CommandAccordionCard({
 							{badges}
 						</div>
 						<span
-							className="text-xs text-left truncate max-w-[300px] phone:pl-5"
+							className="text-xs text-left truncate min-w-0 max-w-[300px] phone:pl-5"
 							style={{ color: theme.colors.textDim }}
 						>
 							{descriptionLabel}

@@ -24,6 +24,7 @@ const reads = {
 	getPlanUsageReport: vi.fn(),
 	getAgentCountStats: vi.fn(),
 	getUsageActivityStats: vi.fn(),
+	getRefusalStats: vi.fn(),
 	getSeasonReview: vi.fn(),
 };
 vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
@@ -32,12 +33,20 @@ vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
 	getPlanUsageReport: (...args: unknown[]) => reads.getPlanUsageReport(...args),
 	getAgentCountStats: (...args: unknown[]) => reads.getAgentCountStats(...args),
 	getUsageActivityStats: (...args: unknown[]) => reads.getUsageActivityStats(...args),
+	getRefusalStats: (...args: unknown[]) => reads.getRefusalStats(...args),
 	getSeasonReview: (...args: unknown[]) => reads.getSeasonReview(...args),
 }));
 
 const mockExportUsageData = vi.fn();
 vi.mock('../../../../main/stats/usage-export', () => ({
 	exportUsageData: (...args: unknown[]) => mockExportUsageData(...args),
+}));
+
+const refusalImport = { start: vi.fn(), get: vi.fn(), cancel: vi.fn() };
+vi.mock('../../../../main/stats/refusal-import', () => ({
+	startRefusalImport: (...args: unknown[]) => refusalImport.start(...args),
+	getRefusalImport: () => refusalImport.get(),
+	cancelRefusalImport: () => refusalImport.cancel(),
 }));
 
 import { WebSocket } from 'ws';
@@ -122,6 +131,38 @@ describe('Usage Dashboard bridge handlers', () => {
 		expect(reads.getAgentCountStats).toHaveBeenCalledWith('year');
 		expect(await send({ type: 'get_activity_stats' })).toMatchObject({ type: 'activity_stats' });
 		expect(reads.getUsageActivityStats).toHaveBeenCalledWith('week');
+	});
+
+	it('get_refusal_stats answers with the shared read for the range', async () => {
+		reads.getRefusalStats.mockReturnValue({ range: 'month' });
+		expect(await send({ type: 'get_refusal_stats', range: 'month' })).toMatchObject({
+			type: 'refusal_stats',
+			data: { range: 'month' },
+		});
+		expect(reads.getRefusalStats).toHaveBeenCalledWith('month');
+	});
+
+	it('refusal_import starts, cancels or only reads, and answers with the state', async () => {
+		refusalImport.get.mockReturnValue({ status: 'running' });
+		const answer = { type: 'refusal_import_state', data: { status: 'running' } };
+
+		expect(await send({ type: 'refusal_import', action: 'status' })).toMatchObject(answer);
+		expect(refusalImport.start).not.toHaveBeenCalled();
+		expect(await send({ type: 'refusal_import', action: 'start', days: 7 })).toMatchObject(answer);
+		expect(refusalImport.start).toHaveBeenCalledWith(7, settingsStore);
+		expect(refusalImport.cancel).not.toHaveBeenCalled();
+		await send({ type: 'refusal_import', action: 'cancel' });
+		expect(refusalImport.cancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('refusal_import says why an import cannot start', async () => {
+		refusalImport.start.mockImplementation(() => {
+			throw new Error('A refusal import is already running');
+		});
+		expect(await send({ type: 'refusal_import', action: 'start' })).toMatchObject({
+			type: 'error',
+			message: 'A refusal import is already running',
+		});
 	});
 
 	it('get_season_review answers with the stats and the film made from them', async () => {

@@ -23,7 +23,6 @@ import {
 	getTerminalSessionId,
 	parseTerminalSessionId,
 	addTerminalTab,
-	closeTerminalTab,
 	selectTerminalTab,
 	restartTerminalTab,
 	updateTerminalTabState,
@@ -36,6 +35,7 @@ import {
 	resolveTerminalTab,
 	collectTerminalScrollbackKeys,
 } from '../../../renderer/utils/terminalTabHelpers';
+import { closeTerminalTab } from '../../../renderer/utils/tabHelpers';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockTerminalTab as baseCreateMockTerminalTab } from '../../helpers/mockTab';

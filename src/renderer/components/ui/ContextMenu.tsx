@@ -26,7 +26,8 @@ import {
 	useAnchoredMenuPosition,
 	type AnchoredMenuOptions,
 } from '../../hooks/ui/useAnchoredMenuPosition';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { elevatedSurfaceStyle, getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { readableTextOn } from '../../../shared/colorContrast';
 import { nextMenuRow } from '../../utils/menuFocus';
 
 /** Grace period before a flyout closes, so the pointer can cross the gap. */
@@ -219,7 +220,7 @@ export interface ContextMenuItemProps {
 	tone?: 'default' | 'accent' | 'danger' | 'muted';
 	/** Indented submenu item (`pl-8 pr-3`). */
 	indent?: boolean;
-	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded hover:bg-[var(--bg-hover-wash)]`). */
+	/** Row padding style: 'default' (`px-3 py-1.5`) or 'padded' (`px-2 py-1.5 rounded`). */
 	variant?: 'default' | 'padded';
 	disabled?: boolean;
 	title?: string;
@@ -251,17 +252,18 @@ export function ContextMenuItem({
 		tone === 'accent'
 			? theme.colors.accent
 			: tone === 'danger'
-				? theme.colors.error
+				? readableTextOn(theme.colors.error, [
+						getElevatedSurfaceColors(theme.colors).background,
+						theme.colors.bgSidebar,
+					])
 				: tone === 'muted'
 					? theme.colors.textDim
 					: theme.colors.textMain;
 
 	const paddingClass =
-		variant === 'padded'
-			? 'px-2 py-1.5 rounded hover:bg-[var(--bg-hover-wash)]'
-			: indent
-				? 'pl-8 pr-3 py-1.5 hover:bg-[var(--bg-hover-wash)]'
-				: 'px-3 py-1.5 hover:bg-[var(--bg-hover-wash)]';
+		variant === 'padded' ? 'px-2 py-1.5 rounded' : indent ? 'pl-8 pr-3 py-1.5' : 'px-3 py-1.5';
+	const hoverClass =
+		tone === 'danger' ? 'hover:bg-[var(--bg-sidebar)]' : 'hover:bg-[var(--bg-hover-wash)]';
 
 	return (
 		<button
@@ -272,7 +274,7 @@ export function ContextMenuItem({
 			aria-haspopup={ariaHasPopup}
 			onClick={onClick}
 			data-testid={testId}
-			className={`w-full text-left text-xs transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent ${paddingClass} ${className}`}
+			className={`w-full text-left text-xs transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent ${paddingClass} ${hoverClass} ${className}`}
 			style={{ color, ...style }}
 		>
 			{icon}
@@ -328,7 +330,14 @@ export function useFlyoutSubmenu() {
 		}, FLYOUT_CLOSE_DELAY_MS);
 	};
 
-	const close = () => setShow(false);
+	// A pending close timer is dropped too, so it cannot fire after a reopen.
+	const close = () => {
+		if (timeoutRef.current) {
+			clearTimeout(timeoutRef.current);
+			timeoutRef.current = null;
+		}
+		setShow(false);
+	};
 
 	return { anchorRef, flyoutRef, show, open, scheduleClose, close };
 }

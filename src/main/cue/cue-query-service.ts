@@ -1,4 +1,5 @@
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
+import type { CueBatteryWaitingSubscription } from '../../shared/cue/battery-hold';
 import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import { fanOutTargetIds } from '../../shared/cue/fan-out-targets';
 import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
@@ -30,6 +31,8 @@ export interface CueQueryServiceDeps {
 	getActiveRunCount: (sessionId: string) => number;
 	/** Current failure streaks for one agent. Optional so older test doubles still build. */
 	getFailureStreaks?: (sessionId: string) => CueFailureStreak[];
+	/** What waits for power, across all agents. Optional for the same reason. */
+	getBatteryWaiting?: () => CueBatteryWaitingSubscription[];
 	loadConfigForProjectRoot: (projectRoot: string) => CueConfig | null;
 	/** When each pipeline was first seen. Omit to leave the dates off the graph. */
 	loadPipelineFirstSeen?: () => PipelineFirstSeen;
@@ -39,6 +42,8 @@ export interface CueQueryService {
 	getStatus(): CueSessionStatus[];
 	getGraphData(): CueGraphSession[];
 	getSettings(): CueSettings;
+	/** Agents whose config turns the optional SusFactor check on. */
+	countSusFactorAgents(): number;
 }
 
 export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryService {
@@ -86,6 +91,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			const result: CueSessionStatus[] = [];
 			const allSessions = deps.getAllSessions();
 			const reportedSessionIds = new Set<string>();
+			const batteryWaiting = deps.getBatteryWaiting?.() ?? [];
 
 			for (const [sessionId, state] of deps.getSessionStates()) {
 				const session = allSessions.find((candidate) => candidate.id === sessionId);
@@ -112,6 +118,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 							state,
 							allSessions
 						),
+						batteryWaiting: batteryWaiting.filter((w) => w.sessionId === sessionId),
 					})
 				);
 			}
@@ -218,6 +225,14 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 				return withoutPerRootCueSettings(state.config.settings);
 			}
 			return { ...DEFAULT_CUE_SETTINGS };
+		},
+
+		countSusFactorAgents(): number {
+			let count = 0;
+			for (const [, state] of deps.getSessionStates()) {
+				if (state.config.settings.susfactor_enabled === true) count += 1;
+			}
+			return count;
 		},
 	};
 }

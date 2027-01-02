@@ -225,7 +225,7 @@ export function LeaderboardRegistrationModal({
 	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	const boundShortcuts = collectBoundShortcuts(
 		availableShortcuts(DEFAULT_SHORTCUTS, encoreFeatures),
-		TAB_SHORTCUTS,
+		availableShortcuts(TAB_SHORTCUTS, encoreFeatures),
 		availableShortcuts(FIXED_SHORTCUTS, encoreFeatures)
 	);
 	const keyboardKeysUnlocked = countUsedBoundShortcuts(

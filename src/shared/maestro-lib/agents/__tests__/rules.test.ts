@@ -774,6 +774,22 @@ describe('agent config and location', () => {
 		).toEqual({ customContextWindow: 9, contextWindowSource: 'provider' });
 	});
 
+	it('checks an Auto Drive change against what the agent has, and removes it on null', () => {
+		const source = agent({ autoDrive: { enabled: true, instructions: 'Say yes.' } });
+		const off = applyAgentConfigPatch(source, { autoDrive: { enabled: false } });
+		expect(off).toMatchObject({
+			ok: true,
+			value: { autoDrive: { enabled: false, instructions: 'Say yes.' } },
+		});
+		const removed = applyAgentConfigPatch(source, { autoDrive: null });
+		expect(removed.ok && 'autoDrive' in removed.value).toBe(false);
+		expect(applyAgentConfigPatch(source, { autoDrive: { enabled: 'yes' } }).ok).toBe(false);
+		// A patch about something else leaves it alone.
+		expect(applyAgentConfigPatch(source, { nudgeMessage: 'hi' })).toMatchObject({
+			value: { autoDrive: source.autoDrive },
+		});
+	});
+
 	it('writes a known Codex transport, stores exec as unset, and refuses any other value', () => {
 		const source = agent({ toolType: 'codex' });
 		const opted = applyAgentConfigPatch(source, { codexTransport: 'app-server' });
@@ -798,6 +814,38 @@ describe('agent config and location', () => {
 				message: "Invalid value for field 'codexTransport'",
 			});
 		}
+	});
+
+	it('writes the Peers tab fields a Federation conductor sends, read the way the tab saves them', () => {
+		const result = applyAgentConfigPatch(agent(), {
+			peerAgents: [{ sessionId: 'p1', read: true, write: false, description: ' api ' }],
+			groupPeerAccess: { read: true, write: true },
+			peerDescription: '  Owns the docs  ',
+		});
+		expect(result.ok && result.value).toMatchObject({
+			peerAgents: [{ sessionId: 'p1', read: true, write: false, description: 'api' }],
+			groupPeerAccess: { read: true, write: true },
+			peerDescription: 'Owns the docs',
+		});
+		const cleared = result.ok
+			? applyAgentConfigPatch(result.value, {
+					peerAgents: null,
+					groupPeerAccess: null,
+					peerDescription: '   ',
+				})
+			: result;
+		expect(cleared.ok && cleared.value).not.toHaveProperty('peerAgents');
+		expect(cleared.ok && cleared.value).not.toHaveProperty('groupPeerAccess');
+		expect(cleared.ok && cleared.value).not.toHaveProperty('peerDescription');
+	});
+
+	it('refuses a malformed peer row or grant before applying anything', () => {
+		expect(
+			applyAgentConfigPatch(agent(), { peerAgents: [{ sessionId: 'p1' }], customModel: 'm' })
+		).toMatchObject({ ok: false });
+		expect(
+			applyAgentConfigPatch(agent(), { worktreePeerAccess: { read: false, write: false } })
+		).toMatchObject({ ok: false });
 	});
 
 	it('keeps keys it was not asked about (DD-5)', () => {
@@ -1060,6 +1108,15 @@ describe('beginTurnRecord', () => {
 			consumedMergedContext: false,
 		});
 		expect(kept.pendingMergedContext).toBe('from another tab');
+	});
+
+	it('clears a provider handoff the prompt carried, and keeps one it did not', () => {
+		const pending = tab('t1', { pendingProviderHandoff: { context: 'earlier turns' } });
+		const begin = { userEntry, provider: 'codex' as const, consumedMergedContext: false };
+		expect(
+			beginTurnRecord(pending, { ...begin, consumedProviderHandoff: true })
+		).not.toHaveProperty('pendingProviderHandoff');
+		expect(beginTurnRecord(pending, begin)).toHaveProperty('pendingProviderHandoff');
 	});
 
 	it('starts a transcript without retaining an old attempt when turnId is omitted', () => {
@@ -1351,6 +1408,16 @@ describe('consult tab records', () => {
 		// The live slot belongs to codex now; the old provider's token is parked.
 		expect(after.agentSessionId).toBeNull();
 		expect(JSON.stringify(after.providerSessions)).toContain('sess-claude');
+	});
+});
+
+describe('Ensemble raw pin protection', () => {
+	it('refuses a provider pin through the generic tab patch before changing a model', () => {
+		const tab = { id: 'tab', agentSessionId: 'native', customModel: 'old' };
+		expect(applyTabPatch(tab as never, { tabProvider: 'codex', customModel: 'new' })).toMatchObject(
+			{ ok: false, message: expect.stringContaining('parking operation') }
+		);
+		expect(tab.customModel).toBe('old');
 	});
 });
 

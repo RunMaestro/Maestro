@@ -34,6 +34,9 @@ export type LiveTabsLookup = (agentId: string) => ReadonlyMap<string, number>;
 /** The agent's tabs whose failed turn the host retries now: `MaestroRuntime.retryingTabs`. */
 export type RetryingTabsLookup = (agentId: string) => ReadonlySet<string>;
 
+/** Whether the host answers its agents' turns with Auto Drive: `MaestroRuntime.autoDrives`. */
+export type AutoDrivesLookup = () => boolean;
+
 /** Whether this headless host drives finished Pianola turns for `agentId`: `MaestroRuntime.pianolaDrives`. */
 export type PianolaDrivesLookup = (agentId: string) => boolean;
 
@@ -57,12 +60,14 @@ function withLiveTab(tab: AITabRecord, startedAt: number | undefined): AITabReco
  * The record a host sends for an agent: each tab's state from the live process registry, and the
  * agent busy while any of its tabs is. An agent whose stored state is not `busy` (an error) keeps
  * it when nothing runs. With `retrying`, each tab also says whether the host holds its failed turn
- * for a retry (`AITabRecord.retryPending`), so a client leaves that message to the host.
+ * for a retry (`AITabRecord.retryPending`), so a client leaves that message to the host. With
+ * `autoDrives`, the record says the host answers its finished turns (`hostAutoDrives`).
  */
 export function withLiveTabState(
 	agent: AgentRecord,
 	running: ReadonlyMap<string, number>,
 	retrying?: ReadonlySet<string>,
+	autoDrives = false,
 	pianolaDrives?: PianolaDrivesLookup
 ): AgentRecord {
 	const drives = pianolaDrives ? pianolaDrives(agent.id) : undefined;
@@ -84,13 +89,14 @@ export function withLiveTabState(
 	});
 	const anyBusy = aiTabs.some((tab) => tab.state === 'busy');
 	const state = anyBusy ? 'busy' : agent.state === 'busy' ? 'idle' : agent.state;
-	if (!changed && state === agent.state && !drivesChanged) return agent;
+	if (!changed && state === agent.state && !autoDrives && !drivesChanged) return agent;
 	const base =
 		drives === false ? (({ hostPianolaDrives: _cleared, ...rest }) => rest)(agent) : agent;
 	return {
 		...base,
 		aiTabs,
 		...(state !== undefined ? { state } : {}),
+		...(autoDrives ? { hostAutoDrives: true } : {}),
 		...(drives ? { hostPianolaDrives: true } : {}),
 	};
 }
@@ -111,6 +117,7 @@ export interface QueuedTurnWire {
 	/** `QueuedTurn.readOnlyChoice`. */
 	readOnlyChoice?: 'sender';
 	saveToHistory?: boolean;
+	autoDrive?: true;
 	originHost?: string;
 }
 
@@ -133,6 +140,7 @@ export function queuedTurnsToWire(items: readonly QueuedTurn[]): QueuedTurnWire[
 		...(item.readOnly !== undefined ? { readOnly: item.readOnly } : {}),
 		...(item.readOnlyChoice ? { readOnlyChoice: item.readOnlyChoice } : {}),
 		...(item.saveToHistory !== undefined ? { saveToHistory: item.saveToHistory } : {}),
+		...(item.autoDrive ? { autoDrive: true as const } : {}),
 		...(item.originHost ? { originHost: item.originHost } : {}),
 	}));
 }
@@ -190,6 +198,7 @@ export function progressToWire(progress: AutoRunProgress): AutoRunBroadcastState
 			? { initialCompletedTasks: progress.initialTasksDone }
 			: {}),
 		...(progress.worktreeBranch ? { worktreeBranch: progress.worktreeBranch } : {}),
+		...(progress.turn ? { currentTurn: progress.turn } : {}),
 		...(pause
 			? {
 					errorPaused: true,
@@ -257,18 +266,21 @@ export interface FrameState {
 	/** The live tab state agent frames carry. Absent: records go out as stored. */
 	liveTabs?: LiveTabsLookup;
 	retryingTabs?: RetryingTabsLookup;
+	autoDrives?: AutoDrivesLookup;
 	pianolaDrives?: PianolaDrivesLookup;
 }
 
 export function createFrameState(
 	liveTabs?: LiveTabsLookup,
 	retryingTabs?: RetryingTabsLookup,
+	autoDrives?: AutoDrivesLookup,
 	pianolaDrives?: PianolaDrivesLookup
 ): FrameState {
 	return {
 		erroredTurns: new Set(),
 		...(liveTabs ? { liveTabs } : {}),
 		...(retryingTabs ? { retryingTabs } : {}),
+		...(autoDrives ? { autoDrives } : {}),
 		...(pianolaDrives ? { pianolaDrives } : {}),
 	};
 }
@@ -444,6 +456,7 @@ export function framesForEvent(event: MaestroEvent, state: FrameState): Frame[] 
 						event.agent,
 						state.liveTabs(event.agent.id),
 						state.retryingTabs?.(event.agent.id),
+						state.autoDrives?.(),
 						state.pianolaDrives
 					)
 				: event.agent;

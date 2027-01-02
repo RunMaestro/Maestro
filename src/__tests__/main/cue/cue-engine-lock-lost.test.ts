@@ -65,6 +65,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	removeQueuedEvent: vi.fn((id: string) => {
 		queueTable.delete(id);
 	}),
+	getBatteryHolds: vi.fn(() => []),
 	getQueuedEvents: vi.fn((sessionId?: string) => {
 		const all = [...queueTable.values()];
 		return sessionId ? all.filter((r) => r.sessionId === sessionId) : all;

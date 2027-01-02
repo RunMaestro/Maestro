@@ -12,7 +12,11 @@
  */
 
 import { captureException } from '../../../utils/sentry';
-import { isSelfDispatch, readCallerMessageFields } from '../../../../shared/agentDelegation';
+import {
+	isSelfDispatch,
+	readCallerMessageFields,
+	type CallerMessageFields,
+} from '../../../../shared/agentDelegation';
 import { recordActivityCounter } from '../../../stats/record-activity';
 import type { MessageHandlerContext, WebClientMessage } from './types';
 
@@ -22,6 +26,15 @@ export interface DeliveredDispatch {
 	prompt: string;
 	newTab?: boolean;
 	queued?: boolean;
+}
+
+/** Whether `--notify-on-complete` wakes the very tab that ran the dispatch. */
+function reportsBackToCaller(message: WebClientMessage, caller: CallerMessageFields): boolean {
+	return (
+		!!caller.fromTabId &&
+		message.notifyOnComplete === caller.fromSessionId &&
+		message.callbackTab === caller.fromTabId
+	);
 }
 
 export function noteDispatchDelegation(
@@ -40,7 +53,12 @@ export function noteDispatchDelegation(
 	if (!ctx.callbacks.noteAgentDelegation) return;
 
 	try {
-		ctx.callbacks.noteAgentDelegation({ kind: 'dispatch', ...caller, ...dispatch });
+		ctx.callbacks.noteAgentDelegation({
+			kind: 'dispatch',
+			...caller,
+			...dispatch,
+			...(reportsBackToCaller(message, caller) ? { reportsBack: true } : {}),
+		});
 	} catch (error) {
 		// The prompt is already delivered and its result already sent. A pill that
 		// failed to draw must not turn that into a reported failure, but it is

@@ -91,7 +91,10 @@ import {
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
-import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
+import {
+	releaseStoredTranslationHolds,
+	releaseConnectionHeldQueueItems,
+} from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 import { getSessionActivityTimestamp } from '../../utils/studioThreads';
@@ -515,11 +518,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									shellLogs: recovering
 										? content.shellLogs
 										: mergeDeferredItems(content.shellLogs, current.shellLogs, (log) => log.id),
-									agentCommands: mergeDeferredItems(
-										content.agentCommands,
-										current.agentCommands,
-										(command) => command.command
-									),
+									agentCommands:
+										content.agentCommandsScope === current.agentCommandsScope
+											? mergeDeferredItems(
+													content.agentCommands,
+													current.agentCommands,
+													(command) => command.command
+												)
+											: current.agentCommands,
 									aiCommandHistory: mergeDeferredItems(
 										content.aiCommandHistory,
 										current.aiCommandHistory,
@@ -1030,6 +1036,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					activeFileTabId: null,
 					browserTabs: [],
 					activeBrowserTabId: null,
+					activeSketchTabId: null,
 					unifiedTabOrder: [{ type: 'ai' as const, id: defaultTabId }],
 					// Keep the stored closed tabs so Cmd+Shift+T can bring back what the
 					// corrupted record lost.
@@ -1326,9 +1333,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				// waiting on one would hold its tab forever: release it with an
 				// "interrupted" reply. A web-desktop reload is different - main kept
 				// running and the consult with it, so the hold settles normally.
-				executionQueue: isWebDesktop()
-					? correctedSession.executionQueue || []
-					: interruptConsultHolds(correctedSession.executionQueue || []),
+				executionQueue: releaseStoredTranslationHolds(
+					isWebDesktop()
+						? correctedSession.executionQueue || []
+						: interruptConsultHolds(correctedSession.executionQueue || [])
+				),
 				activeTimeMs: correctedSession.activeTimeMs || 0,
 				// Keep a limit pause live so auto-resume re-attaches; clear anything else.
 				// `agentErrorTabId` rides through the spread above (persistence only keeps

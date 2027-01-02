@@ -164,7 +164,7 @@ const GroupCard = memo(function GroupCard({
 					? [
 							{
 								label: `${rollup.autoPercent}% auto`,
-								title: `${autoLabel} (Auto Run)`,
+								title: `${autoLabel} (Auto Run and Auto Drive)`,
 								testId: 'group-card-auto-badge',
 							},
 						]

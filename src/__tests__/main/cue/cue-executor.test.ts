@@ -99,7 +99,8 @@ vi.mock('crypto', async (importOriginal) => ({
 
 // Mock substituteTemplateVariables
 const mockSubstitute = vi.fn((template: string) => `substituted: ${template}`);
-vi.mock('../../../shared/templateVariables', () => ({
+vi.mock('../../../shared/templateVariables', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/templateVariables')>()),
 	substituteTemplateVariables: (...args: unknown[]) => mockSubstitute(args[0] as string, args[1]),
 }));
 
@@ -529,6 +530,97 @@ describe('cue-executor', () => {
 			expect(result.status).toBe('failed');
 			expect(result.stderr).toContain('no prompt content');
 			expect(result.exitCode).toBeNull();
+		});
+
+		it('fails the run with the tier refusal it is handed, and spawns nothing', async () => {
+			const onLog = vi.fn();
+			const refusal = 'This agent\'s "low" tier target cannot be used: pick a target again.';
+			const result = await executeCuePrompt(
+				createExecutionConfig({ launchRefusal: refusal, onLog })
+			);
+
+			expect(result.status).toBe('failed');
+			expect(result.stderr).toBe(refusal);
+			expect(result.exitCode).toBeNull();
+			expect(onLog).toHaveBeenCalledWith('error', refusal);
+			expect(mockSpawn).not.toHaveBeenCalled();
+		});
+
+		// A subscription on the Auto model: its model, effort and place depend on
+		// the prompt, so the host decides them once there is one.
+		describe('settings that depend on the prompt (resolveLateTurn)', () => {
+			it('asks once, with the prompt after substitution, and launches on the answer', async () => {
+				mockSubstitute.mockReturnValueOnce('Review the diff of app.ts');
+				const resolveLateTurn = vi.fn().mockResolvedValue({
+					customModel: 'haiku',
+					customEffort: 'low',
+				});
+
+				const resultPromise = executeCuePrompt(
+					createExecutionConfig({
+						promptPath: 'Review the diff of {{CUE_FILE_PATH}}',
+						// What the run launches with when the router gives no decision.
+						customModel: undefined,
+						customEffort: 'high',
+						resolveLateTurn,
+					})
+				);
+				await vi.advanceTimersByTimeAsync(0);
+
+				expect(resolveLateTurn).toHaveBeenCalledTimes(1);
+				expect(resolveLateTurn).toHaveBeenCalledWith('Review the diff of app.ts');
+				expect(mockApplyOverrides).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.anything(),
+					expect.objectContaining({ sessionCustomModel: 'haiku', sessionCustomEffort: 'low' })
+				);
+
+				mockChild.emit('close', 0);
+				await resultPromise;
+			});
+
+			it('fails the run by name, and spawns nothing, when the answer is a refusal', async () => {
+				const onLog = vi.fn();
+				const refusal = 'This agent\'s "low" tier target cannot be used: pick a target again.';
+				const result = await executeCuePrompt(
+					createExecutionConfig({
+						onLog,
+						resolveLateTurn: vi.fn().mockResolvedValue({ launchRefusal: refusal }),
+					})
+				);
+
+				expect(result.status).toBe('failed');
+				expect(result.stderr).toBe(refusal);
+				expect(onLog).toHaveBeenCalledWith('error', refusal);
+				expect(mockSpawn).not.toHaveBeenCalled();
+			});
+
+			it('is not asked for a run with no prompt, or one refused at dispatch', async () => {
+				const resolveLateTurn = vi.fn();
+
+				await executeCuePrompt(createExecutionConfig({ promptPath: '', resolveLateTurn }));
+				await executeCuePrompt(
+					createExecutionConfig({ launchRefusal: 'refused at dispatch', resolveLateTurn })
+				);
+
+				expect(resolveLateTurn).not.toHaveBeenCalled();
+			});
+
+			it('leaves a run that has none exactly as it was configured', async () => {
+				const resultPromise = executeCuePrompt(
+					createExecutionConfig({ customModel: 'opus', customEffort: 'max' })
+				);
+				await vi.advanceTimersByTimeAsync(0);
+
+				expect(mockApplyOverrides).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.anything(),
+					expect.objectContaining({ sessionCustomModel: 'opus', sessionCustomEffort: 'max' })
+				);
+
+				mockChild.emit('close', 0);
+				await resultPromise;
+			});
 		});
 
 		it('should populate Cue event data in template context', async () => {
@@ -1814,6 +1906,49 @@ describe('cue-executor', () => {
 			expect(result.providerSessionId).toBe('sess-final');
 		});
 
+		it('still extracts the session id when the parser surfaces result text', async () => {
+			// Regression: `runProcess` hands back stdout that has ALREADY been
+			// through `extractCleanStdout`, which collapses a stream-json
+			// transcript down to its result text. Mining the session id out of
+			// that cleaned string finds nothing, because the JSON envelope
+			// carrying `session_id` is gone. The extraction must read the raw
+			// buffer instead.
+			//
+			// The sibling test above cannot catch this: its parser never sets
+			// `text`, so cleaning falls through and returns the raw NDJSON
+			// unchanged. A real agent parser DOES set `text` on the `result`
+			// event - which is exactly what erased the id in production and
+			// left `provider_session_id` NULL on every `cue_events` row.
+			mockGetOutputParser.mockReturnValue({
+				parseJsonLine: (line: string) => {
+					try {
+						return JSON.parse(line);
+					} catch {
+						return null;
+					}
+				},
+				extractSessionId: (event: any) => event?.session_id ?? null,
+			} as any);
+
+			const ndjson = [
+				JSON.stringify({ type: 'system', session_id: 'sess-init' }),
+				JSON.stringify({ type: 'result', session_id: 'sess-final', text: 'All done.' }),
+			].join('\n');
+
+			const config = createExecutionConfig({ toolType: 'claude-code' });
+			const resultPromise = executeCuePrompt(config);
+			await vi.advanceTimersByTimeAsync(0);
+
+			mockChild.stdout.emit('data', ndjson);
+			mockChild.emit('close', 0);
+			const result = await resultPromise;
+
+			// Cleaned stdout is just the result text - the id is only
+			// recoverable from the raw buffer.
+			expect(result.stdout).toBe('All done.');
+			expect(result.providerSessionId).toBe('sess-final');
+		});
+
 		it('returns null provider session id when no parser is registered', async () => {
 			// Plain-text agents / command runs have no parser to mine an id from.
 			mockGetOutputParser.mockReturnValue(null);
@@ -2274,6 +2409,99 @@ describe('cue-executor', () => {
 			expect(mockSpawn).toHaveBeenCalledTimes(1);
 			expect(revoke).not.toHaveBeenCalled();
 			expect(removeProof).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('a refused run', () => {
+		const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
+		const refusedTurn =
+			line({
+				type: 'assistant',
+				session_id: 'sess-1',
+				message: { id: 'm1', model: 'claude-opus-5-6', stop_reason: 'refusal' },
+			}) + line({ type: 'result', is_error: true, result: 'refused', session_id: 'sess-1' });
+		const answer = line({
+			type: 'result',
+			subtype: 'success',
+			is_error: false,
+			result: 'Done.',
+			session_id: 'sess-2',
+		});
+		const recordOutcome = vi.fn();
+		const onRunTranscript = vi.fn();
+		const onTurnRefusal = vi.fn();
+
+		const start = (overrides: Partial<CueExecutionConfig> = {}) =>
+			executeCuePrompt(
+				createExecutionConfig({
+					customModel: 'claude-opus-5-6',
+					onRunTranscript,
+					onTurnRefusal,
+					sideStep: {
+						read: (key) =>
+							({
+								refusalSideStepEnabled: true,
+								modelMap: {
+									refusal: {
+										type: 'provider',
+										agentId: 'claude-code',
+										modelId: 'claude-sonnet-5-6',
+									},
+								},
+							})[key],
+						recordOutcome,
+						providerLaunch: vi.fn(),
+					},
+					...overrides,
+				})
+			);
+		async function finish(nth: number, output: string, code = 0) {
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(nth));
+			await vi.advanceTimersByTimeAsync(0);
+			mockChild.stdout.emit('data', output);
+			mockChild.emit('close', code);
+		}
+		const modelOf = (nth: number) =>
+			(mockApplyOverrides.mock.calls[nth - 1][2] as { sessionCustomModel?: string })
+				.sessionCustomModel;
+
+		beforeEach(() => {
+			mockGetOutputParser.mockImplementation(() => new ClaudeOutputParser() as never);
+		});
+
+		it('is one run that ends on the answer of the Refusal model', async () => {
+			const pending = start();
+			await finish(1, refusedTurn, 1);
+			await finish(2, answer);
+
+			expect(await pending).toMatchObject({ status: 'completed', stdout: 'Done.' });
+			expect([modelOf(1), modelOf(2)]).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6']);
+			expect(onRunTranscript).toHaveBeenCalledOnce();
+			// The outcome lands on the row the refusal was recorded under.
+			const { eventId } = onTurnRefusal.mock.calls[0][1].refusal;
+			expect(eventId).toBeTruthy();
+			expect(recordOutcome).toHaveBeenCalledExactlyOnceWith(eventId, 'side-stepped');
+		});
+
+		it('ends on its own model when the Refusal model fails', async () => {
+			const pending = start();
+			await finish(1, refusedTurn, 1);
+			await finish(2, '', 1);
+			await finish(3, answer);
+			expect(await pending).toMatchObject({ status: 'completed', stdout: 'Done.' });
+			expect(modelOf(3)).toBe('claude-opus-5-6');
+		});
+
+		it('gives every attempt together the one time budget of the run', async () => {
+			const pending = start({ timeoutMs: 30_000 });
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+			await vi.advanceTimersByTimeAsync(20_000);
+			await finish(1, refusedTurn, 1);
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(2));
+			await vi.advanceTimersByTimeAsync(11_000);
+			mockChild.emit('close', null);
+			expect((await pending).status).toBe('timeout');
+			expect(mockSpawn).toHaveBeenCalledTimes(2);
 		});
 	});
 });

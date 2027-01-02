@@ -54,6 +54,12 @@ the tab > session > provider-default ladder for live tab selections.
 | `useAgentModelEffortOptions` | `(agentId?: string, context?: AgentDiscoveryRequest['context']) => AgentModelEffortOptions` | Returns `models`, `efforts`, `defaultModel`, `defaultEffort`, `loaded`, `modelStatus` and `effortStatus`. Probes both `effort` and `reasoningEffort`, preferring discovered metadata over the alternate key's configured fallback. |
 | `resolveModelEffort`         | `(tab, session, { defaultModel, defaultEffort }) => { model, effort }`                      | Applies tab override > session override > agent default > empty. Do NOT re-derive this ladder inline - it drifts.                                                                                                                  |
 
+For an existing tab, pass the provider and overrides from `projectTabProvider()`
+to discovery and `resolveModelEffort()`. Queue editors project the captured item
+provider. Model discovery passes the SSH host; provider/host changes hide old
+options immediately and discard stale replies. Config/effort APIs remain
+provider-scoped.
+
 The optional context uses the shared `AgentDiscoveryRequest` in
 `src/shared/types.ts`. Memoize it: the hook compares object identity, and a new
 object means a new selection. Existing-agent context uses `kind: 'agent'` with
@@ -728,13 +734,14 @@ One vocabulary (`low | medium | high`) for two independent axes: which model run
 | `TIER_LEVELS`                                | `readonly ['low', 'medium', 'high']`                                     | The vocabulary. Both axes use it.                                                                                                                                               |
 | `asTierLevel(value)`                         | `(unknown) => ModelTier \| undefined`                                    | Narrow an untrusted value to a rung.                                                                                                                                            |
 | `resolveTierModel(toolType, tier)`           | `(ToolType, ModelTier) => string \| undefined`                           | Model for a tier. `undefined` = no mapping, inherit the agent's model **and say so**.                                                                                           |
+| `resolveTierTarget(agent, tier, defaults)`   | `(TierTargetAgent, ModelTier, defaults?) => TierTargetResolution`        | Target and layer (agent, harness default, built-in), or a named refusal. `resolveTierModel` is the built-in layer only.                                                         |
 | `resolveEffortLevel(toolType, level)`        | `(ToolType, EffortLevel) => string \| undefined`                         | Provider effort string for a level. `undefined` = provider has no effort knob.                                                                                                  |
 | `supportsTierSelection(toolType)`            | `(ToolType) => boolean`                                                  | Whether this provider can act on a tier hint at all.                                                                                                                            |
 | `supportsEffortSelection(toolType)`          | `(ToolType) => boolean`                                                  | Whether this provider can act on an effort hint at all.                                                                                                                         |
 | `cheapTurnSettings(toolType)`                | `(ToolType) => { model?: string; effort?: string }`                      | Bottom of both ladders. Used to pin throwaway synopsis turns.                                                                                                                   |
 | `cheapResumeTurnSettings(toolType, current)` | `(ToolType, { model?, effort? }) => { model?: string; effort?: string }` | `cheapTurnSettings` for a turn that resumes its session: keeps `current.model` when the cheap one has a smaller context window, and inherits `current` where no tier is mapped. |
 
-Tier maps ship only where model IDs are stable (`claude-code` permanent aliases, `factory-droid`). Do NOT add one for a provider that discovers its catalogue at runtime (`codex`, `copilot-cli`, `opencode`): a shipped guess rots into naming a model the user cannot run. `undefined` must never become a silent substitution.
+Tier maps ship only where model IDs are stable (`claude-code` permanent aliases, `factory-droid`) or follow a stable family (`codex`: Luna, Sol, Astra, the newest listed member of each, with `staleTierModels('codex', catalog)` warning from the agent detector when a slug drops out of the user's `models_cache.json`; bump the three slugs when a generation lands). Do NOT add one for a provider with no stable families (`copilot-cli`, `opencode`): a shipped guess rots into naming a model the user cannot run. `undefined` must never become a silent substitution. Codex's effort floor is `low`, not `minimal`: current models answer `minimal` with a 400.
 
 `cheapTurnSettings` is safe only because a synopsis is a LEAF - every caller discards the `agentSessionId` it returns. A future caller that adopts that id has to revisit the pin first, or the tab silently continues on the cheap model.
 
@@ -777,6 +784,35 @@ A checked task is stepped over entirely, marker and all. That keeps a half-finis
 
 ---
 
+## A Cappella Encore Flag (`src/shared/acappella/feature-flag.ts` - Both)
+
+The ONE reader of the `encoreFeatures.aCappella` flag. Do NOT hand-roll
+`flags.aCappella === true` at a new call site: the surfaces that gate on it are
+not one system (IPC handlers, the hotkey installation, the WebSocket signaling
+adapter, the transport, the debug-package collector), they each control a real
+resource - a microphone, a global shortcut, a Bonjour advert - and a surface that
+disagrees with the rest leaves one of those running behind a switch the user
+believes is off. Five byte-identical copies had already accumulated.
+
+| Function / Constant              | Signature                   | Purpose                                                                                                                      |
+| -------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `isACappellaEnabled(store)`      | `(EncoreFlagStore) => bool` | True only for the literal `true`. A hand-edited `"true"` or `1` reads as OFF, which is the safe direction for a mic feature. |
+| `requireACappellaEnabled(store)` | `(EncoreFlagStore) => void` | Throw `ACappellaDisabled` unless the flag is on. What a gated IPC handler calls.                                             |
+| `ACAPPELLA_DISABLED_ERROR`       | `'ACappellaDisabled'`       | The stable error string the renderer maps. Not prose - a sentence here would be a wire contract.                             |
+| `EncoreFlagStore`                | `{ get(key, default?) }`    | The narrow store slice this needs, so an electron-store or a plain object both satisfy it.                                   |
+
+**Turning the flag off is a teardown, not just a gate.**
+`shutdownACappellaForDisable()` in `src/main/ipc/handlers/acappella.ts` is what
+`main/index.ts` runs from its `encoreFeatures` watcher: it stops the session,
+drops the audio bridge, disposes the inference pipeline (which is also what lets
+reclaim-disk delete model files on Windows), and calls
+`ACappellaTransport.standDown()` for the advert and the connected phones. It
+deliberately does NOT dispose the transport or the hotkey installation - both are
+built once per process, so tearing them down would mean switching the feature
+back on did nothing until the next restart.
+
+---
+
 ## Synopsis Parsing (`src/shared/synopsis.ts` - Both)
 
 | Function / Constant           | Signature                    | Purpose                                                                                                                            |
@@ -803,19 +839,19 @@ Rendering rule: no surface may display the raw structured output as if it were t
 
 ## History Utilities (`src/shared/history.ts` - Both)
 
-| Function / Constant                  | Signature                                            | Purpose                                                                                                                                                         |
-| ------------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HISTORY_VERSION`                    | `number` (1)                                         | Current history file format version.                                                                                                                            |
-| `MAX_ENTRIES_PER_SESSION`            | `number` (10000)                                     | Default max history entries per session file; the live cap is the `maxLogBuffer` setting.                                                                       |
-| `ORPHANED_SESSION_ID`                | `string` (`'_orphaned'`)                             | Session ID for entries without associated sessions.                                                                                                             |
-| `sanitizeSessionId(sessionId)`       | `(string) => string`                                 | Replace non-safe chars with underscore for filesystem.                                                                                                          |
-| `paginateEntries(entries, options?)` | `<T>(T[], PaginationOptions?) => PaginatedResult<T>` | Apply limit/offset pagination. Default: limit 100, offset 0.                                                                                                    |
-| `sortEntriesByTimestamp(entries)`    | `(HistoryEntry[]) => HistoryEntry[]`                 | Immutable sort by descending timestamp.                                                                                                                         |
-| `ALL_HISTORY_ENTRY_TYPES`            | `readonly HistoryEntryType[]`                        | The ONE list of entry types (`USER`, `AGENT`, `AUTO`, `CUE`), in filter-display order. Iterate it - never re-declare a local copy.                              |
-| `isHistoryEntryType(value)`          | `(unknown) => value is HistoryEntryType`             | Type guard for IPC/CLI/plugin payload validation.                                                                                                               |
-| `visibleHistoryEntryTypes(cueOn)`    | `(boolean) => HistoryEntryType[]`                    | Types a filter UI should offer; drops `CUE` when the Cue Encore Feature is off.                                                                                 |
-| `normalizeHistoryEntryType(entry)`   | `(HistoryEntry) => HistoryEntryType`                 | Re-maps legacy cross-agent consults (`AUTO` + `sourceAgentName`) to `AGENT`.                                                                                    |
-| `normalizeHistoryEntries(entries)`   | `(HistoryEntry[]) => HistoryEntry[]`                 | Batch form of the above; returns the same array when nothing changed. Applied at both read chokepoints (`HistoryManager.getEntries`, CLI `readSessionHistory`). |
+| Function / Constant                        | Signature                                                  | Purpose                                                                                                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HISTORY_VERSION`                          | `number` (1)                                               | Current history file format version.                                                                                                                                    |
+| `MAX_ENTRIES_PER_SESSION`                  | `number` (10000)                                           | Default max history entries per session file; the live cap is the `maxLogBuffer` setting.                                                                               |
+| `ORPHANED_SESSION_ID`                      | `string` (`'_orphaned'`)                                   | Session ID for entries without associated sessions.                                                                                                                     |
+| `sanitizeSessionId(sessionId)`             | `(string) => string`                                       | Replace non-safe chars with underscore for filesystem.                                                                                                                  |
+| `paginateEntries(entries, options?)`       | `<T>(T[], PaginationOptions?) => PaginatedResult<T>`       | Apply limit/offset pagination. Default: limit 100, offset 0.                                                                                                            |
+| `sortEntriesByTimestamp(entries)`          | `(HistoryEntry[]) => HistoryEntry[]`                       | Immutable sort by descending timestamp.                                                                                                                                 |
+| `ALL_HISTORY_ENTRY_TYPES`                  | `readonly HistoryEntryType[]`                              | The ONE list of entry types (`USER`, `AGENT`, `RELAY`, `AUTO`, `CUE`), in filter-display order. Iterate it - never re-declare a local copy.                             |
+| `isHistoryEntryType(value)`                | `(unknown) => value is HistoryEntryType`                   | Type guard for IPC/CLI/plugin payload validation.                                                                                                                       |
+| `visibleHistoryEntryTypes({ cue, relay })` | `({ cue: boolean; relay: boolean }) => HistoryEntryType[]` | Types a filter UI should offer; drops `CUE` when Cue is off and `RELAY` when there is no Relay plugin or entry. In React use `useVisibleHistoryEntryTypes(relayCount)`. |
+| `normalizeHistoryEntryType(entry)`         | `(HistoryEntry) => HistoryEntryType`                       | Re-maps legacy cross-agent consults (`AUTO` + `sourceAgentName`) to `AGENT`.                                                                                            |
+| `normalizeHistoryEntries(entries)`         | `(HistoryEntry[]) => HistoryEntry[]`                       | Batch form of the above; returns the same array when nothing changed. Applied at both read chokepoints (`HistoryManager.getEntries`, CLI `readSessionHistory`).         |
 
 ---
 
@@ -1083,7 +1119,7 @@ the spelled-out platforms.
 | `resolveGaugeTokenStats(stats)`                                                         | Returns the token fields to measure             | Picks the provider occupancy snapshot (`absoluteUsage`) over a turn's summed token spend. Run a stored tab record through it before `calculateContextDisplay`. |
 | `estimateAccumulatedGrowth(currentUsage, outputTokens, cacheReadTokens, contextWindow)` | `(number, number, number, number) => number`    | Conservative growth estimate during tool-heavy turns. Bounded to 1-3% per turn.                                                                                |
 
-### Context Window Precedence (`src/renderer/utils/contextWindowPrecedence.ts`)
+### Context Window Precedence (`src/shared/contextWindowPrecedence.ts`)
 
 **The canonical ranking for "which context window do we divide by".** Any new
 surface that needs the effective window MUST resolve through this rather than
@@ -1218,34 +1254,28 @@ unreadable).
 | `transparentize(color, bg, alpha)`                   | Flatten a tint into an opaque color, for renderers that only accept solid fills (SVG/canvas).                             |
 | `AA_CONTRAST` / `AA_LARGE_CONTRAST`                  | 4.5 (normal text) and 3 (large text) thresholds.                                                                          |
 
-## Commonly-reimplemented functions: formatting, paths, files, and strings
+## Commonly-reimplemented functions: formatting, IDs, pricing, paths, files, and strings
 
-These lines are part of the canonical utilities index verified by `npm run docs:verify` against `docs/agent-guides/CANONICAL-UTILITIES.md`. Keep each entry to one line of symbols and paths.
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md).
 
 #### Formatting, IDs, and pricing
 
 - **Fencing text that may hold a code fence of its own:** `markdownFenceFor(content)` in `src/shared/stringUtils.ts`.
-- **ID generation:** `generateId()` in `src/renderer/utils/ids.ts`, `generateUUID()` in `src/shared/uuid.ts`
 - **Browser relay text chunks:** `chunkBrowserRelayText()` in `src/shared/browserRelay.ts`
 - **Shuffling a list:** `shuffle()`, `shuffleWithSeed(array, seed)` in `src/shared/shuffle.ts`
 - **Cutting a spotlight hole in an overlay:** `getElementRect()`, `getSpotlightClipPath()` in `src/renderer/utils/spotlight.ts`
-- **Format file size:** `formatSize()` in `src/shared/formatters.ts`
-- **Format numbers:** `formatNumber()` (compact), `formatNumberWhole()` (compact, no decimal), `formatCount()` (exact) in `src/shared/formatters.ts`
-- **Format tokens:** `formatTokens()`, `formatTokensCompact()`, `estimateTokenCount()` in `src/shared/formatters.ts`
 - **Model display names:** `formatModelDisplayName()` in `src/renderer/utils/modelFamily.ts`
 - **Truncate prose without splitting a word:** `truncateAtWordBoundary()` in `src/shared/formatters.ts`
+- **Names as a prose list (`A, B and C`):** `formatNameList(names, conjunction?)` in `src/shared/formatters.ts`
 - **A history `summary` from free-form text, and the part of one a row renders:** `historySummaryLine()`, `historySummaryPreview()`, `clampHistoryEntry()` in `src/shared/history.ts`
 - **Searching history entries:** `createHistorySearchMatcher()` in `src/shared/history.ts`
 - **Format elapsed time:** `formatElapsedTimeColon()` in `src/shared/formatters.ts`
-- **Humanized durations:** everything in `src/shared/duration.ts`: `humanizeDuration(ms, opts)` plus its presets (never another `Math.floor(ms / 86400000)` ladder)
 - **Format profiling spans (ms):** `formatDuration()` in `src/shared/performance-metrics.ts` (NOT formatters.ts; perf traces only)
-- **Format relative time:** `formatRelativeTime()` in `src/shared/formatters.ts`
 - **Format a calendar day:** `formatCalendarDay()` in `src/shared/formatters.ts`
 - **How long the app has been up:** `describeAppUptime()` in `src/shared/appUptime.ts`, `getAppStartedAt()` in `src/main/utils/app-uptime.ts`, `useAppStartedAt()` in `src/renderer/hooks/ui/useAppStartedAt.ts`
 - **Local calendar day keys:** `toLocalYmd()`, `parseLocalYmd()`, `addLocalDays()`, `startOfLocalDay()` in `src/shared/localDay.ts`
 - **ISO week keys:** `toLocalIsoWeek()`, `startOfLocalIsoWeek()`, `addLocalIsoWeeks()` in `src/shared/localDay.ts`
 - **Format an hour of day:** `formatHourOfDay()` in `src/shared/formatters.ts`
-- **Format cost:** `formatCost()` in `src/shared/formatters.ts`
 - **Format a large cost compactly:** `formatCostCompact()`, `COMPACT_COST_THRESHOLD_USD` in `src/shared/formatters.ts`
 - **Timestamp for a generated file name:** `fileTimestampSlug(dateOrTimestamp?)` in `src/shared/formatters.ts`
 - **Token pricing and Codex token totals:** `resolveModelPricing()` / `calculateModelCost()` / `priceModelSplits()` in `src/shared/modelPricing.ts`, `withCurrentPrices()` / `repriceableSplits()` in `src/shared/modelUsage.ts`, and `CodexTokenCounts` in `src/shared/codexTokenUsage.ts`
@@ -1256,38 +1286,46 @@ These lines are part of the canonical utilities index verified by `npm run docs:
 
 #### Paths, files, and strings
 
-- **Path utilities:** `truncatePath()`, `getParentDir()`, `truncateCommand()`, `isAbsolutePath()`, `getBasename()`, `joinPath()` in `src/shared/formatters.ts`
 - **Worktree path comparisons:** `normalizeWorktreePath()`, `isPathAtOrUnderRoot()` in `src/shared/worktreePaths.ts`
 - **Empty transcript creation evidence:** `newEmptyTranscript()`, `consumeEmptyTranscriptCreation()` in `src/shared/sessionTranscript.ts`
 - **An untrusted relative path that must stay inside a root:** `normalizeRootRelativePath()`, `isPathInsideRoot()` in `src/shared/pathContainment.ts`
 - **An agent's playbooks file:** `playbooksFilePath(dataDir, agentId)` in `src/shared/playbookFile.ts`
 - **A path from outside that must not reach `.git` (or any name a file system folds):** `hasGitMetadataSegment()`, `foldPathSegment()` in `src/shared/pathContainment.ts`
-- **Whether a path stays inside a root once symlinks resolve (main):** `resolvePathInRealRoot()`, `isPathWithin()`, `foldPathCase()` in `src/main/utils/real-path-containment.ts`; `realpathThroughAncestor()` in `src/shared/pathUtils.ts`
+- **Whether a path stays inside a root once symlinks resolve (main):** `resolvePathInRealRoot()`, `resolveWriteTargetInRoot()`, `isPathWithin()`, `foldPathCase()` in `src/main/utils/real-path-containment.ts`; `realpathThroughAncestor()` in `src/shared/pathUtils.ts`
 - **A performance trace path a caller hands in (Feedback attach, discard):** `checkFeedbackTraceBundle()`, `feedbackTraceBundlePath()`, `recordFeedbackTraceBundle()`, `forgetFeedbackTraceBundle()` in `src/main/profiling/feedback-trace.ts`
 - **Remote worktree aliases:** `resolveWorktreeAliasesRemote()` in `src/main/utils/remote-git.ts`
+- **Safe remote file writes and links:** `writeFileAtomicRemote()`, `createExclusiveRemote()`, `lstatRemote()`, `realpathRemote()`, `readlinkRemote()`, `symlinkRemote()` in `src/main/utils/remote-fs.ts`
+- **Remote native directory names:** `readDirNamesRemote()` in `src/main/utils/remote-fs.ts`
 - **Deleting a worktree folder, and what it would destroy:** `removeWorktree()`, `getWorktreeRemovalStatus()` in `src/main/utils/worktree-removal.ts`; `worktreeRemovalNeedsForce()` in `src/shared/worktreeRemoval.ts`; `checkWorktreeRemoval()` in `src/renderer/services/worktreeRemoval.ts`
 - **Classifying a file by extension:** `getFileCategory()`, `isPreviewableFile()`, `matchesFileCategory()`, `getFileExtension()`, `isHtmlFile()` in `src/shared/fileCategories.ts`
 - **Skill or subagent frontmatter read the way Claude Code reads it:** `lenientFrontmatterFields()` in `src/shared/frontmatterFields.ts`
+- **Whether text content looks binary (a NUL, or many control characters):** `isBinaryContent()` in `src/shared/fileKinds.ts`, beside `isBinaryExtension()`
 - **Opening a caller's local path or `file:` URL with the OS (never launching it):** `openLocalPath()`, `isLaunchableLocalPath()`, `openExternalUrl()` in `src/main/utils/open-local-path.ts`, over `isLaunchableFile()` in `src/shared/fileCategories.ts`
 - **A `file://` URL to a path and back (incl. Windows drives):** `fileUrlToPath(href)`, `pathToFileUrl(path)`, `windowsDrivePathToFileUrl(path)` in `src/renderer/utils/openFileUrl.ts`.
 - **A raw local path as a browser-tab `file://` URL, and what an open-browser request may carry:** `localPathToFileUrl()`, `parseOpenBrowserTabUrl()` in `src/shared/browserTabUrl.ts`
 - **Reading a zip from disk:** `readZipArchive()`, `extractZipTo()`, `isUnsafeZipEntryName()` in `src/main/utils/zip-archive.ts` (never `adm-zip`)
+- **Reading protobuf bytes without a published schema:** `fieldAt()`, `fieldsAt()`, `varintAt()`, `utf8()` in `src/shared/protobufWire.ts`
 - **A file handed back as a marker instead of its bytes (parquet, SQLite):** `createPreviewMarkerCodec()`, `utf8ToHex()`, `hexToUtf8()` in `src/shared/previewMarker.ts`
+- **How many bytes a directory occupies:** `directoryBytes(target)` in `src/main/utils/directory-size.ts`
 - **Parsing a base64 data URL (an image payload):** `parseBase64DataUrl()`, `mediaSubtype()` in `src/shared/dataUrl.ts` (never a `base64,(.+)$` capture)
 - **Guarding a serialized JSON payload before it overwrites a file:** `assertSerializedJsonIsSafe(serialized, target)` in `src/shared/jsonUtils.ts`
+- **Writing a JSON file atomically from synchronous code:** `atomicWriteJsonSync(filePath, value, opts?)` in `src/shared/atomicJsonSync.ts` (the async twin is `atomicWriteJson()` in `src/main/utils/atomic-json-store.ts`)
 - **UTF-8 size of a JSON payload (a message size cap):** `serializedJsonByteLength(value)` in `src/shared/jsonUtils.ts`
 - **Deterministic JSON (same value, same text):** `canonicalJson(value)` in `src/shared/canonicalJson.ts` (never hash or compare `JSON.stringify` output)
 - **Redacting secrets from text you persist or show:** `redactSecrets(text, opts?)`, `passesLuhn()`, `SCREEN_REDACTION_OPTIONS` in `src/shared/redactSecrets.ts`
 - **A terminal screen kept beside a failure message, and an error message shown inline:** `formatFailureScreen()`, `inlineErrorText()`, `withoutFailureScreen()`, `withoutResendAdvice()` in `src/shared/failureScreen.ts`
-- **An Error in a log entry or JSON payload:** `serializeError()`, `toLoggableData()` in `src/shared/serializeError.ts`
 - **An ssh run that never reached the host (exit 255):** `isSshConnectionFailure()`, `describeSshUnreachable()` in `src/shared/sshConnection.ts`
 - **Running a one-shot command on an SSH host:** `execSshCommand()`, `execSshProbe()` in `src/main/utils/ssh-command-builder.ts`; many files: `readManyFilesRemote()` in `src/main/utils/remote-fs.ts`
 - **Telling the user an SSH remote went down:** `noteSshExit()`, `checkSshRemote()`, `noteHostConnection()`, `checkRemoteLink()`, `noteHostedAgentsChanged()` in `src/main/ssh-reachability.ts`
 - **Whether Claude refused a tool call for lack of an approver:** `unapprovedCallFromClaudeEvent()`, `unapprovedCallFromStderrLine()`, `describeUnapprovedToolCalls()` in `src/shared/unapprovedToolCalls.ts`.
-- **Strip ANSI / collapse progress overwrites:** `stripAnsiCodes()`, `processCarriageReturns()` in `src/shared/stringUtils.ts`
+- **Making untrusted text safe to print or show verbatim:** `stripControlCharacters()` in `src/shared/stringUtils.ts` (escapes, CR, C0/C1 controls, bidirectional overrides)
+- **One line of untrusted text, safe to show:** `safeExcerpt()`, `EXCERPT_SCAN_CHARS` in `src/shared/safeExcerpt.ts` (controls and bidi removed, secrets redacted, backticks stripped for data, line breaks marked)
+- **Normalized edit similarity:** `normalizedEditSimilarity()` in `src/shared/stringUtils.ts`
 - **The last N lines of terminal or command output:** `tailLines(content, tail?)`, `MAX_TERMINAL_READ_LINES` in `src/shared/stringUtils.ts`
 - **Showing untrusted text a person must approve (hidden characters marked):** `revealHiddenCharacters()` in `src/shared/stringUtils.ts`
 - **Collapsing runs of whitespace to compare two texts:** `collapseWhitespace()` in `src/shared/stringUtils.ts`
+- **Splitting a filter box's query into words:** `splitFilterTerms()` in `src/shared/stringUtils.ts`
+- **Cutting the middle out of a long text for a small model:** `clipMiddle(text, head, tail)` in `src/shared/stringUtils.ts`
 - **Lines added and removed by a save:** `countLineChanges(before, after)` in `src/shared/lineChanges.ts`
 - **Matching error patterns against an agent's exit output:** `stripJsonEventLines()` in `src/shared/agentErrorPatterns.ts`
 - **Reading what a TUI painted from a raw capture:** `replayTerminalScreen(raw)`, `capturedAlternateScreen(raw)`, `TerminalScreen` (a live stream) in `src/maestro-p/screen-replay.ts`

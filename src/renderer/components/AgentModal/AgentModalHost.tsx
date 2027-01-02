@@ -12,7 +12,7 @@
 import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '../../types';
-import type { AgentModalRecord } from '../../../shared/agentModal';
+import { agentModalNoticeText, type AgentModalRecord } from '../../../shared/agentModal';
 import { useHasOpenModal } from '../../contexts/LayerStackContext';
 import { snapshotAgentModal } from '../../services/agentModals';
 import {
@@ -93,7 +93,7 @@ function WaitingNotice({ modal }: { modal: AgentModalRecord }) {
 			toastId = notifyToast({
 				color: 'theme',
 				title: agentName ? `${agentName} has something to show you` : 'A modal is waiting',
-				message: `${title}. Click to open it.`,
+				message: agentModalNoticeText(title),
 				dismissible: true,
 				showWhenToastsOff: true,
 				// The notice dies with the modal, so a stored copy would open nothing.

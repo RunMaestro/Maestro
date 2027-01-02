@@ -2,16 +2,11 @@
 // Follows the same pattern as tabHelpers: take a Session, return a new Session (immutable).
 // No React hooks, no side effects, no IPC.
 
-import { Session, TerminalTab, ClosedTabEntry, UnifiedTabRef } from '../types';
+import { Session, TerminalTab, UnifiedTabRef } from '../types';
 import { generateId } from './ids';
-import {
-	ensureAgentHasVisibleTab,
-	getNavigableUnifiedTabOrder,
-	insertAfterActiveInUnifiedTabOrder,
-} from './unifiedTabOrderUtils';
-import { focusFieldsForTabRef, terminalTabFocusFields } from './tabHelpers/focusFields';
-import { groupFocusFields } from './tabHelpers/groupFocus';
-import { MAX_CLOSED_TAB_HISTORY } from '../../shared/closedTabHistory';
+import { insertAfterActiveInUnifiedTabOrder } from './unifiedTabOrderUtils';
+import { terminalTabFocusFields } from './tabHelpers/focusFields';
+import { getTerminalSessionId } from '../../shared/terminalScrollback';
 
 /** Maximum number of closed terminal tab entries to expose via the public API (e.g., for UI limits). */
 export const MAX_CLOSED_TERMINAL_TABS = 10;
@@ -126,14 +121,7 @@ export function resolveTerminalTab(
 
 // ─── Session ID Helpers ──────────────────────────────────────────────────────
 
-/**
- * Get the composite terminal session ID that identifies a specific terminal tab within a Maestro session.
- * Format: "{sessionId}-terminal-{tabId}"
- * Distinguishes terminal sessions from AI sessions ("{sessionId}-ai-{tabId}").
- */
-export function getTerminalSessionId(sessionId: string, tabId: string): string {
-	return `${sessionId}-terminal-${tabId}`;
-}
+export { getTerminalSessionId } from '../../shared/terminalScrollback';
 
 /**
  * Every terminal session ID whose saved scrollback is still wanted: open
@@ -263,102 +251,6 @@ export function addTerminalTab(
 }
 
 /**
- * Close a terminal tab and add it to the unified closed tab history (for Cmd+Shift+T undo).
- * When closing the last terminal tab, switches inputMode back to 'ai'.
- * Closing the agent's last visible tab lands on a fresh AI chat
- * (see ensureAgentHasVisibleTab).
- * When closing the active terminal tab, selects the adjacent tab to the left (or right if at index 0).
- *
- * @param session - The Maestro session containing the terminal tab
- * @param tabId - The ID of the terminal tab to close
- * @returns New session with the tab removed
- */
-export function closeTerminalTab(session: Session, tabId: string): Session {
-	const terminalTabs = session.terminalTabs || [];
-
-	const tabToClose = terminalTabs.find((tab) => tab.id === tabId);
-	if (!tabToClose) {
-		return session;
-	}
-
-	const tabIndex = terminalTabs.findIndex((tab) => tab.id === tabId);
-	const unifiedOrder = session.unifiedTabOrder || [];
-	const unifiedIndex = unifiedOrder.findIndex((ref) => ref.type === 'terminal' && ref.id === tabId);
-
-	// Build the closed tab entry for unified history
-	const closedTabEntry: ClosedTabEntry = {
-		type: 'terminal',
-		tab: { ...tabToClose },
-		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : unifiedOrder.length,
-		closedAt: Date.now(),
-	};
-
-	// Remove from terminalTabs and unifiedTabOrder
-	const updatedTerminalTabs = terminalTabs.filter((tab) => tab.id !== tabId);
-	const updatedUnifiedTabOrder = unifiedOrder.filter(
-		(ref) => !(ref.type === 'terminal' && ref.id === tabId)
-	);
-
-	// Select adjacent tab using unifiedTabOrder when closing the active tab.
-	// This respects visual tab order across all tab types (AI, file, terminal).
-	let fallbackRef: UnifiedTabRef | null = null;
-	let newActiveTerminalTabId = session.activeTerminalTabId;
-	if (session.activeTerminalTabId === tabId) {
-		// The neighbor to activate comes from the NAVIGABLE order (what the tab strip
-		// renders), while `unifiedIndex` above stays in stored-order coordinates so a
-		// reopen lands back in the same slot. Handing focus to a hidden ref would show
-		// a conversation with no chip to click back from.
-		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
-		const navigableIndex = getNavigableUnifiedTabOrder(session, unifiedOrder).findIndex(
-			(ref) => ref.type === 'terminal' && ref.id === tabId
-		);
-		if (navigableRemaining.length > 0 && navigableIndex !== -1) {
-			const fallbackIndex = Math.max(0, navigableIndex - 1);
-			fallbackRef = navigableRemaining[Math.min(fallbackIndex, navigableRemaining.length - 1)];
-		} else {
-			// unifiedTabOrder out of sync - fall back to terminalTabs position
-			const newIndex = Math.max(0, tabIndex - 1);
-			newActiveTerminalTabId = updatedTerminalTabs[newIndex]?.id ?? null;
-		}
-	}
-
-	// Prepend to unified closed history, capped at MAX_CLOSED_TAB_HISTORY
-	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
-		0,
-		MAX_CLOSED_TAB_HISTORY
-	);
-
-	const baseSession = {
-		...session,
-		terminalTabs: updatedTerminalTabs,
-		unifiedTabOrder: updatedUnifiedTabOrder,
-		unifiedClosedTabHistory: updatedUnifiedHistory,
-	};
-
-	if (fallbackRef) {
-		if (fallbackRef.type === 'group') {
-			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
-			if (group) {
-				return { ...baseSession, ...groupFocusFields(group) };
-			}
-			// Stale group ref: fall through to no-fallback branch below.
-		} else {
-			return { ...baseSession, ...focusFieldsForTabRef(fallbackRef) };
-		}
-	}
-
-	// No fallback ref (unifiedTabOrder out of sync, stale group ref, or no tabs left). Every
-	// branch above names a surviving tab, so only this one can leave the
-	// strip empty.
-	const newInputMode = updatedTerminalTabs.length === 0 ? 'ai' : session.inputMode;
-	return ensureAgentHasVisibleTab({
-		...baseSession,
-		activeTerminalTabId: newActiveTerminalTabId === tabId ? null : newActiveTerminalTabId,
-		inputMode: newInputMode,
-	});
-}
-
-/**
  * Set the active terminal tab for a session.
  * Clears activeFileTabId so that the terminal view takes focus (only one non-AI tab active at a time).
  *
@@ -376,6 +268,7 @@ export function selectTerminalTab(session: Session, tabId: string): Session {
 		activeTerminalTabId: tabId,
 		activeFileTabId: null,
 		activeBrowserTabId: null,
+		activeSketchTabId: null,
 		// Selecting a standalone terminal tab leaves any active tiled group.
 		activeGroupId: null,
 	};
@@ -499,7 +392,12 @@ export function restartTerminalTab(session: Session, tabId: string): Session {
 		},
 		{
 			requireMatch: true,
-			sessionPatch: { activeTerminalTabId: tabId, activeFileTabId: null, activeBrowserTabId: null },
+			sessionPatch: {
+				activeTerminalTabId: tabId,
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeSketchTabId: null,
+			},
 		}
 	);
 }

@@ -3496,7 +3496,7 @@ export class CuePolicyService {
 	}
 
 	/**
-	 * Approve a quarantined SusFactor block scoped to `(subscriptionId, contentHash)`.
+	 * Approve a quarantined event (either detector) scoped to `(subscriptionId, contentHash)`.
 	 *
 	 * Backed by a `'once'` `cue.risk.susfactor-bypass` waiver receipt in
 	 * `policy-receipts.sqlite` + a `'susfactor_allowed'` audit entry, stamped onto
@@ -3509,13 +3509,13 @@ export class CuePolicyService {
 		if (request.actorSurface === 'web-desktop') {
 			throw new CuePolicyError(
 				'CUE_REMOTE_ACTOR_FORBIDDEN',
-				'Allowing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
+				'Allowing a quarantined event is restricted to Desktop and local maestro-cli.'
 			);
 		}
 
 		const existing = getDbSusFactorBlock(request.subscriptionId, request.contentHash);
 		if (!existing) {
-			return { ok: false, error: 'Quarantined SusFactor block was not found.' };
+			return { ok: false, error: 'The quarantined event was not found.' };
 		}
 
 		const dispatcher = request.dispatchBlockedEvent ?? this.dispatchBlockedEvent;
@@ -3523,8 +3523,7 @@ export class CuePolicyService {
 			return {
 				ok: false,
 				dispatched: false,
-				error:
-					'Cannot dispatch quarantined SusFactor event: no live event dispatcher is installed.',
+				error: 'Cannot dispatch the quarantined event: no live event dispatcher is installed.',
 			};
 		}
 
@@ -3551,7 +3550,7 @@ export class CuePolicyService {
 				policyReceiptId: waiver.receiptId,
 				waiverId: waiver.waiverId,
 				dispatched: false,
-				error: 'Failed to update quarantined SusFactor block record.',
+				error: 'Failed to update the quarantined event record.',
 			};
 		}
 
@@ -3562,12 +3561,12 @@ export class CuePolicyService {
 			try {
 				dispatched = Boolean(await dispatcher(updated, this));
 				if (!dispatched) {
-					dispatchError = 'SusFactor event could not be dispatched by the live Cue engine.';
+					dispatchError = 'The event could not be dispatched by the live Cue engine.';
 				}
 			} catch (err) {
 				dispatched = false;
 				dispatchError =
-					err instanceof Error ? err.message : 'SusFactor event dispatch failed unexpectedly.';
+					err instanceof Error ? err.message : 'The event dispatch failed unexpectedly.';
 			}
 		}
 
@@ -3597,7 +3596,7 @@ export class CuePolicyService {
 				policyReceiptId: waiver.receiptId,
 				waiverId: waiver.waiverId,
 				dispatched: false,
-				error: dispatchError ?? 'SusFactor event dispatch failed.',
+				error: dispatchError ?? 'The event dispatch failed.',
 			};
 		}
 
@@ -3611,7 +3610,7 @@ export class CuePolicyService {
 	}
 
 	/**
-	 * Permanently dismiss a quarantined SusFactor block scoped to
+	 * Permanently dismiss a quarantined event (either detector) scoped to
 	 * `(subscriptionId, contentHash)` without dispatching it, recording a
 	 * `'susfactor_dismissed'` audit receipt.
 	 */
@@ -3621,7 +3620,7 @@ export class CuePolicyService {
 		if (request.actorSurface === 'web-desktop') {
 			throw new CuePolicyError(
 				'CUE_REMOTE_ACTOR_FORBIDDEN',
-				'Dismissing a quarantined SusFactor block is restricted to Desktop and local maestro-cli.'
+				'Dismissing a quarantined event is restricted to Desktop and local maestro-cli.'
 			);
 		}
 

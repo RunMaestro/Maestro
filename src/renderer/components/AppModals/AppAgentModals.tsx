@@ -4,6 +4,7 @@ import { LazyBoundary } from '../LazyBoundary';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
 import { selectActiveSession, selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { resolveErrorProvider } from '../../utils/providerTabSessions';
 import { notifyToast } from '../../stores/notificationStore';
 import type {
 	Theme,
@@ -55,6 +56,7 @@ const LeaderboardRegistrationModal = lazy(() =>
 import { useSettingsStore } from '../../stores/settingsStore';
 import { lastCommandOfFailedTurn } from '../../utils/agentErrorReport';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
 
 // Re-export types used by consumers
 export type { RecoveryAction, MergeOptions, SendToAgentOptions };
@@ -222,6 +224,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// may be on a different account of the same provider.
 	const reauthSession = reauthOutage
 		? (reauthData?.host ??
+			reauthOutage.host ??
 			reauthOutage.blocked[0]?.hostAgent ??
 			sessions.find((s) => s.id === reauthOutage.blocked[0]?.sessionId))
 		: undefined;
@@ -238,7 +241,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 		: undefined;
 	const handleProviderInstallRetry = useCallback(async () => {
 		if (!providerInstallData) return;
-		const { sessionId, tabId } = providerInstallData;
+		const { sessionId, tabId, agentId: failedAgentId } = providerInstallData;
 		closeReauthModal('providerInstall');
 		const initialSession = selectSessionById(sessionId)(useSessionStore.getState());
 		if (!initialSession) {
@@ -252,7 +255,11 @@ export const AppAgentModals = memo(function AppAgentModals({
 		}
 		// Refresh agent detection so a cached "not found" result does not survive
 		// into the retried spawn.
-		await window.maestro?.agents?.reprobe?.(initialSession.toolType)?.catch(() => undefined);
+		const failedTab = tabId ? initialSession.aiTabs?.find((t) => t.id === tabId) : undefined;
+		const reprobeTarget =
+			failedAgentId ??
+			resolveErrorProvider(failedTab, initialSession, initialSession.agentError ?? undefined);
+		await window.maestro?.agents?.reprobe?.(reprobeTarget)?.catch(() => undefined);
 		// Re-read live session/tab state after the await: the user may have closed
 		// the agent or tab while reprobe was running.
 		const liveSession = selectSessionById(sessionId)(useSessionStore.getState());
@@ -302,13 +309,9 @@ export const AppAgentModals = memo(function AppAgentModals({
 					<AgentErrorModal
 						theme={theme}
 						error={effectiveAgentError}
-						agentName={
-							errorSession
-								? errorSession.toolType === 'claude-code'
-									? 'Claude Code'
-									: errorSession.toolType
-								: undefined
-						}
+						agentName={getAgentDisplayName(
+							effectiveAgentError.agentId || errorSession?.toolType || ''
+						)}
 						sessionName={errorSession?.name}
 						recoveryActions={recoveryActions}
 						onDismiss={onDismissAgentError}
@@ -323,9 +326,10 @@ export const AppAgentModals = memo(function AppAgentModals({
 			{reauthOutage && reauthSession && (
 				<LazyBoundary>
 					<ReauthModal
-						// The login, its shell and its sign-in check belong to one agent. When
-						// that agent switches accounts, the next blocked one starts over.
-						key={reauthSession.id}
+						// The login, its shell and its sign-in check belong to one agent on one
+						// provider login. When that agent switches accounts, the next blocked
+						// one starts over; so does a tab's login on another provider.
+						key={`${reauthOutage.providerKey}:${reauthSession.id}`}
 						theme={theme}
 						outage={reauthOutage}
 						session={reauthSession}
@@ -341,6 +345,8 @@ export const AppAgentModals = memo(function AppAgentModals({
 					<ProviderInstallModal
 						theme={theme}
 						session={providerInstallSession}
+						agentId={providerInstallData.agentId}
+						tabId={providerInstallData.tabId}
 						reason={providerInstallData.reason}
 						onClose={() => closeReauthModal('providerInstall')}
 						onRetry={handleProviderInstallRetry}

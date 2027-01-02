@@ -36,13 +36,13 @@ The `MAESTRO_SESSION_RESUMED` variable is automatically set to `1` when resuming
 
 ## Switching Providers with Memory and Session Carry
 
-Memory and session conversion is available as a preview between **Claude Code 2.1.296 or newer** and **Codex 0.162.1 or newer**, in both directions, and between each of them and **Grok 1.0.70**, in both directions. A Claude Code or Codex version above the minimum that has not been tested shows an `untested-version` warning that names the installed and tested versions. Grok accepts only the exact version listed. Unreadable versions, older versions, any other Grok version and providers without a converter are blocked by preflight. See [Switching Providers](/multi-provider#switching-providers) for the version table.
+Memory and session conversion is available as a preview between **Claude Code**, **Codex**, **OpenCode** and **Grok**, in every direction, and from **Antigravity** to each of them. Antigravity cannot import a conversation, so a tab that moves to it carries its transcript as text. See [Switching Providers](/multi-provider#switching-providers) for the accepted and tested versions and the three limitation severities. A version above the minimum that is not in the tested list shows an `untested-version` warning; Grok accepts only the exact version listed. Unreadable or older versions and providers without a converter are blocked by preflight.
 
-Live checks on Claude Code 2.1.358 and Codex 0.180.0 verified native conversation recall in both directions, including a message added after switching, and carried project memory. Every direction remains unverified overall: skill execution, subagent invocation, arbitrary tool/image payloads, and repeated incremental synchronization are not certified. Preflight still checks the actual history and resources, and blocking content limitations prevent conversion on any version.
+Every direction is unverified: each plan carries an `unverified-native-resume` warning. Live checks on Claude Code 2.1.358 and Codex 0.180.0 verified native conversation recall in both directions, including a message added after switching, and carried project memory; skill execution, subagent invocation, arbitrary tool/image payloads, and repeated incremental synchronization are not certified. Tested versions describe schema coverage, not native certification. Preflight still checks the actual history and resources, and blocking content limitations prevent conversion on any version.
 
 In **Edit Agent → Provider**, destinations with a converter from the agent's current provider have a **Carry Over** pill at the right of the provider list. The hint below the selector uses the same pill. It identifies a declared adapter; Maestro still checks the installed versions and conversation contents before allowing the switch.
 
-Conversion is opt-in. Select the destination and check **Convert memory and session history** to read the conversion plan and see any listed limitations, then click **Save Changes**; saving accepts them. Translation runs as part of saving. Leave the box unchecked for a plain switch: tabs keep their transcripts and start fresh conversations on the new provider. When a plan is blocked or the conversion fails, a notice says so and **Save Changes** switches providers without converting. It carries project memory and session history while preserving tabs, drafts, queued messages and file previews. Additional user-level resources, such as skills, must be selected explicitly; account-global knowledge is excluded.
+Conversion is opt-in. Select the destination and check **Convert memory and session history** to read the conversion plan and see any listed limitations. When the plan lists warnings, check **Allow experimental carry-over** beside **Save Changes**, then save to apply the translation. Leave the conversion box unchecked for a plain switch: tabs keep their transcripts and start fresh conversations on the new provider. When preflight is blocked or fails, a notice says so and **Save Changes** switches providers without converting. A conversion carries project memory and session history while preserving tabs, drafts, queued messages and file previews. Additional user-level resources, such as skills, must be selected explicitly through the CLI; account-global knowledge is excluded.
 
 A spinner shows when Maestro is reading history, waiting for the current turn, translating, or finishing the switch. The status follows the current migration operation. There is no percentage bar because completion units are not measured. A failed conversion reports the error and retains the source provider.
 
@@ -54,7 +54,7 @@ maestro-cli update-agent <agent-id> --provider codex --migration-plan <plan-id> 
 maestro-cli update-agent <agent-id> --migration status --migration-plan <plan-id> --json
 ```
 
-Switch back with `--provider claude-code --convert`. The second command accepts conversion warnings; it does not bypass a blocked plan. `--provider` without `--convert` (or any translation option, which implies it) is a plain switch with no conversion.
+Switch back with `--provider claude-code --convert`. The second command accepts conversion warnings (`--force` is an alias for `--accept-translation-limitations`); it does not bypass a blocked plan. `--provider` without `--convert` (or any translation option, which implies it) is a plain switch with no conversion.
 
 `--dry-run` returns the reviewed operation ID as `plan.id`. Passing it with `--migration-plan` rechecks the source and scope before applying; changed evidence requires a fresh plan. `--migration recover` and `--migration rollback` can also address an operation by ID. Failure or a deferred switch exits nonzero; a command-node pipeline must inspect the reported state rather than treating an accepted request as completed translation.
 
@@ -110,7 +110,7 @@ Some provider CLIs ask whether you trust a folder before they work in it. In a f
 | Model selection    | ❌ Configured via Anthropic account                                            |
 | Context operations | ✅ Merge, export, and transfer                                                 |
 | Thinking display   | ✅ Streaming assistant messages                                                |
-| Mid-turn input     | ❌ Batch mode only ([details](#mid-turn-input))                                |
+| Mid-turn input     | ❌ Batch mode only (see the notes below)                                       |
 
 **Notes**:
 

@@ -214,7 +214,7 @@ describe('verify-docs-paths', () => {
 	});
 
 	// The per-line cap never bounded the whole file: every new entry passed on
-	// its own while CLAUDE.md grew past the 150k characters Claude Code loads.
+	// its own while CLAUDE.md grew to almost half of every session's start.
 	it('reports a CLAUDE.md over its size budget', () => {
 		write([INDEX_LINE], [CANON_LINE]);
 		const doc = indexDoc([INDEX_LINE]);
@@ -222,7 +222,7 @@ describe('verify-docs-paths', () => {
 
 		expect(verifyDocs(sandbox).findings).toEqual([
 			`SIZE: ${INDEX_DOC} is ${MAX_INDEX_DOC_CHARS + 1} chars (max ${MAX_INDEX_DOC_CHARS}). ` +
-				`Move one domain's index lines into its guide and add the guide to SPILL_DOCS.`,
+				`Move index lines into the guide of their domain (SPILL_DOCS).`,
 		]);
 	});
 

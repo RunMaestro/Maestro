@@ -60,6 +60,7 @@ import {
 } from '../../shared/cue/readiness';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { humanizeDuration } from '../../shared/duration';
+import { ExitCode } from '../exit-codes';
 import {
 	enforceConfigPolicyWithInlineFlags,
 	type InlineCuePolicyOptions,
@@ -589,7 +590,7 @@ export async function cueEngineStop(options: CueEngineStopOptions = {}): Promise
 		if (options.json)
 			console.log(JSON.stringify({ stopped: false, reason: 'desktop-owned', pid: lock.pid }));
 		else console.error(`[Cue] ${message}`);
-		process.exitCode = 1;
+		process.exitCode = ExitCode.GeneralError;
 		return;
 	}
 
@@ -614,7 +615,7 @@ export async function cueEngineStop(options: CueEngineStopOptions = {}): Promise
 		const message = `Could not signal pid ${lock.pid}: ${err instanceof Error ? err.message : String(err)}`;
 		if (options.json) console.log(JSON.stringify({ stopped: false, reason: 'signal-failed' }));
 		else console.error(`[Cue] ${message}`);
-		process.exitCode = 1;
+		process.exitCode = ExitCode.GeneralError;
 		return;
 	}
 
@@ -634,7 +635,7 @@ export async function cueEngineStop(options: CueEngineStopOptions = {}): Promise
 	if (options.json)
 		console.log(JSON.stringify({ stopped: false, reason: 'timeout', pid: lock.pid }));
 	else console.warn(`[Cue] ${message}`);
-	process.exitCode = 1;
+	process.exitCode = ExitCode.GeneralError;
 }
 
 interface CueEngineStatusPayload {

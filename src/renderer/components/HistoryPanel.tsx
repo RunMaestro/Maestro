@@ -1,3 +1,7 @@
+import {
+	resolveHistorySession,
+	type TranslatableSession,
+} from '../../shared/maestro-lib/translation/session';
 import React, {
 	useState,
 	useEffect,
@@ -20,6 +24,7 @@ import { HistoryHelpModal } from './HistoryHelpModal';
 import { useHistoryPagination } from '../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../hooks/history/useHistoryPagination';
 import { useExpandedCueGroups } from '../hooks/history/useExpandedCueGroups';
+import { useVisibleHistoryEntryTypes } from '../hooks/history/useVisibleHistoryEntryTypes';
 import {
 	ActivityGraph,
 	HistoryEntryItem,
@@ -54,8 +59,14 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { logger } from '../utils/logger';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../constants/rightPanel';
-import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../shared/history';
+import { readableTextOn } from '../../shared/colorContrast';
+import { createHistorySearchMatcher } from '../../shared/history';
+import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
 import { EscCloseButton } from './ui/EscCloseButton';
+import { SemanticMatchLine, SemanticSearchRow } from './SemanticSearch';
+import { useSemanticSearch, useSemanticSearchReady } from '../hooks/localModels';
+import type { EmbeddingSourceType } from '../../shared/local-models/embedding-index';
+import type { WorkSearchHit } from '../../shared/local-models/work-search';
 
 /** The fields of the agent a History panel shows. A mirrored agent passes a view, never a `Session`. */
 export type HistoryPanelAgent = Pick<
@@ -95,6 +106,22 @@ export interface HistoryPanelHandle {
 const MAX_SCROLL_POSITION_CACHE_ENTRIES = 200;
 const scrollPositionCache = new Map<string, number>();
 
+/** What the panel's semantic mode searches: this agent's History and nothing else. */
+const HISTORY_SEMANTIC_SOURCES: readonly EmbeddingSourceType[] = ['history'];
+
+/** Most entries a semantic search lists. Past this a match is too loose to be useful. */
+const HISTORY_SEMANTIC_LIMIT = 30;
+
+/** Lines of matched text shown inside a semantic hit's card. */
+const SEMANTIC_MATCH_LINES = 3;
+
+/**
+ * Height the match line adds to a row's estimate: its clamped lines plus the
+ * gap above them. An upper bound, like the row estimate itself, so measuring
+ * only ever shrinks a row.
+ */
+const SEMANTIC_MATCH_LINE_HEIGHT = SEMANTIC_MATCH_LINES * 20 + 8;
+
 function setCachedScrollPosition(sessionId: string, scrollTop: number): void {
 	if (scrollPositionCache.has(sessionId)) {
 		scrollPositionCache.delete(sessionId);
@@ -131,7 +158,8 @@ export const HistoryPanel = React.memo(
 		const shortcuts = useSettingsStore((s) => s.shortcuts);
 		const rightPanelWidth = useSettingsStore((s) => s.rightPanelWidth);
 		const compact = rightPanelWidth < RIGHT_PANEL_COMPACT_THRESHOLD;
-		const visibleTypes: HistoryEntryType[] = visibleHistoryEntryTypes(maestroCueEnabled);
+		const [relayCount, setRelayCount] = useState<number | undefined>(undefined);
+		const visibleTypes = useVisibleHistoryEntryTypes(relayCount);
 
 		// History source-type filters (USER/AUTO/CUE) are persisted per-agent so
 		// each agent keeps its own selection across switches and app restarts.
@@ -149,6 +177,19 @@ export const HistoryPanel = React.memo(
 		// skipped, since useState already initialized from the right key).
 		const activeFiltersAgentIdRef = useRef(session.id);
 		const [detailModalEntry, setDetailModalEntry] = useState<HistoryEntry | null>(null);
+		const detailProvider = useMemo(() => {
+			if (detailModalEntry?.provider) return detailModalEntry.provider;
+			if (!detailModalEntry?.agentSessionId) return undefined;
+			// A Federation peer's mirrored agent carries no local tabs to resolve against.
+			const local = session as HistoryPanelAgent & Partial<TranslatableSession>;
+			if (!local.aiTabs) return undefined;
+			try {
+				return resolveHistorySession(local as TranslatableSession, detailModalEntry.agentSessionId)
+					.provider;
+			} catch {
+				return undefined;
+			}
+		}, [detailModalEntry, session]);
 		const [searchFilter, setSearchFilter] = useState('');
 		// Whether a text search is running at all - deliberately a BOOLEAN and
 		// not the search text, because it feeds `loadPage`'s identity (see
@@ -156,6 +197,14 @@ export const HistoryPanel = React.memo(
 		// window on every keystroke; keying on "is there a term" resets it once
 		// when the user starts typing and once when they clear the box.
 		const isSearching = searchFilter.length > 0;
+		// Semantic mode: the filter box searches this agent's History by MEANING
+		// (the embedding index, in main) instead of matching text in the loaded
+		// window. The toggle is drawn only while the Semantic search task would
+		// answer, and the mode is live only while it is: a source that went away
+		// drops the panel back to text filtering rather than leaving it in a mode
+		// that can only refuse.
+		const semanticReady = useSemanticSearchReady();
+		const [semanticMode, setSemanticMode] = useState(false);
 		// Source/host filter - null means "All Sources". When set, both the
 		// entry list and the activity graph narrow to entries from that host.
 		const [selectedHost, setSelectedHost] = useState<string | null>(null);
@@ -186,6 +235,35 @@ export const HistoryPanel = React.memo(
 		const [graphHostCounts, setGraphHostCounts] = useState<Record<string, number> | undefined>(
 			undefined
 		);
+
+		const semanticActive = semanticMode && semanticReady && searchFilterOpen;
+		const semantic = useSemanticSearch({
+			query: searchFilter,
+			enabled: semanticActive,
+			sourceTypes: HISTORY_SEMANTIC_SOURCES,
+			agentId: session.id,
+			limit: HISTORY_SEMANTIC_LIMIT,
+			includeEntries: true,
+		});
+		// Entries deleted from the detail view while a semantic result list is up.
+		// The list is a snapshot of one search, so a deleted entry would otherwise
+		// stay on screen until the query changed.
+		const [deletedSemanticIds, setDeletedSemanticIds] = useState<ReadonlySet<string>>(
+			() => new Set()
+		);
+		// The hits as History entries, best match first, and each entry's hit for
+		// the score and snippet drawn inside its card.
+		const { semanticEntries, semanticHitById } = useMemo(() => {
+			const entries: HistoryEntry[] = [];
+			const byId = new Map<string, WorkSearchHit>();
+			for (const hit of semantic.hits) {
+				const entry = hit.history?.entry;
+				if (!entry || deletedSemanticIds.has(entry.id) || byId.has(entry.id)) continue;
+				entries.push(entry);
+				byId.set(entry.id, hit);
+			}
+			return { semanticEntries: entries, semanticHitById: byId };
+		}, [semantic.hits, deletedSemanticIds]);
 
 		const listRef = useRef<HTMLDivElement>(null);
 		const searchInputRef = useRef<HTMLInputElement>(null);
@@ -349,11 +427,13 @@ export const HistoryPanel = React.memo(
 				setGraphBuckets(data.buckets);
 				setGraphRange({ start: data.earliestTimestamp, end: data.latestTimestamp });
 				setGraphHostCounts(data.hostCounts);
+				setRelayCount(data.relayCount);
 			} catch (error) {
 				logger.error('Failed to load history graph data:', undefined, error);
 				setGraphBuckets(undefined);
 				setGraphRange(undefined);
 				setGraphHostCounts(undefined);
+				setRelayCount(undefined);
 			}
 		}, [historySource, graphLookbackHours]);
 
@@ -415,9 +495,13 @@ export const HistoryPanel = React.memo(
 		// now server-side (part of the page loader), so it doesn't appear
 		// here - entries arriving from the IPC are already inside the
 		// window. Type + search + host all stay client-side over loaded pages.
+		//
+		// In semantic mode the list is the search's hits instead of the loaded
+		// window, in score order. The type, host and sender filters still apply;
+		// the text match does not, since the hits were already chosen by meaning.
 		const searchMatcher = useMemo(() => createHistorySearchMatcher(searchFilter), [searchFilter]);
 		const allFilteredEntries = useMemo(() => {
-			return historyEntries.filter((entry) => {
+			return (semanticActive ? semanticEntries : historyEntries).filter((entry) => {
 				if (!entry || !entry.type) return false;
 				if (!activeFilters.has(entry.type)) return false;
 
@@ -431,11 +515,19 @@ export const HistoryPanel = React.memo(
 					if (entryUser !== selectedUser) return false;
 				}
 
-				if (searchMatcher && !searchMatcher(entry)) return false;
+				if (!semanticActive && searchMatcher && !searchMatcher(entry)) return false;
 
 				return true;
 			});
-		}, [historyEntries, activeFilters, searchMatcher, selectedHost, selectedUser]);
+		}, [
+			historyEntries,
+			semanticEntries,
+			semanticActive,
+			activeFilters,
+			searchMatcher,
+			selectedHost,
+			selectedUser,
+		]);
 
 		// Is the user hiding at least one entry type right now? The type filter
 		// runs SERVER-side (see `loadPage`), so `totalCount` is already net of
@@ -566,6 +658,8 @@ export const HistoryPanel = React.memo(
 				const opts: ResumeSessionOptions = {
 					targetSessionId,
 					nativeSessionBinding: entry.nativeSessionBinding,
+					// The provider that recorded the entry owns its native session.
+					...(entry.provider ? { provider: entry.provider } : {}),
 					canResume: isCurrent,
 				};
 				let resumed = hostedReopen !== undefined;
@@ -626,6 +720,14 @@ export const HistoryPanel = React.memo(
 			[session.id]
 		);
 
+		// A semantic hit draws its matched text inside its card; reserve that
+		// height in the estimate so measuring only ever shrinks the row.
+		const semanticExtraRowHeight = useCallback(
+			(entry: HistoryEntry) =>
+				semanticActive && semanticHitById.has(entry.id) ? SEMANTIC_MATCH_LINE_HEIGHT : 0,
+			[semanticActive, semanticHitById]
+		);
+
 		const {
 			virtualizer,
 			selectedIndex,
@@ -650,6 +752,10 @@ export const HistoryPanel = React.memo(
 			maestroCueEnabled,
 			setActiveFilters,
 			refreshGraphData,
+			extraRowHeight: semanticExtraRowHeight,
+			// Semantic mode lists a short set of hits: paging older history on
+			// scroll would load entries nobody is looking at.
+			pauseOlderPageLoads: semanticActive,
 		});
 
 		// Subscribe to real-time history entry additions. Entries are only
@@ -719,7 +825,14 @@ export const HistoryPanel = React.memo(
 			if (listRef.current) {
 				listRef.current.scrollTop = 0;
 			}
-		}, [activeFilters, searchFilter, graphLookbackHours, setSelectedIndex, setGraphViewportRange]);
+		}, [
+			activeFilters,
+			searchFilter,
+			graphLookbackHours,
+			semanticActive,
+			setSelectedIndex,
+			setGraphViewportRange,
+		]);
 
 		// Keyboard navigation handler - combines hook handler with custom Escape/Cmd+F logic
 		const handleKeyDown = useCallback(
@@ -777,6 +890,7 @@ export const HistoryPanel = React.memo(
 					const success = await historySource.remove(entryId);
 					if (success) {
 						mutateEntries((prev) => prev.filter((entry) => entry.id !== entryId));
+						setDeletedSemanticIds((prev) => new Set(prev).add(entryId));
 						setSelectedIndex(-1);
 					}
 				} catch (error) {
@@ -793,12 +907,23 @@ export const HistoryPanel = React.memo(
 					{/* Search Filter - above buttons when open */}
 					{searchFilterOpen && (
 						<div>
-							<div className="relative">
+							<SemanticSearchRow
+								theme={theme}
+								ready={semanticReady}
+								active={semanticMode}
+								onToggle={() => {
+									setSemanticMode((prev) => !prev);
+									searchInputRef.current?.focus();
+								}}
+								testId="history-semantic-toggle"
+							>
 								<input
 									ref={searchInputRef}
 									autoFocus
 									type="text"
-									placeholder="Filter history..."
+									placeholder={
+										semanticActive ? 'Search history by meaning...' : 'Filter history...'
+									}
 									value={searchFilter}
 									onChange={(e) => setSearchFilter(e.target.value)}
 									onKeyDown={(e) => {
@@ -814,9 +939,19 @@ export const HistoryPanel = React.memo(
 											if (filteredEntries.length > 0) {
 												setSelectedIndex(0);
 											}
+										} else if (
+											e.key === 'Enter' &&
+											semanticActive &&
+											!semantic.loading &&
+											filteredEntries.length > 0
+										) {
+											// A semantic list is ranked, so Enter from the box opens
+											// the best match without a trip through the list.
+											e.preventDefault();
+											openDetailModal(filteredEntries[0], 0);
 										}
 									}}
-									className="w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
+									className="block w-full pl-3 pr-14 py-2 rounded border bg-transparent outline-none text-sm"
 									style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
 								/>
 								<EscCloseButton
@@ -829,10 +964,15 @@ export const HistoryPanel = React.memo(
 										listRef.current?.focus();
 									}}
 								/>
-							</div>
+							</SemanticSearchRow>
 							{searchFilter && (
 								<div className="text-2xs mt-1 text-right" style={{ color: theme.colors.textDim }}>
-									{allFilteredEntries.length} result{allFilteredEntries.length !== 1 ? 's' : ''}
+									{semanticActive && semantic.loading
+										? 'Searching...'
+										: `${allFilteredEntries.length} result${allFilteredEntries.length !== 1 ? 's' : ''}`}
+									{semanticActive && semantic.indexNote && (
+										<span style={{ color: theme.colors.warning }}> · {semantic.indexNote}</span>
+									)}
 								</div>
 							)}
 						</div>
@@ -930,10 +1070,24 @@ export const HistoryPanel = React.memo(
 					onScroll={handleScroll}
 				>
 					{isLoading ? (
-						<div className="text-center py-8 text-xs opacity-50">Loading history...</div>
+						<div className="text-center py-8 text-xs" style={{ color: theme.colors.textDim }}>
+							Loading history...
+						</div>
 					) : allFilteredEntries.length === 0 ? (
-						<div className="text-center py-8 text-xs opacity-50">
-							{totalCount === 0 && !hasNarrowingTypeFilter ? (
+						<div
+							className="text-center py-8 text-xs text-balance [overflow-wrap:anywhere]"
+							style={{ color: theme.colors.textDim }}
+							data-testid="history-empty-state"
+						>
+							{semanticActive ? (
+								!searchFilter.trim() ? (
+									'Describe what you are looking for to search history by meaning.'
+								) : semantic.loading ? (
+									'Searching by meaning...'
+								) : (
+									(semantic.notice ?? `No history entries are close to "${searchFilter.trim()}".`)
+								)
+							) : totalCount === 0 && !hasNarrowingTypeFilter ? (
 								graphLookbackHours !== null ? (
 									<>
 										No entries in the last{' '}
@@ -946,14 +1100,22 @@ export const HistoryPanel = React.memo(
 										<br />
 										<button
 											onClick={() => handleLookbackChange(null)}
-											className="mt-2 underline hover:no-underline"
-											style={{ color: theme.colors.accent }}
+											className="mt-2 whitespace-nowrap underline hover:no-underline"
+											style={{
+												color: readableTextOn(theme.colors.accent, [theme.colors.bgSidebar]),
+											}}
 										>
 											Show all time
 										</button>
 									</>
 								) : (
-									'No history yet. Run batch tasks or use /history to add entries.'
+									<EmptyStatePlaceholder
+										theme={theme}
+										title="No history yet"
+										titleTone="heading"
+										description="Run batch tasks or use /history to add entries."
+										verticalPadding="py-0"
+									/>
 								)
 							) : searchFilter ? (
 								`No entries match "${searchFilter}" in the loaded window.`
@@ -1000,6 +1162,17 @@ export const HistoryPanel = React.memo(
 											onOpenAboutModal={onOpenAboutModal}
 											cueGroupExpansion={cueGroupExpansion}
 											isCueGroupExpanded={expandedCueGroupIds.has(entry.id)}
+											matchContent={
+												semanticActive && semanticHitById.has(entry.id) ? (
+													<SemanticMatchLine
+														theme={theme}
+														score={semanticHitById.get(entry.id)!.score}
+														snippet={semanticHitById.get(entry.id)!.snippet}
+														query={semantic.searchedQuery}
+														maxLines={SEMANTIC_MATCH_LINES}
+													/>
+												) : undefined
+											}
 										/>
 									</div>
 								);
@@ -1009,10 +1182,7 @@ export const HistoryPanel = React.memo(
 
 					{/* Loading-more / jump indicator */}
 					{(isLoadingMore || isJumping) && (
-						<div
-							className="text-center py-3 text-2xs opacity-60"
-							style={{ color: theme.colors.textDim }}
-						>
+						<div className="text-center py-3 text-2xs" style={{ color: theme.colors.textDim }}>
 							{isJumping ? 'Jumping to selected period...' : 'Loading more...'}
 						</div>
 					)}
@@ -1052,13 +1222,14 @@ export const HistoryPanel = React.memo(
 					<HistoryDetailModal
 						theme={theme}
 						entry={detailModalEntry}
-						// Only Grok records a bound provider. Every other entry belongs to this
-						// panel's agent, whose provider decides the input-token formula (Codex
-						// already counts cached input; Claude does not).
+						// Only Grok records a bound provider. Every other entry belongs to the
+						// provider that recorded it (its tab's provider), else this panel's agent,
+						// whose provider decides the input-token formula (Codex already counts
+						// cached input; Claude does not).
 						agentId={
 							detailModalEntry.nativeSessionBinding?.state === 'bound'
 								? detailModalEntry.nativeSessionBinding.provider
-								: session.toolType
+								: (detailProvider ?? session.toolType)
 						}
 						onClose={closeDetailModal}
 						onJumpToAgentSession={onJumpToAgentSession}
@@ -1089,7 +1260,11 @@ export const HistoryPanel = React.memo(
 
 				{/* Help Modal */}
 				{helpModalOpen && (
-					<HistoryHelpModal theme={theme} onClose={() => setHelpModalOpen(false)} />
+					<HistoryHelpModal
+						theme={theme}
+						onClose={() => setHelpModalOpen(false)}
+						showRelay={visibleTypes.includes('RELAY')}
+					/>
 				)}
 			</div>
 		);

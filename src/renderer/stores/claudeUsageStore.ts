@@ -28,8 +28,11 @@ import type { Session } from '../types';
 import type { ClaudeResetGrantCounts } from '../../shared/claudeResetGrants';
 import {
 	effectiveAgentCustomEnvVars,
+	resolveAgentAccountKey,
 	resolveAgentBillingCredential,
 } from '../../shared/providerProfiles';
+import { projectTabProvider, resolveTurnProvider } from '../utils/providerTabSessions';
+import { isValidAgentId } from '../../shared/agentIds';
 
 /**
  * Snapshot shape mirrors `UsageSnapshot` in `src/main/agents/claude-mode-selector.ts`.
@@ -95,15 +98,19 @@ export function getAllSnapshots(): Record<string, ClaudeUsageSnapshot> {
  * fetch the first time any consumer mounts so the badge tooltip has data
  * without each render site having to wire the IPC manually.
  *
- * Lookup is forgiving in two specific ways so the popover doesn't silently
+ * An undefined key means there is no account of this computer to show: the agent
+ * runs over SSH, bills a key or gateway, or $HOME has not resolved yet. It never
+ * falls back to a snapshot, which would be another account's quota.
+ *
+ * Lookup of a known key is forgiving in two specific ways so the popover doesn't silently
  * hide the gauge when the renderer's derived key drifts from main's canonical
  * path:
  *   1. Try the exact key against snapshots (strict match, fastest path).
  *   2. Try matching by basename (e.g. ".claude-smash"). Two spellings of the
  *      same dir collapse to the same trailing segment.
  *   3. If exactly one snapshot exists in the store, use it. Single-account
- *      installs (the common case) always show their numbers regardless of
- *      env-var resolution issues.
+ *      installs (the common case) always show their numbers however the
+ *      derived key is spelled.
  */
 export function useClaudeUsageSnapshot(
 	configDirKey: string | undefined
@@ -117,15 +124,14 @@ export function useClaudeUsageSnapshot(
 		}
 	}, [loaded]);
 
-	if (configDirKey) {
-		const exact = snapshots[configDirKey];
-		if (exact) return exact;
-		const targetBasename = configDirKey.slice(configDirKey.lastIndexOf('/') + 1);
-		if (targetBasename) {
-			for (const [k, v] of Object.entries(snapshots)) {
-				const basename = k.slice(k.lastIndexOf('/') + 1);
-				if (basename === targetBasename) return v;
-			}
+	if (!configDirKey) return null;
+	const exact = snapshots[configDirKey];
+	if (exact) return exact;
+	const targetBasename = configDirKey.slice(configDirKey.lastIndexOf('/') + 1);
+	if (targetBasename) {
+		for (const [k, v] of Object.entries(snapshots)) {
+			const basename = k.slice(k.lastIndexOf('/') + 1);
+			if (basename === targetBasename) return v;
 		}
 	}
 
@@ -139,40 +145,60 @@ export function useClaudeUsageSnapshot(
  * auto-resume coordinator probes a paused session's account outside React).
  * Resolves the session's canonical `CLAUDE_CONFIG_DIR` key from the spawner's
  * stamped `lastUsageSnapshotKey` (or the session/agent env var as a fallback),
- * then applies the same forgiving lookup as the hook: exact key, then basename,
- * then the single-account fallback. Returns `null` for non-Claude sessions or
- * when no snapshot matches.
+ * using the failed tab's provider configuration. Recovery requires an exact
+ * account match; a basename or single-account fallback could resume work on
+ * another account's quota. Returns `null` for non-Claude or remote owners.
  */
 export function getClaudeUsageSnapshotForSession(
-	session: Pick<Session, 'toolType' | 'claudeInteractive' | 'customEnvVars'> | null | undefined
+	session:
+		| (Pick<Session, 'toolType' | 'claudeInteractive' | 'customEnvVars'> & Partial<Session>)
+		| null
+		| undefined,
+	tabId?: string
 ): ClaudeUsageSnapshot | null {
-	if (!session || session.toolType !== 'claude-code') return null;
+	if (!session) return null;
+	const targetTabId = tabId ?? session.agentErrorTabId;
+	const tab =
+		session.aiTabs?.find((candidate) => candidate.id === targetTabId) ??
+		session.orphanedThinkingTabs?.find((candidate) => candidate.id === targetTabId) ??
+		session.closedTabHistory?.find((entry) => entry.tab.id === targetTabId)?.tab;
+	if (targetTabId && !tab) return null;
+	const errorProvider =
+		tab?.agentError?.agentId ?? (tabId ? undefined : session.agentError?.agentId);
+	const provider =
+		errorProvider && isValidAgentId(errorProvider)
+			? errorProvider
+			: resolveTurnProvider(tab, session);
+	if (provider !== 'claude-code') return null;
+	session = projectTabProvider(session, tab, provider).agent;
+	if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId) return null;
+	if (session.customEnvVars === undefined && cachedClaudeAgentEnv === undefined) {
+		void fetchClaudeAgentEnv();
+		if (!session.claudeInteractive?.lastUsageSnapshotKey) return null;
+	}
+	const env = effectiveAgentCustomEnvVars(session.customEnvVars, cachedClaudeAgentEnv);
+	if (resolveAgentBillingCredential(provider, env)) return null;
 	const snapshots = useClaudeUsageStore.getState().snapshots;
 
 	const stamped = session.claudeInteractive?.lastUsageSnapshotKey;
-	const envKey = (session.customEnvVars as Record<string, string> | undefined)?.CLAUDE_CONFIG_DIR;
+	const envKey = env.CLAUDE_CONFIG_DIR;
 	const rawKey =
 		typeof stamped === 'string' && stamped.length > 0
 			? stamped
 			: typeof envKey === 'string' && envKey.length > 0
 				? envKey
 				: undefined;
-	const key = rawKey ? rawKey.replace(/\/+$/, '') : undefined;
+	const key = rawKey
+		? rawKey.replace(/\/+$/, '')
+		: resolveAgentAccountKey('claude-code', env, getHomeDir());
 
 	if (key) {
 		const exact = snapshots[key];
 		if (exact) return exact;
-		const targetBasename = key.slice(key.lastIndexOf('/') + 1);
-		if (targetBasename) {
-			for (const [k, v] of Object.entries(snapshots)) {
-				const basename = k.slice(k.lastIndexOf('/') + 1);
-				if (basename === targetBasename) return v;
-			}
-		}
+		// Recovery cannot use another account's quota as evidence to resume.
+		return null;
 	}
 
-	const entries = Object.values(snapshots);
-	if (entries.length === 1) return entries[0];
 	return null;
 }
 
@@ -200,7 +226,7 @@ function fetchClaudeAgentEnv(): Promise<Record<string, string>> {
 			return safe;
 		})
 		.catch(() => {
-			cachedClaudeAgentEnv = {};
+			// Display can degrade to empty; recovery must still treat the account as unknown.
 			return {};
 		});
 	return claudeAgentEnvPromise;
@@ -223,7 +249,7 @@ function resolveSessionConfigDirKey(
 	if (!session || session.toolType !== 'claude-code') return undefined;
 	// A remote agent's config dir holds the REMOTE host's login. This machine's
 	// snapshot of the same-named dir is a different account, so show no bars.
-	if (session.sessionSshRemoteConfig?.enabled) return undefined;
+	if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId) return undefined;
 	const env = effectiveAgentCustomEnvVars(
 		session.customEnvVars as Record<string, string> | undefined,
 		agentEnv

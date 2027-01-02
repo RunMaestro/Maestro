@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { EditAgentModal } from '../../../../renderer/components/NewInstanceModal/EditAgentModal';
+import { EDIT_AGENT_SAVE_ARG_NAMES } from '../../../../renderer/components/NewInstanceModal/types';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import type { Session } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
@@ -10,7 +11,7 @@ import { mockTheme } from '../../../helpers/mockTheme';
 const onSave = vi.fn();
 const onClose = vi.fn();
 /** Position of `remoteBrowserTunnel` in the save arguments. */
-const TUNNEL_ARGUMENT = 29;
+const TUNNEL_ARGUMENT = EDIT_AGENT_SAVE_ARG_NAMES.indexOf('remoteBrowserTunnel');
 const LABEL = 'Load browser tabs through the remote machine';
 const ssh: Partial<Session> = { sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' } };
 
@@ -42,6 +43,7 @@ function open(overrides: Partial<Session>) {
 		</LayerStackProvider>
 	);
 	const { rerender } = render(modal(session));
+	fireEvent.click(screen.getByRole('tab', { name: /^SSH/ }));
 	/** Another client changes the agent while the modal stays open. */
 	return (change: Partial<Session>) => rerender(modal({ ...session, ...change }));
 }

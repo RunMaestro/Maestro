@@ -9,9 +9,15 @@ export function totalTokens(t: CueStatsTotals): number {
 	return t.totalInputTokens + t.totalOutputTokens;
 }
 
-/** Completed over completed + failed; in-flight runs are in neither. */
-export function successRate(t: CueStatsTotals): number {
-	const tracked = t.successCount + t.failureCount;
+/** What the tab says about its own rate, next to it. */
+export const SUCCESS_RATE_NOTE =
+	'Success rate is completed runs over completed, failed and refused runs. Running and policy-paused runs count as runs only; gated and injection-blocked runs are not counted.';
+
+/** Completed over completed + failed + refused; a run in none of them is left out. */
+export function successRate(
+	t: Pick<CueStatsTotals, 'successCount' | 'failureCount' | 'refusedCount'>
+): number {
+	const tracked = t.successCount + t.failureCount + t.refusedCount;
 	return tracked === 0 ? 0 : t.successCount / tracked;
 }
 

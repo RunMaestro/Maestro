@@ -11,11 +11,19 @@ import { SortableTh } from '../../ui/SortableTh';
 import { useTableSort } from '../../../hooks/ui/useTableSort';
 import { averageRunMs, formatPercent, successRate, totalTokens } from './cueStatsUtils';
 
-type GroupSortKey = 'runs' | 'success' | 'avgDuration' | 'totalDuration' | 'tokens' | 'cost';
+type GroupSortKey =
+	| 'runs'
+	| 'success'
+	| 'refused'
+	| 'avgDuration'
+	| 'totalDuration'
+	| 'tokens'
+	| 'cost';
 
 const COLUMNS: Array<[GroupSortKey, string]> = [
 	['runs', 'Runs'],
 	['success', 'Success Rate'],
+	['refused', 'Refused'],
 	['avgDuration', 'Avg Run Time'],
 	['totalDuration', 'Run Time'],
 	['tokens', 'Total Tokens'],
@@ -28,6 +36,8 @@ function sortValue(row: CueStatsByGroup, key: GroupSortKey): number {
 			return row.totals.occurrences;
 		case 'success':
 			return successRate(row.totals);
+		case 'refused':
+			return row.totals.refusedCount;
 		case 'avgDuration':
 			return averageRunMs(row.totals);
 		case 'totalDuration':
@@ -145,6 +155,12 @@ export const GroupTable = memo(function GroupTable({
 										style={{ color: theme.colors.textDim }}
 									>
 										{formatPercent(successRate(row.totals))}
+									</td>
+									<td
+										className="px-3 py-2 font-mono whitespace-nowrap"
+										style={{ color: theme.colors.textDim }}
+									>
+										{formatNumber(row.totals.refusedCount)}
 									</td>
 									<td
 										className="px-3 py-2 font-mono whitespace-nowrap"

@@ -58,7 +58,7 @@ describe('CallbackRegistry', () => {
 			expect(await registry.newTab('session-1')).toBeNull();
 			expect(await registry.call('closeTab', 'session-1', 'tab-1')).toBe(false);
 			expect(await registry.call('renameTab', 'session-1', 'tab-1', 'New Name')).toBe(false);
-			expect(await registry.call('triggerCueSubscription', 'my-sub')).toBe(false);
+			expect(await registry.call('triggerCueSubscription', 'my-sub')).toEqual({ success: false });
 			await expect(
 				registry.call('browserViewport', { sessionId: 'session-1', tab: 'tab-1' })
 			).resolves.toEqual({ success: false, error: 'Browser viewport not configured' });
@@ -217,6 +217,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				undefined,
+				undefined,
 				undefined
 			);
 
@@ -230,6 +231,7 @@ describe('CallbackRegistry', () => {
 				true,
 				images,
 				undefined,
+				undefined,
 				undefined
 			);
 
@@ -242,6 +244,7 @@ describe('CallbackRegistry', () => {
 				undefined,
 				true,
 				undefined,
+				undefined,
 				true,
 				'dispatch-1'
 			);
@@ -253,6 +256,7 @@ describe('CallbackRegistry', () => {
 				false,
 				undefined,
 				true,
+				undefined,
 				undefined,
 				true,
 				'dispatch-1'
@@ -283,6 +287,35 @@ describe('CallbackRegistry', () => {
 				undefined,
 				undefined,
 				'log-9'
+			);
+		});
+
+		it('passes the consult chain so `dispatch` keeps spending one budget across the boundary', async () => {
+			const callback = vi.fn().mockResolvedValue(true);
+			registry.registerCallbacks({ executeCommand: callback });
+
+			const consultChain = { chainId: 'chain-1', depth: 2 };
+			await registry.executeCommand(
+				'session-5',
+				'follow up',
+				'ai',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				consultChain
+			);
+
+			expect(callback).toHaveBeenCalledWith(
+				'session-5',
+				'follow up',
+				'ai',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				consultChain,
+				undefined
 			);
 		});
 
@@ -318,7 +351,8 @@ describe('CallbackRegistry', () => {
 			const designPickCommand = vi.fn().mockResolvedValue(designAnswer);
 			const steerAnswer = { outcome: 'delivered' as const, targets: ['Moderator'] };
 			const steerGroupChat = vi.fn().mockResolvedValue(steerAnswer);
-			const triggerCueSubscription = vi.fn().mockResolvedValue(true);
+			const triggerAnswer = { success: true };
+			const triggerCueSubscription = vi.fn().mockResolvedValue(triggerAnswer);
 
 			registry.registerCallbacks({
 				switchMode,
@@ -365,7 +399,7 @@ describe('CallbackRegistry', () => {
 			expect(steerGroupChat).toHaveBeenCalledWith('chat-1', { itemId: 'item-1' });
 
 			expect(await registry.call('triggerCueSubscription', 'my-sub', 'prompt', 'agent-xyz')).toBe(
-				true
+				triggerAnswer
 			);
 			expect(triggerCueSubscription).toHaveBeenCalledWith('my-sub', 'prompt', 'agent-xyz');
 		});

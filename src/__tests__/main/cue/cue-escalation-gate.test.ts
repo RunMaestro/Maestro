@@ -73,6 +73,7 @@ import {
 	isFinalEmitOutcome,
 } from '../../../main/cue/triggers/cue-guarded-emit';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
+import type { SessionState } from '../../../main/cue/cue-session-state';
 import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
 
 function makeTempDir(): string {
@@ -837,6 +838,10 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 		) {
 			setDesktopCuePolicyService(policyService);
 			setActiveCueEscalationGate(gate);
+			const registry = createCueSessionRegistry();
+			registry.register('session-sf', {
+				config: { subscriptions: [], settings: { susfactor_enabled: true } },
+			} as unknown as SessionState);
 			const ctx: CueTriggerSourceContext = {
 				session: {
 					id: 'session-sf',
@@ -845,7 +850,7 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 					projectRoot: tempDir,
 				},
 				subscription: { name: 'pr-hook', event: eventType, enabled: true, prompt: 'Review PR' },
-				registry: createCueSessionRegistry(),
+				registry,
 				enabled: () => true,
 				emit: vi.fn(),
 				onLog: vi.fn(),

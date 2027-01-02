@@ -195,6 +195,8 @@ export interface DomainCommandSpec<
 	sessionNotFoundCode?: string;
 	/** Optional handler name to report unexpected rejections to Sentry. */
 	captureHandler?: string;
+	/** Actions only the CLI socket may send; a remote web client is refused them by name. */
+	cliOnlyActions?: ReadonlySet<string>;
 }
 
 /**
@@ -217,6 +219,14 @@ export function createDomainCommandHandler<
 			return;
 		}
 		const request = parsed.request;
+
+		if (spec.cliOnlyActions?.has(request.action) && client.cli !== true) {
+			sendResult({
+				success: false,
+				error: `${spec.errorLabel} ${request.action} is only available to maestro-cli`,
+			});
+			return;
+		}
 
 		logger.info(spec.logLine(request), LOG_CONTEXT);
 

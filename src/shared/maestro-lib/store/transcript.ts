@@ -22,6 +22,7 @@ import type { SteerBubbleState } from '../../chatSteering';
 import type { AgentError } from '../../types';
 import type { AgentRecord, AITabRecord, SessionsDocument, UnknownFields } from './records';
 import { agentsOf, aiTabsOf } from './read-stores';
+import type { ContextMarkerRecord } from '../translation/types';
 
 /** Every kind of transcript entry, in no particular order. */
 export const LOG_ENTRY_SOURCES = [
@@ -72,6 +73,8 @@ export interface LogEntryRecord extends UnknownFields {
 	/** Decision id when Pianola sent this user entry automatically. */
 	byPianola?: string;
 	readOnly?: boolean;
+	/** A user message Auto Drive wrote, not the user (`shared/autoDrive.ts`). */
+	autoDrive?: boolean;
 	/** A user message steered into the turn already running (`SteeredMessageHeader`). */
 	steered?: boolean;
 	/**
@@ -126,7 +129,9 @@ export interface LogEntryRecord extends UnknownFields {
 	};
 	/** The model and effort the turn ran under; absent means the agent default. */
 	turnModel?: string;
+	turnProvider?: string;
 	turnEffort?: string;
+	contextTranslation?: ContextMarkerRecord;
 	/**
 	 * A "Session not found" entry's recovery card: the prompt that hit the dead session and the
 	 * tab to re-send it on, with the prior conversation as context.

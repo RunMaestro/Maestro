@@ -31,6 +31,11 @@ import {
 	type FeedbackSubmitResponse,
 } from '../../shared/feedback';
 import {
+	isSecretScreenRefusal,
+	secretScreenReportLines,
+	type SecretScreenFields,
+} from '../../shared/secretScan';
+import {
 	describeFeedbackAccountStatus,
 	isFeedbackAccountUsable,
 	type FeedbackAccountsResponse,
@@ -60,10 +65,12 @@ interface SubmitOptions extends JsonOption {
 	attach?: string[];
 	supportPackage?: boolean;
 	force?: boolean;
+	allowSecrets?: boolean;
 }
 
 interface SubscribeOptions extends JsonOption {
 	comment?: string;
+	allowSecrets?: boolean;
 }
 
 /** Print a failure in the caller's format and exit with `code`. */
@@ -85,6 +92,33 @@ function fail(
 		}
 	}
 	return exitWith(code);
+}
+
+/**
+ * Exit on a secret-screen refusal: the masked findings, and how to send anyway.
+ * Returns when `result` is not one, so the caller's ordinary failure path runs.
+ */
+function failOnSecretFindings(
+	result: SecretScreenFields & { error?: string },
+	options: JsonOption
+): void {
+	if (!isSecretScreenRefusal(result)) return;
+	const message = result.error || 'Possible secrets found';
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: false,
+				error: message,
+				code: result.code,
+				secretFindings: result.secretFindings,
+				...(result.secretScreenNote ? { secretScreenNote: result.secretScreenNote } : {}),
+			})
+		);
+	} else {
+		console.error(`Error: ${message}`);
+		for (const line of secretScreenReportLines(result)) console.error(line);
+	}
+	exitWith(ExitCode.GeneralError);
 }
 
 function failFromError(error: unknown, options: JsonOption): never {
@@ -112,6 +146,8 @@ async function sendFeedbackCommand<
 	} catch (error) {
 		failFromError(error, options);
 	}
+	// A secret-screen refusal prints its findings; any other reply passes through.
+	failOnSecretFindings(result as SecretScreenFields & { error?: string }, options);
 	if (!result.success) {
 		fail(
 			result.error || fallbackError,
@@ -433,6 +469,7 @@ export async function feedbackSubmit(options: SubmitOptions): Promise<void> {
 		additionalContext: options.context,
 		attachments,
 		includeDebugPackage: options.supportPackage === true,
+		...(options.allowSecrets === true ? { allowSecrets: true } : {}),
 	};
 
 	const result = await sendFeedbackCommand<FeedbackSubmitResponse>(
@@ -460,8 +497,13 @@ export async function feedbackSubscribe(issue: string, options: SubscribeOptions
 	if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
 		fail(`"${issue}" is not an issue number.`, options, ExitCode.InvalidUsage);
 	}
-	await sendFeedbackCommand<{ success: boolean; error?: string }>(
-		{ type: 'feedback_subscribe', issueNumber, comment: options.comment },
+	await sendFeedbackCommand<SecretScreenFields & { success: boolean; error?: string }>(
+		{
+			type: 'feedback_subscribe',
+			issueNumber,
+			comment: options.comment,
+			...(options.allowSecrets === true ? { allowSecrets: true } : {}),
+		},
 		'feedback_subscribe_result',
 		options,
 		'Failed to subscribe to issue',

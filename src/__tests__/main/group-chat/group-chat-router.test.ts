@@ -44,6 +44,9 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-spawn-wrapper', async (importOri
 }));
 
 const mockCaptureException = vi.fn();
+vi.mock('../../../main/local-models/refusal-side-step', () => ({
+	createDesktopSideStep: () => null,
+}));
 vi.mock('../../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));

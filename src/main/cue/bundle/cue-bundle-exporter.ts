@@ -33,6 +33,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { writeZipArchive } from '../../utils/zip-archive';
+import { parseAutoDriveSettings } from '../../../shared/autoDrive';
 import { isRecord } from '../../../shared/typeGuards';
 import { errorText } from '../../../shared/serializeError';
 import * as yaml from 'js-yaml';
@@ -644,6 +645,8 @@ function buildAgentSettings(
 	}
 	if (session.newSessionMessage) settings.newSessionMessage = session.newSessionMessage;
 	if (session.nudgeMessage) settings.nudgeMessage = session.nudgeMessage;
+	const autoDrive = parseAutoDriveSettings(session.autoDrive);
+	if (autoDrive) settings.autoDrive = autoDrive;
 	if (typeof session.enableMaestroP === 'boolean') settings.enableMaestroP = session.enableMaestroP;
 	if (session.maestroPMode) settings.maestroPMode = session.maestroPMode;
 	const record = session as SessionInfo & {

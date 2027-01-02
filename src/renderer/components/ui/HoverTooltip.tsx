@@ -32,6 +32,12 @@ export interface HoverTooltipProps {
 	/** Skip rendering the tooltip entirely. */
 	disabled?: boolean;
 	/**
+	 * Hide the tooltip and keep the trigger mounted. For a trigger whose tooltip
+	 * comes and goes with state: `disabled` drops the wrapper, which remounts the
+	 * trigger and loses its keyboard focus.
+	 */
+	suppressed?: boolean;
+	/**
 	 * Where the tooltip sits relative to the trigger. `"vertical"` (default)
 	 * prefers below and flips above; `"left"` sits to the left and flips right
 	 * when there's no room - the right placement for a vertical, right-edge
@@ -61,10 +67,13 @@ export interface HoverTooltipProps {
 	 */
 	maxWidth?: number;
 	/**
-	 * Also open while keyboard focus is inside the trigger. Off by default so a
-	 * toolbar that is tabbed through does not flash a tooltip on every stop; on
-	 * for a help icon, whose whole content IS the tooltip.
+	 * Stacking order for the portaled tooltip. The default sits with menus and
+	 * tooltips inside a modal; a trigger on a surface that outranks modals (the
+	 * voice HUD) must pass its own layer from `Z_LAYERS`, or the tooltip draws
+	 * BEHIND the button it describes.
 	 */
+	zIndex?: number;
+	/** Also open while keyboard focus is inside the trigger. On by default. */
 	openOnFocus?: boolean;
 	/**
 	 * Dismiss as soon as the trigger is clicked, the way a native `title=` does.
@@ -86,12 +95,14 @@ export function HoverTooltip({
 	children,
 	theme,
 	disabled,
+	suppressed = false,
 	placement = 'vertical',
 	onlyWhenTruncated = false,
 	triggerClassName = 'inline-flex',
 	triggerStyle,
 	maxWidth,
-	openOnFocus = false,
+	zIndex = 10000,
+	openOnFocus = true,
 	closeOnClick = false,
 	tooltipId,
 }: HoverTooltipProps) {
@@ -100,7 +111,8 @@ export function HoverTooltip({
 	const shortcutId = shortcut === undefined ? '' : JSON.stringify(shortcut);
 	const triggerRef = useRef<HTMLSpanElement>(null);
 	const tooltipRef = useRef<HTMLDivElement>(null);
-	const [open, setOpen] = useState(false);
+	const [hovered, setOpen] = useState(false);
+	const open = hovered && !suppressed;
 	const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
 	const handleEnter = () => {
@@ -172,7 +184,7 @@ export function HoverTooltip({
 				onMouseEnter={handleEnter}
 				onMouseLeave={() => setOpen(false)}
 				onClick={closeOnClick ? () => setOpen(false) : undefined}
-				onFocus={openOnFocus ? () => setOpen(true) : undefined}
+				onFocus={openOnFocus ? handleEnter : undefined}
 				onBlur={openOnFocus ? () => setOpen(false) : undefined}
 			>
 				{children}
@@ -199,7 +211,7 @@ export function HoverTooltip({
 											maxWidth ?? Number.POSITIVE_INFINITY,
 											Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2)
 										),
-							zIndex: 10000,
+							zIndex,
 							...elevatedSurfaceStyle(theme),
 							color: theme.colors.textMain,
 							opacity: pos ? 1 : 0,

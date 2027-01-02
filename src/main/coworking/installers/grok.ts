@@ -35,8 +35,16 @@ import { COWORKING_MCP_SERVER_NAME } from '../coworking-types';
 import type { CoworkingMcpServerSpec } from '../coworking-types';
 import type { AgentMcpInstaller } from './types';
 
-const SENTINEL_BEGIN = '# >>> maestro-coworking BEGIN - managed by Maestro, do not edit';
-const SENTINEL_END = '# <<< maestro-coworking END';
+/**
+ * The markers around one server's block (default `maestro-coworking`; Sketch
+ * Book passes `maestro-sketch`). Named per server so two blocks coexist.
+ */
+function sentinels(serverName: string): { begin: string; end: string } {
+	return {
+		begin: `# >>> ${serverName} BEGIN - managed by Maestro, do not edit`,
+		end: `# <<< ${serverName} END`,
+	};
+}
 
 /** Why a Grok coworking install was refused. Each one leaves the file untouched. */
 export type GrokCoworkingRefusal =
@@ -107,12 +115,13 @@ async function writeConfig(content: string): Promise<void> {
 	await atomicWriteFile(configPath(), content);
 }
 
-function findBlock(content: string): { start: number; end: number } | null {
-	const start = content.indexOf(SENTINEL_BEGIN);
+function findBlock(content: string, serverName: string): { start: number; end: number } | null {
+	const { begin, end } = sentinels(serverName);
+	const start = content.indexOf(begin);
 	if (start === -1) return null;
-	const endMarker = content.indexOf(SENTINEL_END, start);
+	const endMarker = content.indexOf(end, start);
 	if (endMarker === -1) return null;
-	return { start, end: endMarker + SENTINEL_END.length };
+	return { start, end: endMarker + end.length };
 }
 
 type TomlTable = Record<string, unknown>;
@@ -150,7 +159,10 @@ function serversOf(config: TomlTable): TomlTable {
  * builder's payload for the pinned schema, renamed from the per-spawn `maestro`
  * server to `maestro-coworking`.
  */
-function buildBlock(spec: CoworkingMcpServerSpec): { block: string; server: TomlTable } {
+function buildBlock(
+	spec: CoworkingMcpServerSpec,
+	serverName: string
+): { block: string; server: TomlTable } {
 	const cap = MCP_CONFIG_BY_AGENT.grok;
 	if (!cap || cap.strategy !== 'grok-config-overlay' || !cap.schemaSource) {
 		refuse('schema-unknown', 'no pinned Grok MCP server schema is registered');
@@ -169,15 +181,13 @@ function buildBlock(spec: CoworkingMcpServerSpec): { block: string; server: Toml
 		.split('\n')
 		.map((line) =>
 			line.startsWith(`[mcp_servers.${MCP_SERVER_NAME}`)
-				? line.replace(
-						`[mcp_servers.${MCP_SERVER_NAME}`,
-						`[mcp_servers.${COWORKING_MCP_SERVER_NAME}`
-					)
+				? line.replace(`[mcp_servers.${MCP_SERVER_NAME}`, `[mcp_servers.${serverName}`)
 				: line
 		)
 		.join('\n')
 		.trim();
-	return { block: `${SENTINEL_BEGIN}\n${body}\n${SENTINEL_END}`, server };
+	const { begin, end } = sentinels(serverName);
+	return { block: `${begin}\n${body}\n${end}`, server };
 }
 
 /** Deterministic deep equality over parsed TOML values (tables compare by key set). */
@@ -209,9 +219,9 @@ function hasOwn(table: TomlTable, key: string): boolean {
 }
 
 /** The configuration with Maestro's entry (and an emptied `mcp_servers`) taken out, for comparison. */
-function withoutCoworking(config: TomlTable): TomlTable {
+function withoutServer(config: TomlTable, serverName: string): TomlTable {
 	const servers = { ...serversOf(config) };
-	delete servers[COWORKING_MCP_SERVER_NAME];
+	delete servers[serverName];
 	const out: TomlTable = { ...config };
 	if (Object.keys(servers).length > 0) out.mcp_servers = servers;
 	else delete out.mcp_servers;
@@ -222,27 +232,27 @@ export const grokInstaller: AgentMcpInstaller = {
 	agentId: 'grok',
 	configPath,
 
-	async isInstalled() {
+	async isInstalled(serverName = COWORKING_MCP_SERVER_NAME) {
 		const content = await readConfig();
 		if (!content) return false;
-		if (!findBlock(content)) return false;
+		if (!findBlock(content, serverName)) return false;
 		// Installed means Grok would read our table, not merely that a marker exists.
-		return isTable(serversOf(parseConfig(content, configPath()))[COWORKING_MCP_SERVER_NAME]);
+		return isTable(serversOf(parseConfig(content, configPath()))[serverName]);
 	},
 
-	async install(spec: CoworkingMcpServerSpec) {
-		const { block, server } = buildBlock(spec);
+	async install(spec: CoworkingMcpServerSpec, serverName = COWORKING_MCP_SERVER_NAME) {
+		const { block, server } = buildBlock(spec, serverName);
 		await assertWritableTarget(configPath());
 		const existing = (await readConfig()) ?? '';
-		const found = findBlock(existing);
+		const found = findBlock(existing, serverName);
 		const userContent = found
 			? existing.slice(0, found.start) + existing.slice(found.end)
 			: existing;
 		const userConfig = parseConfig(userContent, configPath());
-		if (hasOwn(serversOf(userConfig), COWORKING_MCP_SERVER_NAME)) {
+		if (hasOwn(serversOf(userConfig), serverName)) {
 			refuse(
 				'entry-not-owned',
-				`${configPath()} defines its own ${COWORKING_MCP_SERVER_NAME} server outside Maestro's block`
+				`${configPath()} defines its own ${serverName} server outside Maestro's block`
 			);
 		}
 		let next: string;
@@ -268,8 +278,8 @@ export const grokInstaller: AgentMcpInstaller = {
 			throw err;
 		}
 		if (
-			!sameValue(serversOf(candidate)[COWORKING_MCP_SERVER_NAME], server) ||
-			!sameValue(withoutCoworking(candidate), withoutCoworking(userConfig))
+			!sameValue(serversOf(candidate)[serverName], server) ||
+			!sameValue(withoutServer(candidate, serverName), withoutServer(userConfig, serverName))
 		) {
 			refuse(
 				'schema-conflict',
@@ -279,11 +289,11 @@ export const grokInstaller: AgentMcpInstaller = {
 		await writeConfig(next);
 	},
 
-	async uninstall() {
+	async uninstall(serverName = COWORKING_MCP_SERVER_NAME) {
 		const existing = await readConfig();
 		if (!existing) return;
-		const found = findBlock(existing);
-		// A `maestro-coworking` server outside the block is the user's: never removed.
+		const found = findBlock(existing, serverName);
+		// A same-named server outside the block is the user's: never removed.
 		if (!found) return;
 		await assertWritableTarget(configPath());
 		let endTrim = found.end;

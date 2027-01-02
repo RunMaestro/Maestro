@@ -153,6 +153,20 @@ describe('resolveSlashCommand', () => {
 		expect(resolveSlashCommand('/plain', commands)).toMatchObject({ command: '/plain', args: '' });
 	});
 
+	it("carries a custom command's tier and effort, so the host can apply them", () => {
+		const leveled = [
+			{ command: '/commit', prompt: 'Commit', tier: 'low' as const, effort: 'high' as const },
+		];
+		expect(resolveSlashCommand('/commit now', leveled)).toEqual({
+			command: '/commit',
+			description: undefined,
+			prompt: 'Commit',
+			tier: 'low',
+			effort: 'high',
+			args: 'now',
+		});
+	});
+
 	it('falls back to commands the agent discovered, when they carry a prompt', () => {
 		const agentCommands = [
 			{ command: '/found', description: 'Found', prompt: 'FOUND' },

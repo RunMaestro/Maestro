@@ -298,8 +298,8 @@ describe('what processQueuedItem reports back', () => {
 	});
 });
 
-// A provider migration holds the agent: an item taken anyway (Force Send) used to resolve false
-// with its prompt gone and its tab left running a card no model saw.
+// A provider migration holds the tab: an item taken anyway (Force Send) used to resolve false with
+// its prompt gone and its tab left running a card no model saw.
 describe('an item a provider migration holds', () => {
 	it('goes back to the queue as it was, and its tab is released', async () => {
 		const item = queued('q1', 'after the translation');
@@ -308,6 +308,7 @@ describe('an item a provider migration holds', () => {
 			executionQueue: [item],
 			providerMigration: {
 				operationId: 'op',
+				tabId: TAB,
 				destination: 'claude-code',
 				state: 'deferred',
 				verification: 'verified',

@@ -27,12 +27,11 @@ vi.mock('../../../main/cue/cue-db', () => ({
 }));
 
 import {
-	describeWebhookItem,
-	extractWebhookScorableText,
 	guardWebhookEvent,
 	resetSusFactorTokenCache,
 	setSusFactorNotifier,
 } from '../../../main/cue/cue-susfactor';
+import { describeWebhookItem, extractWebhookScorableText } from '../../../shared/cue/outside-text';
 import { createCueWebhookTriggerSource } from '../../../main/cue/triggers/cue-webhook-trigger-source';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
 import {
@@ -234,16 +233,18 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-function makeCtx(settings?: CueConfig['settings']) {
+/** A trigger source context whose cue.yaml turns SusFactor on, unless `settings` says no. */
+function makeCtx(settings: Partial<CueConfig['settings']> = {}) {
 	const emit = vi.fn();
 	const onLog = vi.fn();
 	const registry = createCueSessionRegistry();
-	if (settings) {
-		registry.register('session-1', {
-			config: { subscriptions: [], settings } as unknown as CueConfig,
-			triggerSources: [],
-		} as unknown as SessionState);
-	}
+	registry.register('session-1', {
+		config: {
+			subscriptions: [],
+			settings: { susfactor_enabled: true, ...settings },
+		} as unknown as CueConfig,
+		triggerSources: [],
+	} as unknown as SessionState);
 	const subscription: CueSubscription = {
 		name: 'hook',
 		event: 'webhook.received',
@@ -310,22 +311,25 @@ describe('webhook trigger source SusFactor gate', () => {
 		source.stop();
 	});
 
-	it('honors susfactor_enabled: false from the subscription settings', async () => {
-		mockApi(evilIfContains);
-		const { ctx, emit } = makeCtx({ susfactor_enabled: false } as CueConfig['settings']);
-		const source = createCueWebhookTriggerSource(ctx)!;
-		source.start();
+	it.each([false, undefined])(
+		'sends nothing to 0DIN while susfactor_enabled is %s',
+		async (value) => {
+			mockApi(evilIfContains);
+			const { ctx, emit } = makeCtx({ susfactor_enabled: value });
+			const source = createCueWebhookTriggerSource(ctx)!;
+			source.start();
 
-		await deliver('hook', JSON.stringify(prBody()));
+			await deliver('hook', JSON.stringify(prBody()));
 
-		expect(emit).toHaveBeenCalledTimes(1);
-		expect(fetchWithTimeout).not.toHaveBeenCalled();
-		source.stop();
-	});
+			expect(emit).toHaveBeenCalledTimes(1);
+			expect(fetchWithTimeout).not.toHaveBeenCalled();
+			source.stop();
+		}
+	);
 
 	it('honors susfactor_threshold from the subscription settings', async () => {
 		mockApi(() => 0.6);
-		const { ctx, emit } = makeCtx({ susfactor_threshold: 0.5 } as CueConfig['settings']);
+		const { ctx, emit } = makeCtx({ susfactor_threshold: 0.5 });
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();
 
@@ -357,7 +361,7 @@ describe('webhook trigger source SusFactor gate', () => {
 				? jsonResponse({ token: 'jwt-123', expires_in: 900 })
 				: jsonResponse({ error: 'insufficient claims' }, 403)
 		);
-		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
+		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' });
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();
 
@@ -381,7 +385,7 @@ describe('webhook trigger source SusFactor gate', () => {
 				? jsonResponse({ token: 'jwt-123', expires_in: 900 })
 				: jsonResponse({ score: null })
 		);
-		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
+		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' });
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();
 

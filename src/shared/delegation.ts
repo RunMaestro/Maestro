@@ -3,7 +3,7 @@
  *
  * Maestro tracks AI work in two places that never meet: `query_events` in the
  * stats DB (one row per turn, tagged `user` for a prompt you typed and `auto`
- * for an Auto Run task) and `cue_events` in the Cue DB (one row per unattended
+ * for an Auto Run task or a message Auto Drive sent, which `auto_drive` marks) and `cue_events` in the Cue DB (one row per unattended
  * Cue run). Neither half answers "how much of my AI work runs without me", so
  * the main process merges them into a `DelegationTotals` and every delegation
  * surface reads that one shape.
@@ -11,8 +11,8 @@
  * The vocabulary, fixed here so the dashboard can't drift:
  *
  *   - INTERACTIVE - a turn you typed and waited on (`source: 'user'`).
- *   - DELEGATED   - Auto Run tasks plus Cue runs. Work that happened whether or
- *                   not you were at the keyboard.
+ *   - DELEGATED   - Auto Run tasks, turns Auto Drive started, and Cue runs. Work
+ *                   that happened whether or not you were at the keyboard.
  *
  * The score is a share of TIME, not of turn count, because those answer
  * different questions: an Auto Run batch is a handful of long turns while an
@@ -23,7 +23,7 @@
  * enough to invert the number if it is ignored:
  *
  *   - `query_events` is never pruned: the stats DB has no retention, so
- *     interactive and Auto Run rows go back to the install.
+ *     interactive and automated rows go back to the install.
  *   - Cue totals go back to the first day Cue statistics cover
  *     (`getCueStatsSince()`). `cue_events` itself is pruned to the user's Cue
  *     history retention, but each pruned day is first rolled up into
@@ -42,7 +42,7 @@
 /**
  * One contributor to the delegation split.
  *
- * `count` is turns for the interactive and Auto Run slices and whole runs for
+ * `count` is turns for the interactive and automated slices and whole runs for
  * the Cue slice - the two systems count different units, which is exactly why
  * the score is computed from `durationMs`.
  */
@@ -51,10 +51,38 @@ export interface DelegationSlice {
 	durationMs: number;
 }
 
-/** Interactive / Auto Run / Cue totals for a window (or for all retained history). */
+/** What every surface calls each slice. */
+export const DELEGATION_SLICE_LABELS = {
+	interactive: 'Interactive',
+	autoRun: 'Auto Run',
+	autoDrive: 'Auto Drive',
+	cue: 'Cue',
+} as const;
+
+export type DelegationSliceKey = keyof typeof DELEGATION_SLICE_LABELS;
+
+/** The slices in the order every surface draws them. */
+export const DELEGATION_SLICE_KEYS = [
+	'interactive',
+	'autoRun',
+	'autoDrive',
+	'cue',
+] as const satisfies readonly DelegationSliceKey[];
+
+/**
+ * The Auto Drive slice of a window. It carries its tokens because nothing else can
+ * tell them apart: the token scan splits by who started a SESSION, and an Auto
+ * Drive turn runs inside one the user started.
+ */
+export interface AutoDriveSlice extends DelegationSlice {
+	tokens: number;
+}
+
+/** Interactive / Auto Run / Auto Drive / Cue totals for a window (or for all retained history). */
 export interface DelegationTotals {
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+	autoDrive: AutoDriveSlice;
 	cue: DelegationSlice;
 }
 
@@ -64,6 +92,7 @@ export interface DelegationDay {
 	date: string;
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+	autoDrive: DelegationSlice;
 	cue: DelegationSlice;
 }
 
@@ -85,13 +114,39 @@ export function emptyDelegationTotals(): DelegationTotals {
 	return {
 		interactive: { count: 0, durationMs: 0 },
 		autoRun: { count: 0, durationMs: 0 },
+		autoDrive: { count: 0, durationMs: 0, tokens: 0 },
 		cue: { count: 0, durationMs: 0 },
 	};
 }
 
-/** Time that ran without you: Auto Run plus Cue. */
-export function delegatedMs(totals: DelegationTotals): number {
-	return totals.autoRun.durationMs + totals.cue.durationMs;
+/** A day with no activity. */
+export function emptyDelegationDay(date: string): DelegationDay {
+	return {
+		date,
+		interactive: { count: 0, durationMs: 0 },
+		autoRun: { count: 0, durationMs: 0 },
+		autoDrive: { count: 0, durationMs: 0 },
+		cue: { count: 0, durationMs: 0 },
+	};
+}
+
+/** Add every slice's count and time in `source` to `target`. */
+export function addDelegationSlices(
+	target: Record<DelegationSliceKey, DelegationSlice>,
+	source: Record<DelegationSliceKey, DelegationSlice>
+): void {
+	for (const key of DELEGATION_SLICE_KEYS) {
+		target[key].count += source[key].count;
+		target[key].durationMs += source[key].durationMs;
+	}
+}
+
+/** The delegated slices of a window, a day, or a chart bar. */
+type DelegatedSlices = Record<Exclude<DelegationSliceKey, 'interactive'>, DelegationSlice>;
+
+/** Time that ran without you: Auto Run, Auto Drive, and Cue. */
+export function delegatedMs(totals: DelegatedSlices): number {
+	return totals.autoRun.durationMs + totals.autoDrive.durationMs + totals.cue.durationMs;
 }
 
 /** Time you typed a prompt for and waited on. */
@@ -104,13 +159,13 @@ export function trackedMs(totals: DelegationTotals): number {
 	return interactiveMs(totals) + delegatedMs(totals);
 }
 
-/** Turns and runs that ran without you: Auto Run plus Cue. */
-export function delegatedCount(totals: DelegationTotals): number {
-	return totals.autoRun.count + totals.cue.count;
+/** Turns and runs that ran without you: Auto Run, Auto Drive, and Cue. */
+export function delegatedCount(totals: DelegatedSlices): number {
+	return totals.autoRun.count + totals.autoDrive.count + totals.cue.count;
 }
 
 /** Delegated turns/runs plus interactive turns. */
-export function trackedCount(totals: DelegationTotals): number {
+export function trackedCount(totals: Record<DelegationSliceKey, DelegationSlice>): number {
 	return totals.interactive.count + delegatedCount(totals);
 }
 
@@ -198,16 +253,11 @@ export function leaderboardDelegationFields(
 	return { interactiveTimeMs, delegatedTimeMs };
 }
 
-/** Sum a per-day series back into a single split. */
+/** Sum a per-day series back into a single split. Days carry no tokens, so neither does it. */
 export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 	const totals = emptyDelegationTotals();
 	for (const day of days) {
-		totals.interactive.count += day.interactive.count;
-		totals.interactive.durationMs += day.interactive.durationMs;
-		totals.autoRun.count += day.autoRun.count;
-		totals.autoRun.durationMs += day.autoRun.durationMs;
-		totals.cue.count += day.cue.count;
-		totals.cue.durationMs += day.cue.durationMs;
+		addDelegationSlices(totals, day);
 	}
 	return totals;
 }
@@ -216,7 +266,7 @@ export function sumDelegationDays(days: DelegationDay[]): DelegationTotals {
 export interface DelegationDayPeaks {
 	/** Agent time, summed over parallel runs, so it can pass 24 hours. */
 	maxDelegatedMsPerDay: number;
-	/** Auto Run turns plus Cue runs. */
+	/** Auto Run and Auto Drive turns plus Cue runs. */
 	maxDelegationsPerDay: number;
 }
 

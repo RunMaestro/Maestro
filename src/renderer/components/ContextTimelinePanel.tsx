@@ -348,6 +348,7 @@ export function ContextTimelinePanel({ theme }: ContextTimelinePanelProps) {
 				borderColor: theme.colors.border,
 			}}
 			data-modal-resize-key={CONTEXT_TIMELINE_RESIZE_KEY}
+			data-floating
 		>
 			<ResizeHandles
 				onResizeStart={resizable.onResizeStart}

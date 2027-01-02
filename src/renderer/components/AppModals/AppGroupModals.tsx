@@ -1,6 +1,12 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect } from 'react';
 import { createRetryableLazy, LazyBoundary } from '../LazyBoundary';
 import type { Theme, Group } from '../../types';
+import {
+	getModalActions,
+	selectModalData,
+	selectModalOpen,
+	useModalStore,
+} from '../../stores/modalStore';
 
 // Group Modal Components (lazy-loaded - never open at first paint)
 const CreateGroupModal = createRetryableLazy(async () => ({
@@ -8,6 +14,9 @@ const CreateGroupModal = createRetryableLazy(async () => ({
 }));
 const RenameGroupModal = createRetryableLazy(async () => ({
 	default: (await import('../RenameGroupModal')).RenameGroupModal,
+}));
+const GroupSettingsModal = createRetryableLazy(async () => ({
+	default: (await import('../GroupSettingsModal')).GroupSettingsModal,
 }));
 
 function renderLazyModalErrorFallback(theme: Theme, label: string, onDismiss: () => void) {
@@ -97,6 +106,7 @@ export interface AppGroupModalsProps {
  * Contains:
  * - CreateGroupModal: Create a new session group
  * - RenameGroupModal: Rename an existing group
+ * - GroupSettingsModal: Edit the defaults a new agent in a group starts with
  */
 export const AppGroupModals = memo(function AppGroupModals({
 	theme,
@@ -120,6 +130,22 @@ export const AppGroupModals = memo(function AppGroupModals({
 	setRenameGroupColor,
 	onCloseRenameGroupModal,
 }: AppGroupModalsProps) {
+	// Group Settings reads its own open state: one group id is all it carries,
+	// so nothing is threaded through App.tsx for it.
+	const groupSettingsOpen = useModalStore(selectModalOpen('groupSettings'));
+	const groupSettingsData = useModalStore(selectModalData('groupSettings'));
+	const groupSettingsGroup = groupSettingsOpen
+		? groups.find((g) => g.id === groupSettingsData?.groupId)
+		: undefined;
+	const closeGroupSettings = () => getModalActions().closeGroupSettings();
+
+	// A group deleted while its settings are open leaves nothing to draw. Close
+	// the entry too, so the store does not report a modal that is not on screen.
+	const groupSettingsOrphaned = groupSettingsOpen && !groupSettingsGroup;
+	useEffect(() => {
+		if (groupSettingsOrphaned) getModalActions().closeGroupSettings();
+	}, [groupSettingsOrphaned]);
+
 	return (
 		<>
 			{/* --- CREATE GROUP MODAL --- */}
@@ -165,6 +191,25 @@ export const AppGroupModals = memo(function AppGroupModals({
 						onClose={onCloseRenameGroupModal}
 						groups={groups}
 						setGroups={setGroups}
+					/>
+				)}
+			</LazyBoundary>
+
+			{/* --- GROUP SETTINGS MODAL --- */}
+			<LazyBoundary
+				errorFallback={
+					groupSettingsGroup
+						? renderLazyModalErrorFallback(theme, 'Group Settings dialog', closeGroupSettings)
+						: null
+				}
+			>
+				{groupSettingsGroup && (
+					<GroupSettingsModal
+						theme={theme}
+						group={groupSettingsGroup}
+						setGroups={setGroups}
+						onClose={closeGroupSettings}
+						initialTab={groupSettingsData?.tab}
 					/>
 				)}
 			</LazyBoundary>

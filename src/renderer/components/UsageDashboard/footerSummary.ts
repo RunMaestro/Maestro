@@ -25,6 +25,11 @@
 import type { Session, UsageDashboardViewMode } from '../../types';
 import type { StatsAggregation } from '../../../shared/stats-types';
 import {
+	answeredRefusals,
+	formatRefusalRate,
+	type RefusalStats,
+} from '../../../shared/refusalStats';
+import {
 	formatCalendarDay,
 	formatCost,
 	formatHourOfDay,
@@ -208,14 +213,65 @@ export function buildAutoRunSummary(input: {
 export function buildCueSummary(input: {
 	runs: number;
 	failures: number;
+	refusals: number;
+	/** 0 to 1, as the tab's card shows it. */
+	successRate: number;
 	pipelines: number;
 }): string | null {
 	if (input.runs === 0) return null;
-	const successRate = Math.round(((input.runs - input.failures) / input.runs) * 100);
+	const wentWrong = input.failures + input.refusals > 0;
 	return join([
 		count(input.runs, 'run'),
 		input.pipelines > 0 ? count(input.pipelines, 'pipeline') : null,
-		input.failures > 0 ? `${formatNumber(input.failures)} failed` : `${successRate}% success`,
+		input.failures > 0 ? `${formatNumber(input.failures)} failed` : null,
+		input.refusals > 0 ? `${formatNumber(input.refusals)} refused` : null,
+		wentWrong ? null : `${Math.round(input.successRate * 100)}% success`,
+	]);
+}
+
+/**
+ * Refusals: how many turns were refused, how often that is, and how many still
+ * got an answer. Permission refusals are named apart, never added in.
+ */
+export function buildRefusalsSummary(stats: RefusalStats): string | null {
+	const declined = stats.reasons['model-declined'];
+	const permission = stats.reasons['permission-refused'];
+	// The count can reach back before the rate does, and here nothing says so.
+	const rate = stats.rateSince ? null : formatRefusalRate(declined.rate);
+	const answered = answeredRefusals(declined.outcomes);
+	return join([
+		declined.count > 0 ? `${formatNumber(declined.count)} declined` : null,
+		declined.count > 0 && rate ? `${rate} of turns` : null,
+		answered > 0 ? `${formatNumber(answered)} still answered` : null,
+		permission.count > 0 ? `${formatNumber(permission.count)} permission refused` : null,
+	]);
+}
+
+/**
+ * Models: how much work ran on something other than a provider's own model,
+ * and how much of ALL the work stayed on this machine. Failures are appended
+ * only when there are some: a row of "0 failed" is noise on a tab whose usual
+ * state is that everything answered.
+ *
+ * The source count is left to the Requests card. The footer centre cell is a
+ * third of the window and clips at about sixty characters, and the line with
+ * the source count and the full "System One decisions" clipped its last two
+ * facts at 1600px.
+ */
+export function buildModelsSummary(input: {
+	/** Requests on a source that is not a provider's own cloud. */
+	requests: number;
+	/** Share of every request, the providers' included, that ran on this machine: 0 to 1. */
+	onDeviceShare: number;
+	errors: number;
+	decisions: number;
+}): string | null {
+	if (input.requests === 0 && input.decisions === 0) return null;
+	return join([
+		count(input.requests, 'request'),
+		input.requests > 0 ? `${Math.round(input.onDeviceShare * 100)}% on this machine` : null,
+		input.decisions > 0 ? count(input.decisions, 'decision') : null,
+		input.errors > 0 ? `${formatNumber(input.errors)} failed` : null,
 	]);
 }
 
@@ -259,13 +315,13 @@ export function quotaNeedsLoginText({
 	return needsLogin > 0 ? count(needsLogin, 'needs login', 'need login') : null;
 }
 
-/** What one source's cell in the Provider Usage strip says under its name. */
+/** What one source's cell in the Providers strip says under its name. */
 export function quotaSourceSizeText(input: Pick<QuotaTotals, 'accounts' | 'agents'>): string {
 	return [count(input.accounts, 'account'), count(input.agents, 'agent')].join(SEP);
 }
 
 /**
- * Provider Usage: how many accounts feed this surface, how many are locked out,
+ * Providers: how many accounts feed this surface, how many are locked out,
  * and how close the tightest window is to its wall.
  * The peak is across accounts on purpose - one account at 96% is the fact that
  * matters, and an average would hide it behind three idle ones.
@@ -316,8 +372,8 @@ export function buildModalOwnedFooterSummary(
 		case 'tokens':
 			return buildTokensSummary(ctx.data);
 		default:
-			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'shortcuts',
-			// 'provider-usage'.
+			// Panel-owned: 'agents', 'groups', 'autorun', 'cue', 'refusals', 'shortcuts',
+			// 'models', 'provider-usage'.
 			return null;
 	}
 }

@@ -24,6 +24,8 @@ describe('dedicated provider translation transport', () => {
 	it('uses the existing migration callback and returns a correlated dedicated result', async () => {
 		const configPatch = {
 			toolType: 'codex',
+			tabId: 'selected-tab',
+			projectResourcesIntoRepo: true,
 			migrationAction: 'apply',
 			migrationPlanId: 'reviewed-plan',
 			acceptTranslationLimitations: true,
@@ -48,6 +50,9 @@ describe('dedicated provider translation transport', () => {
 	});
 
 	it.each([
+		{ migrationAction: 'plan', tabId: false },
+		{ migrationAction: 'plan', tabId: ' ' },
+		{ migrationAction: 'plan', projectResourcesIntoRepo: 'true' },
 		{ migrationAction: 'sync' },
 		{ migrationAction: 'apply', toolType: 'unknown' },
 		{ migrationAction: 'plan', toolType: 'codex', customPath: '/unrelated' },
@@ -55,6 +60,10 @@ describe('dedicated provider translation transport', () => {
 		{ migrationAction: 'status', migrationPlanId: ' ' },
 		{ migrationAction: 'plan', selectedUserResources: [false] },
 		{ migrationAction: 'switch' },
+		{ migrationAction: 'continue', tabId: 'tab' },
+		{ migrationAction: 'continue', tabId: 'tab', translationFallback: 'summary' },
+		{ migrationAction: 'continue', translationFallback: 'fresh' },
+		{ migrationAction: 'plan', tabId: 'tab', translationFallback: 'fresh' },
 	])('rejects unsupported action/options before forwarding (%j)', (configPatch) => {
 		handleProviderTranslation(ctx, client, {
 			type: 'provider_translation',
@@ -67,6 +76,21 @@ describe('dedicated provider translation transport', () => {
 
 	it('forwards a plain switch (no conversion) with its destination', () => {
 		const configPatch = { toolType: 'codex', migrationAction: 'switch' };
+		handleProviderTranslation(ctx, client, {
+			type: 'provider_translation',
+			sessionId: 'source-agent',
+			configPatch,
+		} as WebClientMessage);
+		expect(ctx.sendError).not.toHaveBeenCalled();
+		expect(updateSessionConfig).toHaveBeenCalledWith('source-agent', configPatch);
+	});
+
+	it('forwards the choice to continue one tab without a conversion', () => {
+		const configPatch = {
+			migrationAction: 'continue',
+			tabId: 'selected-tab',
+			translationFallback: 'transcript',
+		};
 		handleProviderTranslation(ctx, client, {
 			type: 'provider_translation',
 			sessionId: 'source-agent',

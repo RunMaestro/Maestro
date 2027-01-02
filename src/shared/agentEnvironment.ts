@@ -14,10 +14,13 @@
  *   2. session  - this agent's own vars, from Edit Agent, OR, when the agent has
  *      no vars record at all, agent: the provider-level set for its provider.
  *      Never both - the session record replaces the provider set.
+ *   3. gateway  - the base-URL variable the agent's Local Models gateway sets,
+ *      ONLY when layer 2 does not set that variable itself: an explicit user
+ *      variable wins over the gateway (`resolveAgentGateway`).
  */
 
 /** Which layer a value was set in. */
-export type EnvVarSource = 'global' | 'agent' | 'session';
+export type EnvVarSource = 'global' | 'agent' | 'session' | 'gateway';
 
 export interface ResolvedEnvVar {
 	key: string;
@@ -35,6 +38,11 @@ export interface AgentEnvironmentLayers {
 	agent?: Record<string, string>;
 	/** This agent's own overrides. */
 	session?: Record<string, string>;
+	/**
+	 * What the agent's Local Models gateway would set (`gatewayEnvVarsFor`). A
+	 * key the agent's own layer already sets is left to that layer.
+	 */
+	gateway?: Record<string, string>;
 }
 
 /**
@@ -217,9 +225,20 @@ export function maskEnvRecords(value: unknown, key = ''): unknown {
  * @returns One entry per key, sorted by key for a stable read.
  */
 export function resolveAgentEnvironment(layers: AgentEnvironmentLayers): ResolvedEnvVar[] {
+	const userLayer = layers.session !== undefined ? layers.session : layers.agent;
 	const ordered: Array<[EnvVarSource, Record<string, string> | undefined]> = [
 		['global', layers.global],
 		layers.session !== undefined ? ['session', layers.session] : ['agent', layers.agent],
+		// The gateway yields to a variable the agent sets itself, so only the
+		// keys that layer leaves unset are applied here.
+		[
+			'gateway',
+			layers.gateway
+				? Object.fromEntries(
+						Object.entries(layers.gateway).filter(([key]) => !isEnvVarSet(userLayer, key))
+					)
+				: undefined,
+		],
 	];
 
 	const resolved = new Map<string, ResolvedEnvVar>();
@@ -242,6 +261,35 @@ export function resolveAgentEnvironment(layers: AgentEnvironmentLayers): Resolve
 	return [...resolved.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+/** What this computer can say about the environment of an agent whose turns a Federation host runs. */
+export interface HostedAgentEnvironment {
+	/** The agent's own variables: the one layer the host and this computer share. */
+	vars: ResolvedEnvVar[];
+	/** The layers the host fills from its own settings, which are not known here. */
+	hostLayers: EnvVarSource[];
+}
+
+/**
+ * The environment of a hosted agent (`hostedPointer()`), as far as it is known here. The host
+ * merges its OWN global and provider-level layers, and a Local Models gateway belongs to the
+ * machine it was set on, so this computer's layers name an account the turn never runs as. A
+ * provider-level set reaches no agent that has a record of its own, on the host as here.
+ */
+export function resolveHostedAgentEnvironment(
+	session: Record<string, string> | undefined
+): HostedAgentEnvironment {
+	return {
+		vars: resolveAgentEnvironment({ session }),
+		hostLayers: session === undefined ? ['global', 'agent'] : ['global'],
+	};
+}
+
+/** The line shown beside a {@link HostedAgentEnvironment}: whose layers are missing from it. */
+export function hostEnvironmentNote(host: string, hostLayers: readonly EnvVarSource[]): string {
+	const layers = hostLayers.map(envSourceLabel).join(' and ');
+	return `Runs on ${host}, which adds its own ${layers} variables. They are not known here.`;
+}
+
 /** Human label for a layer, for UI that explains where a value was set. */
 export function envSourceLabel(source: EnvVarSource): string {
 	switch (source) {
@@ -251,6 +299,8 @@ export function envSourceLabel(source: EnvVarSource): string {
 			return 'Provider';
 		case 'session':
 			return 'This agent';
+		case 'gateway':
+			return 'Local Models gateway';
 	}
 }
 
@@ -266,6 +316,15 @@ export function envSourceLabel(source: EnvVarSource): string {
  */
 export function isBlankEnvValue(value: string): boolean {
 	return value.trim() === '';
+}
+
+/**
+ * Whether a layer sets a variable to a real value. A blank value is an absence
+ * ({@link isBlankEnvValue}), so it does not count as the user setting it.
+ */
+export function isEnvVarSet(vars: Record<string, string> | undefined, key: string): boolean {
+	const value = vars?.[key];
+	return typeof value === 'string' && !isBlankEnvValue(value);
 }
 
 /**
@@ -288,6 +347,16 @@ export function isBlankEnvKey(key: string): boolean {
 }
 
 /**
+ * Whether a string is a portable environment variable NAME: a letter or
+ * underscore, then letters, digits, or underscores. POSIX shells refuse anything
+ * else in `export`, so a name outside this shape is a typo that no process will
+ * ever be able to read back.
+ */
+export function isValidEnvVarName(name: string): boolean {
+	return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+}
+
+/**
  * Drop entries a spawn must not export: blank values, and unnamed rows.
  *
  * Note this is the SPAWN-time rule, and it deliberately differs from
@@ -305,4 +374,32 @@ export function stripBlankEnvVars(
 		result[key] = value;
 	}
 	return result;
+}
+
+/**
+ * A variable whose value is built from the one the launch would otherwise
+ * carry, when replacing that value would lose something the launch needs.
+ * OpenCode's `OPENCODE_CONFIG_CONTENT` is one JSON document: it holds Maestro's
+ * permission block, or the user's own config, and a model source adds its
+ * provider to that document instead of taking its place.
+ */
+export type EnvVarMerge = (current: string | undefined) => string;
+
+/**
+ * Apply {@link EnvVarMerge}s to an environment record, in place. `current` is
+ * the record's own value, or `fallback`'s when the record does not set the
+ * variable (a layer that sits beneath the record, which the merge must still
+ * build on). A blank value counts as none.
+ */
+export function applyEnvVarMerges(
+	env: Record<string, string | undefined>,
+	merges: Record<string, EnvVarMerge> | undefined,
+	fallback?: Record<string, string | undefined>
+): void {
+	for (const [name, merge] of Object.entries(merges ?? {})) {
+		const current = [env[name], fallback?.[name]].find(
+			(value) => value !== undefined && !isBlankEnvValue(value)
+		);
+		env[name] = merge(current);
+	}
 }

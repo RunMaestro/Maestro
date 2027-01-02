@@ -7,6 +7,7 @@ import { formatDurationHuman, formatTokensCompact } from '../../../../shared/for
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { SortableTh } from '../../ui/SortableTh';
 import { useTableSort } from '../../../hooks/ui/useTableSort';
+import { refusalColor } from '../refusalColors';
 import { ShowMoreButton } from '../ShowMoreButton';
 
 /** Rows shown before "Show more". */
@@ -23,6 +24,9 @@ const COLUMNS: Array<[SlowRunSortKey, string]> = [
 	['tokens', 'Tokens'],
 ];
 
+/** A refused run names what ended it; its status is whatever the process exit gave. */
+const statusLabel = (run: CueSlowRun) => (run.refusal ? 'refused' : run.status);
+
 const providerLabel = (run: CueSlowRun) =>
 	run.agentType ? getAgentDisplayName(run.agentType) : '-';
 
@@ -33,7 +37,7 @@ function compareRuns(a: CueSlowRun, b: CueSlowRun, key: SlowRunSortKey): number 
 		case 'provider':
 			return providerLabel(a).localeCompare(providerLabel(b));
 		case 'status':
-			return a.status.localeCompare(b.status);
+			return statusLabel(a).localeCompare(statusLabel(b));
 		case 'started':
 			return a.startedAtMs - b.startedAtMs;
 		case 'duration':
@@ -78,8 +82,10 @@ export const SlowestRunsTable = memo(function SlowestRunsTable({
 	const headerClass =
 		'text-left text-xs font-medium uppercase tracking-wider px-3 py-2 border-b select-none';
 	const headerStyle = { color: theme.colors.textDim, borderColor: theme.colors.border };
-	const statusColor = (status: string) =>
-		status === 'completed' ? theme.colors.success : theme.colors.error;
+	const statusColor = (run: CueSlowRun) => {
+		if (run.refusal) return refusalColor(theme);
+		return run.status === 'completed' ? theme.colors.success : theme.colors.error;
+	};
 
 	return (
 		<div
@@ -141,8 +147,8 @@ export const SlowestRunsTable = memo(function SlowestRunsTable({
 										<td className="px-3 py-2" style={{ color: theme.colors.textDim }}>
 											{providerLabel(run)}
 										</td>
-										<td className="px-3 py-2 text-xs" style={{ color: statusColor(run.status) }}>
-											{run.status}
+										<td className="px-3 py-2 text-xs" style={{ color: statusColor(run) }}>
+											{statusLabel(run)}
 										</td>
 										<td className="px-3 py-2 font-mono" style={{ color: theme.colors.textDim }}>
 											{format(new Date(run.startedAtMs), 'MMM d HH:mm')}

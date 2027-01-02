@@ -53,7 +53,7 @@ When you reach a new rank, the Standing Ovation takes the stage: the new level's
 
 | Setting                                                                  | Default | What it does                                                          |
 | ------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------- |
-| **Settings > General > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
+| **Settings > Display > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
 | **Settings > General > Applause > Applause on level-up**                 | Off     | Plays a short recording of real applause, once, as the ovation opens. |
 
 With **Reduce motion** turned on in your operating system, the roses are not thrown and the house stands still.
@@ -139,7 +139,10 @@ one, Push Up has nothing to send, and the run's time is added when it finishes.
 
 When a submission cannot go through (you are offline, the server is unreachable,
 or you quit mid-run before the time was sent), Maestro keeps the unsent time in a
-queue and ships it at the next launch at the latest instead of dropping it. A
+queue and ships it as soon as a later submission goes through, or at the next launch,
+instead of dropping it. Each piece of time keeps the same id every time it is
+sent, so the leaderboard counts it once even when the server took it before it
+reported a failure. A
 **Push Up** that fails is not queued: click it again, and it works out what is
 missing afresh.
 

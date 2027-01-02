@@ -40,6 +40,7 @@ import {
 import type { Group, Theme } from '../../types';
 import { FilterInput } from '../ui/FilterInput';
 import { useExpandableSet } from './shared';
+import { describeCueBatteryWaiting } from '../../../shared/cue/battery-hold';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
 import type { CueRunResult, CueSessionStatus } from '../../../shared/cue/contracts';
 import {
@@ -72,6 +73,7 @@ import {
 	agentRunNowPlan,
 	formatDuration,
 	formatRelativeTime,
+	pipelineHealthColors,
 } from './cueModalUtils';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 
@@ -153,21 +155,6 @@ function emptySectionText(
 		return 'Owns no pipeline: its subscriptions run in pipelines another agent owns.';
 	}
 	return 'Owns no pipeline: its cue.yaml has no active subscription for this agent.';
-}
-
-function healthColor(status: CuePipelineHealthStatus, theme: Theme): string {
-	switch (status) {
-		case 'running':
-			return theme.colors.accent;
-		case 'invalid':
-			return theme.colors.warning;
-		case 'failing':
-			return theme.colors.error;
-		case 'healthy':
-			return theme.colors.success;
-		default:
-			return theme.colors.textDim;
-	}
 }
 
 interface PipelineRow {
@@ -563,11 +550,13 @@ export function PipelineListTab({
 		focusAgent
 	);
 
+	const healthColors = useMemo(() => pipelineHealthColors(theme.colors), [theme.colors]);
 	const renderRow = (row: PipelineRow) => (
 		<PipelineListRow
 			key={row.pipeline.id}
 			row={row}
 			theme={theme}
+			healthColors={healthColors}
 			expanded={expandedIds.has(row.pipeline.id)}
 			renaming={renamingId === row.pipeline.id}
 			suspendPending={pendingNames.has(row.pipeline.name)}
@@ -958,10 +947,11 @@ function PipelineSectionBlock({
 	);
 }
 
-/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth. */
+/** "Active", "Failing: name (3x)", "Paused" or "No Config", plus the queue depth and what waits for power. */
 function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: Theme }) {
 	const state = agentCueState(agent.status);
 	const failing = state === 'failing' ? (agent.status.failingSubscriptions ?? []) : [];
+	const waiting = agent.status.batteryWaiting ?? [];
 	return (
 		<span
 			className="flex items-center gap-1.5 text-xs min-w-0"
@@ -986,6 +976,19 @@ function AgentStateBadge({ agent, theme }: { agent: AgentSectionInfo; theme: The
 			{agent.queued > 0 && (
 				<span className="flex-shrink-0" style={{ color: theme.colors.textDim }}>
 					· {agent.queued} queued
+				</span>
+			)}
+			{waiting.length > 0 && (
+				<span
+					className="flex-shrink-0"
+					style={{ color: theme.colors.accent }}
+					title={[
+						waiting[0].reason,
+						...waiting.map((h) => `${h.subscriptionName}: ${describeCueBatteryWaiting(h)}`),
+					].join('\n')}
+					data-testid="pipeline-section-battery-waiting"
+				>
+					· {waiting.length} waiting for power
 				</span>
 			)}
 		</span>
@@ -1062,6 +1065,7 @@ function AgentActions({
 function PipelineListRow({
 	row,
 	theme,
+	healthColors,
 	expanded,
 	renaming,
 	suspendPending,
@@ -1076,6 +1080,7 @@ function PipelineListRow({
 }: {
 	row: PipelineRow;
 	theme: Theme;
+	healthColors: ReturnType<typeof pipelineHealthColors>;
 	expanded: boolean;
 	renaming: boolean;
 	suspendPending: boolean;
@@ -1092,7 +1097,7 @@ function PipelineListRow({
 	// Resume when every member is off; Suspend otherwise (a partly-off pipeline
 	// is still running, so the useful action is to finish switching it off).
 	const resumable = suspension?.state === 'suspended';
-	const badgeColor = healthColor(health.status, theme);
+	const badge = healthColors[health.status];
 	// "Run now" at the row level only when there is exactly ONE subscription to
 	// fire. With several triggers the button is ambiguous (which event is being
 	// simulated? they can carry entirely different prompts) and dangerous - a
@@ -1105,7 +1110,7 @@ function PipelineListRow({
 			className="rounded-md"
 			style={{
 				backgroundColor: theme.colors.bgActivity,
-				border: `1px solid ${health.status === 'invalid' || health.status === 'failing' ? `${badgeColor}55` : theme.colors.border}`,
+				border: `1px solid ${health.status === 'invalid' || health.status === 'failing' ? `${badge.tint}55` : theme.colors.border}`,
 			}}
 			data-testid={`pipeline-list-row-${pipeline.id}`}
 		>
@@ -1172,8 +1177,8 @@ function PipelineListRow({
 						</>
 					)}
 					<span
-						className="px-1.5 py-0.5 rounded text-2xs font-bold uppercase tracking-wide flex-shrink-0"
-						style={{ backgroundColor: `${badgeColor}20`, color: badgeColor }}
+						className="px-1.5 py-0.5 rounded text-2xs font-bold uppercase tracking-wide flex-shrink-0 whitespace-nowrap"
+						style={{ backgroundColor: badge.fill, color: badge.text }}
 					>
 						{health.label}
 					</span>
@@ -1187,7 +1192,7 @@ function PipelineListRow({
 								}}
 								disabled={suspendPending}
 								className="flex items-center gap-1 px-2 py-1 rounded text-xs whitespace-nowrap hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default"
-								style={{ color: resumable ? theme.colors.success : theme.colors.textDim }}
+								style={{ color: resumable ? healthColors.healthy.text : theme.colors.textDim }}
 								title={
 									resumable
 										? `Switch every subscription of "${pipeline.name}" back on`
@@ -1246,7 +1251,7 @@ function PipelineListRow({
 					className="text-xs-plus mt-1 flex items-center gap-1.5 flex-wrap"
 					style={{ color: theme.colors.textDim }}
 				>
-					<span style={{ color: badgeColor }}>{health.detail}</span>
+					<span style={{ color: badge.text }}>{health.detail}</span>
 					{health.lastRun && (
 						<>
 							<span>·</span>
@@ -1279,7 +1284,7 @@ function PipelineListRow({
 							<li
 								key={i}
 								className="text-xs-plus flex items-start gap-1.5"
-								style={{ color: theme.colors.warning }}
+								style={{ color: healthColors.invalid.text }}
 							>
 								<AlertTriangle className="w-3 h-3 flex-shrink-0 mt-[1px]" />
 								<span className="break-words">{issue}</span>

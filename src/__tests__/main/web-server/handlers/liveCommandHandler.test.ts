@@ -14,6 +14,7 @@ vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 const controller = {
 	getStatus: vi.fn(),
 	set: vi.fn(),
+	disconnectAll: vi.fn(),
 	startRemoteControl: vi.fn(),
 	stopRemoteControl: vi.fn(),
 	getNamedTunnel: vi.fn(),
@@ -177,6 +178,23 @@ describe('live_command handler', () => {
 			expect(controller.set).toHaveBeenCalledWith(target);
 		}
 	);
+
+	it('disconnect-all replies first, then disconnects, whatever state Live is in', async () => {
+		controller.disconnectAll.mockResolvedValue({ success: true });
+		const { client, send, pending } = createMockClient();
+		handler.handleMessage(client, {
+			type: 'live_command',
+			action: 'disconnect-all',
+			requestId: 'r1',
+		});
+		expect(reply(send)).toMatchObject({ changed: true, awaitRevision: OFF.revision + 1 });
+		expect(controller.disconnectAll).not.toHaveBeenCalled();
+
+		pending.forEach((cb) => cb());
+		await flush();
+		expect(controller.disconnectAll).toHaveBeenCalledOnce();
+		expect(controller.set).not.toHaveBeenCalled();
+	});
 
 	it('does not switch when the reply could not be sent', async () => {
 		const { client, pending } = createMockClient();

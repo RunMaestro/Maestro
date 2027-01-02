@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { resolveErrorProvider } from '../../utils/providerTabSessions';
 import type { Session, LeaderboardRegistration, AgentError } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 import type { UnifiedHistoryTabProps } from '../../components/DirectorNotes/UnifiedHistoryTab';
@@ -340,11 +341,16 @@ export function useModalHandlers(
 	// runs in its own terminal dialog, which replays the failed turn on Retry.
 	const handleInstallAfterError = useCallback((sessionId: string, tabId?: string) => {
 		const session = selectSessionById(sessionId)(useSessionStore.getState());
+		const errorTab = session?.aiTabs.find((tab) => tab.id === session.agentErrorTabId);
+		const agentId = session
+			? resolveErrorProvider(errorTab, session, session.agentError ?? undefined)
+			: undefined;
 		const store = useModalStore.getState();
 		store.closeModal('agentError');
 		store.openModal('providerInstall', {
 			sessionId,
 			tabId: tabId ?? session?.agentErrorTabId,
+			agentId,
 			reason: session?.agentError?.message,
 		});
 	}, []);
@@ -369,7 +375,13 @@ export function useModalHandlers(
 	// Historical errors get no recovery actions (they're read-only)
 	const { recoveryActions } = useAgentErrorRecovery({
 		error: effectiveError,
-		agentId: errorSession?.toolType || 'claude-code',
+		agentId: errorSession
+			? resolveErrorProvider(
+					errorSession.aiTabs.find((tab) => tab.id === errorSession.agentErrorTabId),
+					errorSession,
+					effectiveError
+				)
+			: 'claude-code',
 		sessionId: errorSession?.id || '',
 		onNewSession:
 			!isHistorical && errorSession

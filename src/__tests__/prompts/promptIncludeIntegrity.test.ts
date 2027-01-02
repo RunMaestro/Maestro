@@ -29,6 +29,17 @@ const DOC_PLACEHOLDERS = new Set(['_name']);
 /** Longest line a prompt may carry. Real prose stays well under it; table padding does not. */
 const MAX_LINE_LENGTH = 2000;
 
+/**
+ * Every new conversation of every agent pays for these files. The caps sit a little
+ * above their size after the 2026-12-28 trim: detail belongs in an on-demand include
+ * (`{{REF:_name}}`), so cut or move something before raising one.
+ */
+const MAX_ALWAYS_LOADED_CHARS: Record<string, number> = {
+	'maestro-system-prompt.md': 20_500,
+	'_rich-chat-rendering.md': 2_600,
+	'cue-system.md': 4_500,
+};
+
 describe('prompt include graph', () => {
 	test('every registered prompt has a file on disk', () => {
 		for (const { filename } of CORE_PROMPTS) {
@@ -60,6 +71,13 @@ describe('progressive-disclosure budget', () => {
 		);
 		expect(longest).toBeLessThanOrEqual(MAX_LINE_LENGTH);
 	});
+
+	test.each(Object.entries(MAX_ALWAYS_LOADED_CHARS))(
+		'%s stays under %d characters',
+		(file, cap) => {
+			expect(read(file).length).toBeLessThanOrEqual(cap);
+		}
+	);
 
 	test('the main system prompt links the split-out includes instead of inlining them', () => {
 		const prompt = read('maestro-system-prompt.md');

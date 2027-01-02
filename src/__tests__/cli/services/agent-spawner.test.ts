@@ -24,6 +24,9 @@ import { CODEX_STARTUP_TIMEOUT_MS } from '../../../shared/plugins/headless-agent
 
 // Create mock spawn function at module level
 const mockSpawnNativeSdkAgent = vi.hoisted(() => vi.fn());
+const mockCheckReplyInApp = vi.hoisted(() => vi.fn());
+vi.mock('../../../cli/services/refusal-check', () => ({ checkReplyInApp: mockCheckReplyInApp }));
+
 vi.mock('../../../cli/services/native-sdk-agent', () => ({
 	spawnNativeSdkAgent: mockSpawnNativeSdkAgent,
 }));
@@ -157,10 +160,21 @@ vi.mock('../../../main/agents/opencode-config', () => ({
 	withOpenCodeUserDenyRules: vi.fn(async (env: Record<string, string | undefined>) => env),
 }));
 
+const mockSettings: Record<string, unknown> = {};
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
 	readSshRemotes: () => mockReadSshRemotes(),
+	readSettingValue: (key: string) => mockSettings[key],
+}));
+
+// The agent's model source: how its source is looked up is run-on.test.ts's
+// business. Here the answer is decided, and the tests say what the spawner does
+// with it. By default the agent has none.
+const mockPrepareCliRunOn = vi.fn();
+vi.mock('../../../cli/services/run-on', () => ({
+	prepareCliRunOn: (...args: unknown[]) => mockPrepareCliRunOn(...args),
+	reportedCliModelWindow: async () => undefined,
 }));
 
 // Mock the OpenCode version and level lookup, which would run the real binary
@@ -250,6 +264,7 @@ describe('agent-spawner', () => {
 		(mockChild as EventEmitter).removeAllListeners();
 		mockGetAgentCustomPath.mockReturnValue(undefined);
 		mockReadAgentConfig.mockReturnValue({});
+		mockPrepareCliRunOn.mockResolvedValue({ kind: 'none' });
 		// The remote the SSH tests point at. The launch plan resolves it before
 		// the wrapper runs, so a remote missing from this list is an error.
 		mockReadSshRemotes.mockReturnValue([
@@ -2515,6 +2530,58 @@ describe('agent-spawner', () => {
 			expect(options.env.MAESTRO_TEST_LAYER).toBe('session');
 		});
 
+		// `maestro-cli send`: the spawned agent is a consult made on a chain, and
+		// its own consults have to spend that chain's budget from its own place.
+		describe('consultChain', () => {
+			const CHAIN = 'MAESTRO_CONSULT_CHAIN';
+			const DEPTH = 'MAESTRO_CONSULT_DEPTH';
+
+			afterEach(() => {
+				vi.unstubAllEnvs();
+			});
+
+			it('states the chain in the spawned agent env, over the one this process inherited', async () => {
+				// The caller's own place: same chain, one hop up.
+				vi.stubEnv(CHAIN, 'chain-a');
+				vi.stubEnv(DEPTH, '1');
+
+				const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+					consultChain: { chainId: 'chain-a', depth: 2 },
+				});
+				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+				const { options } = spawnCall();
+				expect(options.env[CHAIN]).toBe('chain-a');
+				expect(options.env[DEPTH]).toBe('2');
+			});
+
+			it('states it for a JSON-line agent too', async () => {
+				vi.stubEnv(CHAIN, '');
+				vi.stubEnv(DEPTH, '');
+
+				const p = spawnAgent('opencode', '/p', 'hi', undefined, {
+					consultChain: { chainId: 'chain-b', depth: 0 },
+				});
+				await driveSpawnToCompletion(p, 0);
+
+				const { options } = spawnCall();
+				expect(options.env[CHAIN]).toBe('chain-b');
+				expect(options.env[DEPTH]).toBe('0');
+			});
+
+			it('leaves the inherited chain alone when the spawn states none', async () => {
+				vi.stubEnv(CHAIN, 'chain-a');
+				vi.stubEnv(DEPTH, '1');
+
+				const p = spawnAgent('claude-code', '/p', 'hi');
+				await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+				const { options } = spawnCall();
+				expect(options.env[CHAIN]).toBe('chain-a');
+				expect(options.env[DEPTH]).toBe('1');
+			});
+		});
+
 		it('shell env wins over agent defaultEnvVars when user has no customEnvVars', async () => {
 			// Regression: agent.defaultEnvVars must NOT silently override a value
 			// the shell already exports. OpenCode has OPENCODE_CONFIG_CONTENT in
@@ -2601,6 +2668,146 @@ describe('agent-spawner', () => {
 
 			const { args } = spawnCall();
 			expect(args).not.toContain('--model');
+		});
+	});
+
+	describe("spawnAgent: the agent's model source", () => {
+		isolateAgentEnv();
+
+		const OLLAMA = {
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		};
+		const QWEN = { type: 'source', endpointId: OLLAMA.id, model: 'qwen3:latest' };
+		const ready = (toolType: string, key?: string) => ({
+			kind: 'ready',
+			runOn: { toolType, target: QWEN, endpoint: OLLAMA, key },
+			model: QWEN.model,
+			label: 'qwen3:latest on Ollama',
+		});
+
+		beforeEach(() => {
+			mockSpawn.mockReturnValue(mockChild);
+		});
+
+		it('hands the stored target, the provider and the user vars to the lookup', async () => {
+			const sshRemoteConfig = { enabled: false, remoteId: null };
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				runOn: QWEN,
+				customEnvVars: { FOO: 'bar' },
+				sshRemoteConfig,
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			expect(mockPrepareCliRunOn).toHaveBeenCalledWith({
+				toolType: 'claude-code',
+				target: QWEN,
+				userEnvVars: { FOO: 'bar' },
+				sshRemoteConfig,
+			});
+		});
+
+		it('points Claude Code at the source, with the model in place of its own', async () => {
+			mockPrepareCliRunOn.mockResolvedValue(ready('claude-code'));
+
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				runOn: QWEN,
+				customModel: 'opus',
+			});
+			const result = await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			expect(result.success).toBe(true);
+			const { args, options } = spawnCall();
+			expect(args[args.indexOf('--model') + 1]).toBe('qwen3:latest');
+			expect(args.filter((arg) => arg === '--model')).toHaveLength(1);
+			expect(args).not.toContain('opus');
+			expect(options.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11434');
+			expect(options.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('qwen3:latest');
+			// Blank, so a key the shell holds for Anthropic is not sent to the source.
+			expect(options.env.ANTHROPIC_API_KEY).toBe('');
+		});
+
+		it('gives Codex a provider of its own ahead of exec, and the model after it', async () => {
+			mockPrepareCliRunOn.mockResolvedValue(ready('codex', 'sk-source'));
+
+			const p = spawnAgent('codex', '/p', 'hi', undefined, { runOn: QWEN });
+			await driveSpawnToCompletion(p, 0, CODEX_INIT());
+
+			const { args, options } = spawnCall();
+			const provider = args.findIndex((arg) => arg.startsWith('model_providers.maestro='));
+			expect(provider).toBeGreaterThan(-1);
+			expect(provider).toBeLessThan(args.indexOf('exec'));
+			expect(args[provider]).toContain("base_url='http://127.0.0.1:11434/v1'");
+			expect(args.indexOf('-m')).toBeGreaterThan(args.indexOf('exec'));
+			expect(args[args.indexOf('-m') + 1]).toBe('qwen3:latest');
+			expect(options.env.MAESTRO_RUN_ON_KEY).toBe('sk-source');
+		});
+
+		it('takes the place of the gateway', async () => {
+			mockPrepareCliRunOn.mockResolvedValue(ready('claude-code'));
+
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				runOn: QWEN,
+				gatewayUrl: 'http://127.0.0.1:8787/anthropic',
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			expect(spawnCall().options.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11434');
+		});
+
+		it('keeps Claude Code on claude --print when the agent selected the TUI', async () => {
+			mockPrepareCliRunOn.mockResolvedValue(ready('claude-code'));
+			// maestro-p is "present", as in the interactive token source test above.
+			vi.mocked(fs.accessSync).mockReturnValue(undefined);
+			vi.mocked(fs.existsSync).mockImplementation((p) => !String(p).endsWith('app.asar'));
+
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				runOn: QWEN,
+				enableMaestroP: true,
+				maestroPMode: 'interactive',
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			const { command, args, options } = spawnCall();
+			// Not rewritten to maestro-p: the recipe was measured on `claude --print`.
+			expect(command).not.toBe(process.execPath);
+			expect(args.some((arg) => /maestro-p\.js$/.test(String(arg)))).toBe(false);
+			expect(options.env.MAESTRO_CLAUDE_BIN).toBeUndefined();
+		});
+
+		it.each(['claude-code', 'codex'] as const)(
+			"fails a %s turn by name when the target cannot run, and never spawns it on the provider's model",
+			async (toolType) => {
+				mockPrepareCliRunOn.mockResolvedValue({
+					kind: 'refused',
+					code: 'run-on-source-unreachable',
+					message:
+						'This agent is set to run on qwen3:latest on Ollama, but the source "Ollama" did not answer.',
+				});
+
+				const result = await spawnAgent(toolType, '/p', 'hi', undefined, { runOn: QWEN });
+
+				expect(result.success).toBe(false);
+				expect(result.error).toContain('set to run on qwen3:latest on Ollama');
+				expect(mockSpawn).not.toHaveBeenCalled();
+			}
+		);
+
+		it('fails the turn when the plan refuses the prepared target', async () => {
+			// The source was switched off between the lookup and the plan.
+			mockPrepareCliRunOn.mockResolvedValue({
+				...ready('claude-code'),
+				runOn: { toolType: 'claude-code', target: QWEN, endpoint: { ...OLLAMA, enabled: false } },
+			});
+
+			const result = await spawnAgent('claude-code', '/p', 'hi', undefined, { runOn: QWEN });
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('the source "Ollama" is disabled');
+			expect(mockSpawn).not.toHaveBeenCalled();
 		});
 	});
 
@@ -2919,6 +3126,22 @@ describe('agent-spawner', () => {
 			expect(spawnCall()).toMatchObject({
 				command: 'ssh',
 				args: ['remotehost', 'claude --print -- hi'],
+			});
+		});
+
+		// A remote inherits nothing from this process, so the chain reaches the
+		// agent only through the env the wrapper is handed.
+		it('carries the consult chain to the remote agent', async () => {
+			mockWrapSpawnWithSsh.mockResolvedValue(sshWrapResult());
+
+			const p = spawnAgent('claude-code', '/p', 'hi', undefined, {
+				sshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				consultChain: { chainId: 'chain-a', depth: 2 },
+			});
+			await driveSpawnToCompletion(p, 0, CLAUDE_OK());
+
+			expect(mockWrapSpawnWithSsh.mock.calls[0][0]).toMatchObject({
+				customEnvVars: { MAESTRO_CONSULT_CHAIN: 'chain-a', MAESTRO_CONSULT_DEPTH: '2' },
 			});
 		});
 
@@ -4864,6 +5087,134 @@ describe('agent-spawner', () => {
 				const { args } = spawnCall();
 				expect(args[args.length - 1]).toContain('user msg');
 				expect(fs.writeFileSync).not.toHaveBeenCalled();
+			});
+		});
+	});
+
+	describe('a refused turn', () => {
+		const line = (record: Record<string, unknown>) => `${JSON.stringify(record)}\n`;
+		const refusedTurn =
+			line({
+				type: 'assistant',
+				session_id: 'sess-1',
+				message: {
+					id: 'm1',
+					model: 'claude-opus-5-6',
+					stop_reason: 'refusal',
+					stop_details: { type: 'refusal', category: 'cyber' },
+				},
+			}) +
+			line({
+				type: 'result',
+				subtype: 'success',
+				is_error: true,
+				result: 'x',
+				session_id: 'sess-1',
+			});
+		const answer = line({
+			type: 'result',
+			subtype: 'success',
+			is_error: false,
+			result: 'Done.',
+			session_id: 'sess-2',
+		});
+
+		beforeEach(() => {
+			mockSettings.refusalSideStepEnabled = true;
+			mockSettings.modelMap = {
+				refusal: { type: 'provider', agentId: 'claude-code', modelId: 'claude-sonnet-5-6' },
+			};
+		});
+		afterEach(() => {
+			for (const key of Object.keys(mockSettings)) delete mockSettings[key];
+		});
+
+		/** Answer the nth process of this test, and let its listeners go before the next one. */
+		async function finish(nth: number, output: string, code = 0) {
+			await waitForSpawnCall(nth);
+			await yieldTick();
+			mockStdout.emit('data', Buffer.from(output));
+			await yieldTick();
+			const child = mockChild as EventEmitter;
+			const closers = child.listeners('close');
+			child.removeAllListeners();
+			mockStdout.removeAllListeners();
+			mockStderr.removeAllListeners();
+			for (const close of closers) close.call(child, code, null);
+		}
+		const call = (nth: number) =>
+			mockSpawn.mock.calls[nth - 1] as unknown as [string, string[], { env: NodeJS.ProcessEnv }];
+
+		it('is asked again on the Refusal model, and that answer is the result', async () => {
+			const pending = spawnAgent('claude-code', '/proj', 'scan it', undefined, {
+				customModel: 'claude-opus-5-6',
+			});
+			await finish(1, refusedTurn, 1);
+			await finish(2, answer);
+
+			expect(await pending).toMatchObject({ success: true, response: 'Done.' });
+			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBe('1');
+			expect(call(2)[1].join(' ')).toContain('--model claude-sonnet-5-6');
+			expect(call(2)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		it('ends on the own model with its own fallback when the Refusal model fails', async () => {
+			const pending = spawnAgent('claude-code', '/proj', 'scan it', undefined, {
+				customModel: 'claude-opus-5-6',
+			});
+			await finish(1, refusedTurn, 1);
+			await finish(2, '', 1);
+			await finish(3, answer);
+
+			expect(await pending).toMatchObject({ success: true, response: 'Done.' });
+			expect(call(3)[1].join(' ')).toContain('--model claude-opus-5-6');
+			expect(call(3)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		it('stands when side-stepping is off', async () => {
+			mockSettings.refusalSideStepEnabled = false;
+			const pending = spawnAgent('claude-code', '/proj', 'scan it');
+			await finish(1, refusedTurn, 1);
+			expect((await pending).success).toBe(false);
+			expect(mockSpawn).toHaveBeenCalledOnce();
+			expect(call(1)[2].env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK).toBeUndefined();
+		});
+
+		describe('that declined one step in words', () => {
+			const declining = answer.replace('Done.', "Cart ready. I don't enter card numbers.");
+			const run = (askDeclinedStep: boolean) =>
+				spawnAgent('claude-code', '/proj', 'buy it', undefined, {
+					customModel: 'claude-opus-5-6',
+					askDeclinedStep,
+				});
+			beforeEach(() => {
+				mockSettings.refusalDeclinedStep = 'ask';
+				mockCheckReplyInApp.mockReset().mockResolvedValue({
+					status: 'declined',
+					step: 'Enter the card number.',
+					quote: "I don't enter card numbers",
+					asked: 'buy it',
+				});
+			});
+
+			it('asks the Refusal model for it, and returns both replies on its own session', async () => {
+				const pending = run(true);
+				await finish(1, declining);
+				await finish(2, answer.replace('sess-2', 'sess-3'));
+
+				const result = await pending;
+				expect(result).toMatchObject({ success: true, agentSessionId: 'sess-2' });
+				expect(result.response).toMatch(/^Cart ready\.[\s\S]*Done\.$/);
+				expect(call(2)[1].join(' ')).toContain('--model claude-sonnet-5-6');
+				expect(call(2)[1].join(' ')).not.toContain('--resume');
+			});
+
+			it('leaves the turns of a caller that did not ask for it alone', async () => {
+				const pending = run(false);
+				await finish(1, declining);
+				expect((await pending).response).toBe("Cart ready. I don't enter card numbers.");
+				expect(mockCheckReplyInApp).not.toHaveBeenCalled();
+				expect(mockSpawn).toHaveBeenCalledOnce();
 			});
 		});
 	});

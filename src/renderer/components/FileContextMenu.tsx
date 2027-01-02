@@ -7,7 +7,7 @@
  */
 
 import { useCallback } from 'react';
-import { FileText, Target, ExternalLink, FolderOpen, Copy, BookText } from 'lucide-react';
+import { File, FileText, Target, ExternalLink, FolderOpen, Copy, BookText } from 'lucide-react';
 import type { Theme } from '../types';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { getRevealLabel } from '../utils/platformUtils';
@@ -19,6 +19,8 @@ import {
 } from '../services/fileActions';
 import { useCanOpenInObsidian } from '../hooks/file/useCanOpenInObsidian';
 import { ContextMenu, ContextMenuDivider, ContextMenuItem } from './ui/ContextMenu';
+import { ContextMenuHeader, contextMenuIconStyle } from './ui/ContextMenuHeader';
+import { hostShellAvailable, openFileForUserLabel } from '../services/hostShell';
 
 export interface FileContextMenuState {
 	x: number;
@@ -97,6 +99,8 @@ export function FileContextMenu({
 	}, [menu.filePath, sshRemoteId, onDismiss]);
 
 	const showDocGraph = isMarkdownFile(menu.fileName);
+	// Row icons in the accent; destructive rows keep their error color.
+	const iconStyle = contextMenuIconStyle(theme);
 
 	return (
 		<ContextMenu
@@ -107,12 +111,13 @@ export function FileContextMenu({
 			minWidth="11.25rem"
 			className="rounded-lg overflow-hidden whitespace-nowrap"
 		>
-			<div className="p-1">
+			<ContextMenuHeader theme={theme} label={menu.fileName} icon={File} title={menu.filePath} />
+			<div className="px-1 pb-1">
 				{onPreview && (
 					<ContextMenuItem
 						theme={theme}
 						variant="padded"
-						icon={<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						icon={<FileText className="w-3.5 h-3.5" style={iconStyle} />}
 						label="Preview"
 						onClick={handlePreview}
 					/>
@@ -121,7 +126,7 @@ export function FileContextMenu({
 					<ContextMenuItem
 						theme={theme}
 						variant="padded"
-						icon={<Target className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						icon={<Target className="w-3.5 h-3.5" style={iconStyle} />}
 						label="Document Graph"
 						onClick={handleFocusInGraph}
 					/>
@@ -129,8 +134,8 @@ export function FileContextMenu({
 				<ContextMenuItem
 					theme={theme}
 					variant="padded"
-					icon={<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
-					label="Open in Default App"
+					icon={<ExternalLink className="w-3.5 h-3.5" style={iconStyle} />}
+					label={openFileForUserLabel()}
 					onClick={handleOpenInDefaultApp}
 				/>
 				{canOpenInObsidian && (
@@ -146,24 +151,27 @@ export function FileContextMenu({
 				<ContextMenuItem
 					theme={theme}
 					variant="padded"
-					icon={<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+					icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
 					label="Copy Path"
 					onClick={handleCopyPath}
 				/>
 				<ContextMenuItem
 					theme={theme}
 					variant="padded"
-					icon={<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+					icon={<Copy className="w-3.5 h-3.5" style={iconStyle} />}
 					label="Copy File Name"
 					onClick={handleCopyFileName}
 				/>
-				<ContextMenuItem
-					theme={theme}
-					variant="padded"
-					icon={<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
-					label={getRevealLabel(window.maestro?.platform ?? '')}
-					onClick={handleRevealInFinder}
-				/>
+				{/* The host's file manager, so desktop only */}
+				{hostShellAvailable() && (
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<FolderOpen className="w-3.5 h-3.5" style={iconStyle} />}
+						label={getRevealLabel(window.maestro?.platform ?? '')}
+						onClick={handleRevealInFinder}
+					/>
+				)}
 			</div>
 		</ContextMenu>
 	);

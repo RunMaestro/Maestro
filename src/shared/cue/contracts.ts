@@ -6,7 +6,11 @@ import type { PluginJson } from '../plugins/primitives';
  */
 
 import type { TaskSelectionMode, UsageStats } from '../types';
+import type { RefusalReason } from '../stats-types';
+import type { CueGateOnUnavailable } from './gate';
+import type { CueBatteryWaitingSubscription, CueOnBattery } from './battery-hold';
 import type { EffortLevel, ModelTier } from '../modelTiers';
+import type { RunOnTarget } from '../local-models/run-on';
 import type { CueFailureStreak } from './failure-streak';
 import {
 	CUE_SHELL_ARG_MODES,
@@ -48,6 +52,8 @@ export type CueEventType =
 	| 'cli.trigger'
 	| 'presence.return'
 	| 'presence.leave'
+	| 'power.battery'
+	| 'power.ac'
 	| 'system.wake'
 	| 'agent.idle'
 	| 'webhook.received'
@@ -69,6 +75,8 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'cli.trigger',
 	'presence.return',
 	'presence.leave',
+	'power.battery',
+	'power.ac',
 	'system.wake',
 	'agent.idle',
 	'webhook.received',
@@ -316,6 +324,9 @@ export interface CueAutoRunConfig {
 	/** "Fresh context per" in the Auto Run window: one agent turn per task
 	 *  (`task`, the default when absent) or one per document (`document`). */
 	task_selection_mode?: TaskSelectionMode;
+	/** Where the run's model runs, in place of the agent's own model source
+	 *  (`BatchRunConfig.runOn`). Absent means the agent's own. */
+	run_on?: RunOnTarget;
 	/** Ignore the documents' `MAESTRO:MODEL` hints and run every task on the
 	 *  run's own model. Absent means the hints apply. */
 	ignore_model_hints?: boolean;
@@ -510,6 +521,38 @@ export interface CueSubscription {
 	 *  in its own file instead of bloating the YAML. */
 	fan_out_prompt_files?: string[];
 	filter?: Record<string, string | number | boolean>;
+	/** A condition in plain language that the event must meet before a run
+	 *  starts, such as "the comment asks for a code change or reports a bug".
+	 *  The `cue-gate` Local Models task answers it against the event payload;
+	 *  a "no" skips the run and records a `gated` event with the reason.
+	 *  Unlike `filter`, which drops an event before anything sees it, a gated
+	 *  event is kept in the activity log. Manual triggers are not gated. A cost
+	 *  control, not a security control: see `src/shared/cue/gate.ts`. */
+	gate?: string;
+	/** What a `gate` does when its model cannot answer (the task is off, the
+	 *  model is not installed, the server is down). `'run'` (the default)
+	 *  starts the run and warns the user; `'skip'` records a `gated` event
+	 *  instead. Ignored without a `gate`. */
+	gate_on_unavailable?: CueGateOnUnavailable;
+	/** Whether the `injection-screen` Local Models task scores the untrusted
+	 *  text of an event (an issue, its comments, a webhook payload) before a
+	 *  run starts. A value at or above `injection_threshold` blocks the run and
+	 *  records a `blocked-injection` event. Absent means the default: every
+	 *  GitHub and webhook event is screened, and so is an `action: command`
+	 *  subscription that substitutes an untrusted variable. See
+	 *  `src/shared/cue/injection-screen.ts` for the failure policy. */
+	screen_injection?: boolean;
+	/** The score (above 0, at most 1) at or above which a screened value
+	 *  blocks the run. Absent means 0.8. */
+	injection_threshold?: number;
+	/** Whether this subscription waits for power while the computer runs on
+	 *  battery. Absent means it follows the app's Save battery setting, which
+	 *  holds agent work on a clock or a GitHub poll. `'run'` starts it on
+	 *  battery anyway (work with a deadline); `'hold'` makes it wait whatever
+	 *  the setting says (a heavy shell command). A manual run never waits. Not
+	 *  accepted on `time.once`, `cli.trigger` or `plugin.event`. See
+	 *  `src/shared/cue/battery-hold.ts`. */
+	on_battery?: CueOnBattery;
 	repo?: string;
 	poll_minutes?: number;
 	gh_state?: CueGitHubState;
@@ -667,7 +710,9 @@ export interface CueSettings {
 	 * comment - including those in private repositories - to defense.0din.ai. The
 	 * check also no-ops unless `ODIN_API_TOKEN` is set in the environment.
 	 *
-	 * Defaults to true.
+	 * Defaults to false: the local prompt-injection screen
+	 * (`src/shared/cue/injection-screen.ts`) checks the same text on this machine.
+	 * A managed policy can still require it.
 	 */
 	susfactor_enabled?: boolean;
 	/**
@@ -738,7 +783,7 @@ export const DEFAULT_CUE_SETTINGS: CueSettings = {
 	timeout_on_fail: 'break',
 	max_concurrent: 1,
 	queue_size: 512,
-	susfactor_enabled: true,
+	susfactor_enabled: false,
 	susfactor_threshold: 0.95,
 	failure_alert_threshold: 3,
 };
@@ -814,15 +859,46 @@ export interface CueEvent {
 	payload: Record<string, unknown>;
 }
 
-/** Status of a Cue run */
+/**
+ * Status of a Cue run.
+ *
+ * Two statuses are not runs, because nothing was spawned (see
+ * {@link isCueRunSkipped}):
+ *
+ * - `gated`: the subscription's `gate` said the event does not need a run. It
+ *   is recorded so the activity list can show the event and the reason. It is
+ *   not a failure.
+ * - `blocked-injection`: the prompt-injection screen refused the run, or held it
+ *   because nothing could score the text. It IS a failure the user has to see (see {@link isCueRunBlocked}), but it spent no
+ *   agent time, so it stays out of run counts and averages.
+ */
 export type CueRunStatus =
 	| 'running'
 	| 'completed'
 	| 'failed'
 	| 'timeout'
 	| 'stopped'
+	| 'gated'
+	| 'blocked-injection'
 	| 'paused_policy'
 	| 'blocked_policy';
+
+/**
+ * Whether a status records an event that was skipped before anything was
+ * spawned. Code that counts runs, run time, or tokens leaves these out.
+ */
+export function isCueRunSkipped(status: CueRunStatus | string): boolean {
+	return status === 'gated' || status === 'blocked-injection';
+}
+
+/**
+ * Whether a status records a run the prompt-injection screen refused. Unlike
+ * `gated`, a block is a failure: pipeline health, History, and the group
+ * failure count all keep it.
+ */
+export function isCueRunBlocked(status: CueRunStatus | string): boolean {
+	return status === 'blocked-injection';
+}
 
 /** Result of a completed (or failed/timed-out) Cue run */
 export interface CueRunResult {
@@ -878,6 +954,12 @@ export interface CueRunResult {
 	 * output never produced one.
 	 */
 	usage?: UsageStats | null;
+	/**
+	 * Set when a refusal is what ended the run, so the statistics count it as
+	 * refused and not as failed or completed. The run's `status` is unchanged, and
+	 * so is everything that follows from it (chains, alerts, History).
+	 */
+	refusal?: RefusalReason;
 	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy event governed this run. */
 	policyReceiptId?: string | null;
 	/** Canonical `policyId` associated with a `paused_policy`, `blocked_policy`, or waived run. */
@@ -904,6 +986,9 @@ export interface CueSessionStatus {
 	 *  alert threshold. Omitted when none are failing. The dashboard shows the
 	 *  agent as Failing (red) instead of Active while this is non-empty. */
 	failingSubscriptions?: CueFailureStreak[];
+	/** Subscriptions on this agent with work waiting for power. Omitted when
+	 *  none are. */
+	batteryWaiting?: CueBatteryWaitingSubscription[];
 }
 
 /** Session data with subscriptions for the Cue graph visualization */

@@ -51,6 +51,7 @@ import {
 	type GitHubLabelFilters,
 } from './cue-github-items';
 import { resolveSusFactorMaxChars } from './cue-susfactor';
+import { hasReviewBotLogin } from '../../shared/cue/review-bots';
 
 export type { GitHubComment } from './cue-github-items';
 
@@ -119,6 +120,13 @@ interface RawGitHubComment {
 	body?: string;
 	createdAt?: string;
 	url?: string;
+}
+
+/** Who wrote one comment, as projected from the REST comments feed. */
+interface RawCommentAuthor {
+	url: string;
+	id: number;
+	type: string;
 }
 
 /** Normalize one item from `gh pr list` / `gh issue list` JSON. */
@@ -319,7 +327,7 @@ export interface CueGitHubPollerConfig {
 	 * trigger source does not pass it. Defaults to always-active when omitted.
 	 */
 	isActive?: () => boolean;
-	/** Whether SusFactor truncation alignment is active (defaults to true). */
+	/** Whether SusFactor truncation alignment is active (defaults to false). */
 	susfactorEnabled?: boolean;
 	/** Max cumulative characters scored/injected when SusFactor is active (defaults to 20,000). */
 	susfactorMaxChars?: number;
@@ -470,6 +478,52 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 	}
 
 	/**
+	 * Mark the comments a review bot wrote with the account id and type GitHub
+	 * has for their author. `gh pr view` prints a login only, and a person can
+	 * hold a bot's login, so the REST feed is asked, and only when a login could
+	 * be a review bot's. With no answer the comments stay unmarked, which makes
+	 * them ordinary outside text. A rate limit is thrown, so the poll backs off.
+	 */
+	async function withVerifiedAuthors(
+		comments: GitHubComment[],
+		repo: string,
+		itemNumber: number,
+		sinceIso: string | null
+	): Promise<GitHubComment[]> {
+		if (!comments.some((comment) => hasReviewBotLogin(comment.author))) return comments;
+		const since = sinceIso && Number.isFinite(Date.parse(sinceIso)) ? `&since=${sinceIso}` : '';
+		try {
+			const { stdout } = await runGh(
+				ghCommand!,
+				[
+					'api',
+					`repos/${repo}/issues/${itemNumber}/comments?per_page=100${since}`,
+					'--paginate',
+					'--jq',
+					'.[] | {url: .html_url, id: .user.id, type: .user.type}',
+				],
+				{ cwd: projectRoot, timeout: 30000 }
+			);
+			const authors = new Map(
+				stdout
+					.split('\n')
+					.filter((line) => line.trim() !== '')
+					.map((line) => JSON.parse(line) as RawCommentAuthor)
+					.map(({ url, id, type }) => [url, { authorId: id, authorType: type }] as const)
+			);
+			return comments.map((comment) => ({ ...comment, ...authors.get(comment.url) }));
+		} catch (err) {
+			if (isGitHubRateLimitError(err)) throw err;
+			const message = err instanceof Error ? err.message : String(err);
+			onLog(
+				'warn',
+				`[CUE] "${triggerName}" could not verify who wrote the comments on #${itemNumber}, so they are screened like any other: ${message}`
+			);
+			return comments;
+		}
+	}
+
+	/**
 	 * Fetch issue-style top-level comments for a single PR or issue, filtered
 	 * to those created strictly after `sinceIso`. Returns at most 50 comments
 	 * (the most recent if the API caps us). Inline review comments / thread
@@ -502,7 +556,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			const parsed = JSON.parse(stdout) as { comments?: RawGitHubComment[] };
 			const rawComments = parsed.comments ?? [];
 			const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
-			const mapped = rawComments
+			const recent = rawComments
 				.filter((c) => {
 					if (!c.createdAt) return false;
 					if (!sinceMs) return true;
@@ -517,7 +571,8 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 					url: c.url ?? '',
 				}))
 				.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-			if (config.susfactorEnabled === false) {
+			const mapped = await withVerifiedAuthors(recent, repo, itemNumber, sinceIso);
+			if (config.susfactorEnabled !== true) {
 				return {
 					comments: mapped,
 					omitted: false,

@@ -28,6 +28,7 @@ import {
 	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
 } from './sessionHelpers';
 import { runWorktreeSetupScript } from './worktreeSetupScript';
+import { startGroupOnboarding } from '../services/groupLifecycle';
 import { refuseAgentOutsideHost } from '../services/attachedHost';
 
 /**
@@ -267,6 +268,9 @@ export async function spawnWorktreeAgentAndDispatch(
 			]);
 		recordWorktreeAgentsCreated([newSession]);
 		dispatchSessionId = newSession.id;
+		// The group's Onboarding prompt, when it has one. It queues in its own tab,
+		// beside whatever this spawn dispatches.
+		startGroupOnboarding(newSession.id);
 	}
 
 	// Step 6: Populate config.worktree for PR creation if requested

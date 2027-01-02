@@ -287,6 +287,90 @@ describe('group chat engine', () => {
 				modelId: 'claude-opus-4-1',
 			});
 		});
+
+		it("runs a participant at its agent's own effort, as the agent's tab does", async () => {
+			h.launcher.resolveAgent = async (providerId) =>
+				({
+					...getAgentDefinition(providerId)!,
+					available: true,
+					path: '/usr/local/bin/claude',
+					capabilities: {},
+				}) as never;
+			h.sessions.push({
+				id: 'agent-alice',
+				name: 'Alice',
+				toolType: 'claude-code',
+				cwd: dir,
+				customEffort: 'high',
+			});
+			const chat = await chatWith('Alice');
+
+			const [alice] = await delegateTo(chat.id, 'Alice');
+
+			const args = h.spawns.find((s) => s.processId === alice)?.args ?? [];
+			expect(args.slice(args.indexOf('--effort'), args.indexOf('--effort') + 2)).toEqual([
+				'--effort',
+				'high',
+			]);
+		});
+	});
+
+	// The moderator picks agents from this roster, so it shows where each sits in the org
+	// structure and leaves out agents the user parked in a hidden group.
+	describe("the moderator's roster of available agents", () => {
+		it('labels group and lead, and leaves out agents in a hidden group', async () => {
+			h.sessions.push(
+				{
+					id: 'agent-lead',
+					name: 'Lead',
+					toolType: 'codex',
+					cwd: dir,
+					groupName: 'Platform',
+					isGroupLead: true,
+				},
+				{
+					id: 'agent-member',
+					name: 'Member',
+					toolType: 'claude-code',
+					cwd: dir,
+					groupName: 'Platform',
+				},
+				{ id: 'agent-loose', name: 'Loose', toolType: 'claude-code', cwd: dir },
+				{
+					id: 'agent-parked',
+					name: 'Parked',
+					toolType: 'claude-code',
+					cwd: dir,
+					groupName: 'Archive',
+					groupHidden: true,
+				}
+			);
+			const chat = await chatWith();
+
+			await h.engine.routeUserMessage(chat.id, 'Who owns the build?', h.launcher);
+
+			const prompt = moderatorSpawns().at(-1)?.prompt ?? '';
+			expect(prompt).toContain('- @Lead (codex, lead of group "Platform")');
+			expect(prompt).toContain('- @Member (claude-code, group "Platform")');
+			expect(prompt).toContain('- @Loose (claude-code)');
+			expect(prompt).not.toContain('@Parked');
+		});
+
+		it('still adds a hidden-group agent the user names', async () => {
+			h.sessions.push({
+				id: 'agent-parked',
+				name: 'Parked',
+				toolType: 'claude-code',
+				cwd: dir,
+				groupHidden: true,
+			});
+			const chat = await chatWith();
+
+			await h.engine.routeUserMessage(chat.id, '@Parked can you take this?', h.launcher);
+
+			const updated = await h.store.loadGroupChat(chat.id);
+			expect(updated?.participants.map((p) => p.name)).toContain('Parked');
+		});
 	});
 
 	// The host forwards this line to the System Log Viewer, and to disk with file logging on, so it

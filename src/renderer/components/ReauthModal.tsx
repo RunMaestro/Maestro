@@ -71,17 +71,25 @@ import {
 	getAgentLoginCommand,
 	loginShellSyntaxFor,
 } from '../../shared/agentMetadata';
-import { resolveAgentEnvironment, type ResolvedEnvVar } from '../../shared/agentEnvironment';
+import {
+	hostEnvironmentNote,
+	resolveAgentEnvironment,
+	resolveHostedAgentEnvironment,
+	type ResolvedEnvVar,
+} from '../../shared/agentEnvironment';
 import {
 	effectiveAgentCustomEnvVars,
 	getProviderProfileConfig,
+	hostedAgentAccountEnv,
 	resolveAgentProfile,
 } from '../../shared/providerProfiles';
-import { agentShellPrefix } from '../../shared/executionTarget';
+import { agentShellPrefix, turnHostPointer } from '../../shared/executionTarget';
 import { usePairedStation } from '../hooks/federation/usePairedStation';
 import { useSshRemoteNames } from '../hooks/stats/useProviderProfiles';
 import { getHomeDir, getHomeDirAsync } from '../utils/homeDir';
 import type { Theme } from '../types';
+import { projectTabProvider } from '../utils/providerTabSessions';
+import { isValidAgentId } from '../../shared/agentIds';
 
 export interface ReauthModalProps {
 	theme: Theme;
@@ -106,6 +114,12 @@ export function ReauthModal({
 	startLogin = false,
 	onClose,
 }: ReauthModalProps) {
+	// The outage owns the login even after the agent or composer switches harness.
+	session = projectTabProvider(
+		session,
+		undefined,
+		isValidAgentId(outage.toolType) ? outage.toolType : session.toolType
+	).agent;
 	const defaultShell = useSettingsStore((s) => s.defaultShell);
 	const shellArgs = useSettingsStore((s) => s.shellArgs);
 	const viewerShellEnvVars = useSettingsStore((s) => s.shellEnvVars);
@@ -113,17 +127,19 @@ export function ReauthModal({
 
 	const station = usePairedStation(session);
 	const onStation = station !== null;
-	// This computer's variables say nothing about a paired station, or about an agent only a host
-	// knows: a key set here would name the wrong account, or rule out a login the host needs. The
-	// agent's own vars are the host's too.
-	const hostOwnsEnv = onStation || session.onHost !== undefined;
-	const shellEnvVars = hostOwnsEnv ? undefined : viewerShellEnvVars;
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const hostName = station?.name ?? turnHostPointer(session, hostingOn)?.peer;
+	const onHost = hostName !== undefined || session.onHost !== undefined;
+	// This computer's variables say nothing about a host (a paired station, one reached over SSH,
+	// or the owner of an agent only it knows): a key set here would name the wrong account, or
+	// rule out a login the host needs. The agent's own vars are the host's too.
+	const shellEnvVars = onHost ? undefined : viewerShellEnvVars;
 
 	// One login shell per modal open. The `reauth-` prefix keeps the routing
 	// key from colliding with an agent's own terminal tabs (see LoginTerminal).
 	const ptySessionId = useMemo(
-		() => loginPtySessionId(agentShellPrefix('reauth', session.id)),
-		[session.id]
+		() => loginPtySessionId(`${agentShellPrefix('reauth', session.id)}-${outage.providerKey}`),
+		[session.id, outage.providerKey]
 	);
 
 	// The click counts for one agent: the open dialog can turn to another one that failed.
@@ -166,7 +182,7 @@ export function ReauthModal({
 	// auth failure is exactly when it needs to be visible. Merged the same way
 	// the spawner merges it, so this is what the login shell below actually got.
 	useEffect(() => {
-		if (hostOwnsEnv) {
+		if (onHost) {
 			setProviderEnv({});
 			return;
 		}
@@ -184,7 +200,7 @@ export function ReauthModal({
 		return () => {
 			cancelled = true;
 		};
-	}, [session.toolType, hostOwnsEnv]);
+	}, [session.toolType, onHost]);
 
 	const effectiveEnv: ResolvedEnvVar[] = useMemo(
 		() =>
@@ -195,6 +211,9 @@ export function ReauthModal({
 			}),
 		[shellEnvVars, providerEnv, session.customEnvVars]
 	);
+	const hostNote = hostName
+		? hostEnvironmentNote(hostName, resolveHostedAgentEnvironment(session.customEnvVars).hostLayers)
+		: undefined;
 
 	/**
 	 * Why this agent cannot be signed in from here, or null when it can.
@@ -237,7 +256,11 @@ export function ReauthModal({
 	 * credential store has no second account. A key or gateway on one agent is the switcher's to refuse.
 	 */
 	const canSwitchAccount =
-		!hostOwnsEnv && !sshConfig?.enabled && !!getProviderProfileConfig(session.toolType);
+		!onHost && !sshConfig?.enabled && !!getProviderProfileConfig(session.toolType);
+	// The switcher moves an agent's own provider. An agent here for a tab that runs on
+	// another one has nothing to switch for this login.
+	const switchesThisLogin = (sessionId: string) =>
+		canSwitchAccount && sessions.find((s) => s.id === sessionId)?.toolType === outage.toolType;
 	const hostIsBlockedAgent = blockedAgents.some((agent) => agent.sessionId === session.id);
 	const openAccountSwitcher = (sessionId: string) =>
 		useModalStore.getState().openModal('accountSwitcher', { sessionId });
@@ -291,10 +314,12 @@ export function ReauthModal({
 	 *
 	 * Null until the provider env has been read, and null for a config-dir
 	 * provider whose $HOME has not resolved yet - there is no account to name,
-	 * and guessing one is the exact failure this pill exists to prevent.
+	 * and guessing one is the exact failure this pill exists to prevent. Null too
+	 * for a hosted agent whose record names no account: its host picks it.
 	 */
 	const profile = useMemo(() => {
 		if (providerEnv === null) return null;
+		if (onHost && !hostedAgentAccountEnv(session.toolType, session.customEnvVars)) return null;
 		const remoteId =
 			station?.remoteId ?? (sshConfig?.enabled ? (sshConfig.remoteId ?? 'default') : null);
 		return resolveAgentProfile(
@@ -305,6 +330,8 @@ export function ReauthModal({
 		);
 	}, [
 		providerEnv,
+		onHost,
+		session.customEnvVars,
 		session.toolType,
 		profileEnv,
 		homeDir,
@@ -552,18 +579,22 @@ export function ReauthModal({
 						    button instead; any other lone agent needs its name as the link. */}
 						{canSwitchAccount && (blockedAgents.length > 1 || !hostIsBlockedAgent) ? (
 							<div className="min-w-0 flex flex-wrap gap-x-3 gap-y-1">
-								{blockedAgents.map((agent) => (
-									<button
-										key={agent.sessionId}
-										type="button"
-										onClick={() => openAccountSwitcher(agent.sessionId)}
-										className="max-w-full truncate underline decoration-dotted underline-offset-2 hover:opacity-80 transition-opacity"
-										title={`Switch ${agent.name} to another signed-in account`}
-										data-testid={`reauth-switch-${agent.sessionId}`}
-									>
-										{agent.name}
-									</button>
-								))}
+								{blockedAgents.map((agent) =>
+									switchesThisLogin(agent.sessionId) ? (
+										<button
+											key={agent.sessionId}
+											type="button"
+											onClick={() => openAccountSwitcher(agent.sessionId)}
+											className="max-w-full truncate underline decoration-dotted underline-offset-2 hover:opacity-80 transition-opacity"
+											title={`Switch ${agent.name} to another signed-in account`}
+											data-testid={`reauth-switch-${agent.sessionId}`}
+										>
+											{agent.name}
+										</button>
+									) : (
+										<span key={agent.sessionId}>{agent.name}</span>
+									)
+								)}
 							</div>
 						) : (
 							<span className="min-w-0">{blockedAgents.map((a) => a.name).join(', ')}</span>
@@ -595,7 +626,7 @@ export function ReauthModal({
 								{profileEnvHint}
 							</span>
 						)}
-						{canSwitchAccount && hostIsBlockedAgent && !loginBlockedReason && (
+						{switchesThisLogin(session.id) && hostIsBlockedAgent && !loginBlockedReason && (
 							<button
 								type="button"
 								onClick={() => openAccountSwitcher(session.id)}
@@ -609,6 +640,16 @@ export function ReauthModal({
 							</button>
 						)}
 					</div>
+				)}
+
+				{!profile && hostNote && (
+					<p
+						className="text-xs shrink-0 select-text"
+						style={{ color: theme.colors.warning }}
+						data-testid="reauth-host-env-note"
+					>
+						{hostNote}
+					</p>
 				)}
 
 				{/* Every other variable this agent runs with. Collapsed by default so
@@ -652,6 +693,7 @@ export function ReauthModal({
 									theme={theme}
 									vars={effectiveEnv}
 									emptyMessage={`No environment variables are set for ${session.name}.`}
+									note={profile ? hostNote : undefined}
 									testId="reauth-env"
 								/>
 							)}
@@ -747,7 +789,7 @@ export function ReauthModal({
 							cwd: session.cwd || session.projectRoot,
 							toolType: session.toolType,
 							customEnvVars: session.customEnvVars,
-							omitLocalEnv: hostOwnsEnv,
+							omitLocalEnv: onHost,
 						}}
 						onStatusChange={handleStatusChange}
 						testIdPrefix="reauth"

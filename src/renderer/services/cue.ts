@@ -22,6 +22,8 @@ import type {
 	ScheduledTaskUpdateInput,
 } from '../../shared/cue/scheduled-tasks';
 import { createIpcMethod } from './ipcWrapper';
+import type { CueOnBattery, CueOnBatteryWriteResult } from '../../shared/cue/battery-hold';
+import type { CueBatteryList } from '../../shared/cue/battery-list';
 import type { CueRunProgress, CueRunStory } from '../../shared/cue/run-story';
 import type { CueFleetRunGroup } from '../../shared/cue/fleet-summary';
 
@@ -65,6 +67,16 @@ export const cueService = {
 		includeHeartbeats: boolean;
 	}): Promise<CueFleetRunGroup[]> =>
 		cueWrite('getFleetHourRuns', () => window.maestro.cue.getFleetHourRuns(options)),
+	// Rethrow: an empty list says "no subscriptions", which a failed read is not.
+	getBatteryList: (): Promise<CueBatteryList> =>
+		cueWrite('getBatteryList', () => window.maestro.cue.getBatteryList()),
+	setSubscriptionOnBattery: (
+		subscriptionId: string,
+		onBattery: CueOnBattery | null
+	): Promise<CueOnBatteryWriteResult> =>
+		cueWrite('setSubscriptionOnBattery', () =>
+			window.maestro.cue.setSubscriptionOnBattery(subscriptionId, onBattery)
+		),
 	getQueueStatus: (): Promise<Record<string, number>> =>
 		cueRead('getQueueStatus', () => window.maestro.cue.getQueueStatus(), {}),
 	getMetrics: (): Promise<import('../../main/cue/cue-metrics').CueMetrics | null> =>

@@ -38,14 +38,14 @@ The dashboard opens on the tab you last viewed, and on your default time range. 
 
 ## Dashboard Tabs
 
-**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Activity**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
+**Overview**, **Agent Overview**, **Agents**, **Groups**, **Tokens**, **Models**, **Activity**, **Refusals**, **Auto Run**, and **Shortcuts** are always present. Two more tabs appear only when they have something to show:
 
-| Tab                | Appears when                                                                   |
-| ------------------ | ------------------------------------------------------------------------------ |
-| **Cue**            | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats                |
-| **Provider Usage** | at least one Claude, Codex, or Antigravity account has reported its plan quota |
+| Tab           | Appears when                                                                   |
+| ------------- | ------------------------------------------------------------------------------ |
+| **Cue**       | [Maestro Cue](./maestro-cue) is enabled alongside Usage & Stats                |
+| **Providers** | at least one Claude, Codex, or Antigravity account has reported its plan quota |
 
-**Provider Usage** reads what each provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
+**Providers** reads what each provider reports about your plan window. An account that uses an API key instead of a plan login never produces one.
 
 When the selected range has no recorded queries, only **Overview** and **Activity** show the "No usage data yet" message. The other tabs read other data (the live agent list, Auto Run records, Cue runs, transcripts, or plan quota), so they still show their content.
 
@@ -57,22 +57,22 @@ The Overview tab summarizes the selected range. It shows these sections, from to
 
 **Summary Cards:** Each card covers the selected range, except the cards that show a different scope beside the label.
 
-| Card                          | What it shows                                                                                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agents** (now)              | Agents that exist now, with a breakdown by status, and how many are shown in the Left Bar versus parked in a hidden group. Terminal-only agents are not counted.              |
-| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type. A note at the right of the header counts the AI tabs with replies you have not read.          |
-| **Total Queries**             | Agent turns in the range, with a sparkline.                                                                                                                                   |
-| **Queries/Agent**             | Queries per active agent. An active agent is one that ran at least one query in the range.                                                                                    |
-| **Tokens**                    | Input, output, and cache tokens from the per-turn records. When some queries have no token data, the card says how many of the queries are priced.                            |
-| **Cost** / **Est. Cost**      | API-equivalent cost of those tokens. The label changes to **Est. Cost**, and the value gets a `~`, when some of the cost is estimated from model rates.                       |
-| **Total Time**                | Total time spent on agent turns, with a sparkline.                                                                                                                            |
-| **Avg Duration**              | Average time per query.                                                                                                                                                       |
-| **Top Provider**              | The provider with the most queries, and its query count.                                                                                                                      |
-| **Current Streak** (all time) | Consecutive days with at least one query, with your best streak. It counts all recorded history, so a short range does not cut it off.                                        |
-| **Best Day**                  | The day with the most queries in the range.                                                                                                                                   |
-| **Active Days**               | Days with at least one query, out of the days in the range.                                                                                                                   |
-| **Image Annotations**         | Images you annotated in the range.                                                                                                                                            |
-| **Interactive vs Delegated**  | How the range's AI **time** divides between prompts you typed and work that ran without you (Auto Run and Cue). A split bar shows the ratio. Hidden if the split cannot load. |
+| Card                          | What it shows                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Agents** (now)              | Agents that exist now, with a breakdown by status, and how many are shown in the Left Bar versus parked in a hidden group. Terminal-only agents are not counted.                           |
+| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type. A note at the right of the header counts the AI tabs with replies you have not read.                       |
+| **Total Queries**             | Agent turns in the range, with a sparkline.                                                                                                                                                |
+| **Queries/Agent**             | Queries per active agent. An active agent is one that ran at least one query in the range.                                                                                                 |
+| **Tokens**                    | Input, output, and cache tokens from the per-turn records. When some queries have no token data, the card says how many of the queries are priced.                                         |
+| **Cost** / **Est. Cost**      | API-equivalent cost of those tokens. The label changes to **Est. Cost**, and the value gets a `~`, when some of the cost is estimated from model rates.                                    |
+| **Total Time**                | Total time spent on agent turns, with a sparkline.                                                                                                                                         |
+| **Avg Duration**              | Average time per query.                                                                                                                                                                    |
+| **Top Provider**              | The provider with the most queries, and its query count.                                                                                                                                   |
+| **Current Streak** (all time) | Consecutive days with at least one query, with your best streak. It counts all recorded history, so a short range does not cut it off.                                                     |
+| **Best Day**                  | The day with the most queries in the range.                                                                                                                                                |
+| **Active Days**               | Days with at least one query, out of the days in the range.                                                                                                                                |
+| **Image Annotations**         | Images you annotated in the range.                                                                                                                                                         |
+| **Interactive vs Delegated**  | How the range's AI **time** divides between prompts you typed and work that ran without you (Auto Run, Auto Drive, and Cue). A split bar shows the ratio. Hidden if the split cannot load. |
 
 <Note>
 When the range starts before the first day that has Cue statistics, the **Interactive vs Delegated** card shows that day, for example "Cue stats start Dec 10, 2026".
@@ -80,7 +80,7 @@ When the range starts before the first day that has Cue statistics, the **Intera
 
 **Tokens per Second:** Average and peak token speed for input, output, and the two combined. This row reads the same data as the [Token speed](#token-speed) section on the Tokens tab. Reading that data parses every agent transcript, which can be slow the first time. So the row shows a cached result, or a button that loads it. After you load it once, Maestro remembers the choice.
 
-**Delegation Score (all time):** One number for how much of your AI work runs without you. Auto Run and Maestro Cue count as delegated. A turn you typed and waited on does not. It is a share of **time**, not of turns, because an Auto Run batch is a few long turns while an afternoon of chat is hundreds of short ones.
+**Delegation Score (all time):** One number for how much of your AI work runs without you. Auto Run, turns that Auto Drive started for you, and Maestro Cue count as delegated. A turn you typed and waited on does not. It is a share of **time**, not of turns, because an Auto Run batch is a few long turns while an afternoon of chat is hundreds of short ones.
 
 The track has milestones at 25%, 50%, 75%, and 100%:
 
@@ -90,7 +90,7 @@ The track has milestones at 25%, 50%, 75%, and 100%:
 Under the track, Maestro names the next milestone and how much more delegated time it needs. The score covers all recorded history, so the range dropdown does not change it.
 
 <Note>
-Interactive and Auto Run records are never deleted, so they go back to your install. Cue statistics can start later, because older versions of Maestro deleted them with the run history. So the score takes its Cue time from a lifetime Cue time counter that this deletion did not touch.
+Interactive, Auto Run, and Auto Drive records are never deleted, so they go back to your install. Auto Drive turns from before Maestro counted them as delegated stay counted as interactive. Cue statistics can start later, because older versions of Maestro deleted them with the run history. So the score takes its Cue time from a lifetime Cue time counter that this deletion did not touch.
 </Note>
 
 **Query Duration Percentiles:** p50, p75, p90, p95, p99, and maximum query time, with the same figures for each provider. These show the long tail that an average hides.
@@ -103,6 +103,7 @@ Interactive and Auto Run records are never deleted, so they go back to your inst
 
 - **Interactive** - prompts you typed
 - **Auto Run** - Auto Run document work
+- **Auto Drive** - turns that [Auto Drive](/general-usage#auto-drive) started for you
 - **Cue** - Maestro Cue runs (only when Maestro Cue is enabled)
 
 Toggle between **Queries**, **Time**, and **Tokens**. Queries and Time use the same split as the **Interactive vs Delegated** card and the Delegation Score, so the three always agree. When the range starts before the first day that has Cue statistics, the chart says that the Cue slice covers only part of the range.
@@ -126,7 +127,7 @@ Agent Overview and **Agents** answer different questions. Agent Overview shows a
 
 ### Agents
 
-The Agents tab shows one card for each agent that exists now. Deleted agents have no card. Each card shows the agent name, a live status dot, and three stats for the selected range: **Queries**, **Tabs** (AI tabs open now), and **Auto %** (the share of the agent's queries that came from Auto Run). Below the stats is a sparkline of the last 7 calendar days. Worktree agents show a dashed border, a **WT** badge, and their checked-out branch.
+The Agents tab shows one card for each agent that exists now. Deleted agents have no card. Each card shows the agent name, a live status dot, and three stats for the selected range: **Queries**, **Tabs** (AI tabs open now), and **Auto %** (the share of the agent's queries that came from Auto Run or Auto Drive). Below the stats is a sparkline of the last 7 calendar days. Worktree agents show a dashed border, a **WT** badge, and their checked-out branch.
 
 **Sorting:** The **Sort by** control orders the cards by **Queries** (the default), Name, Created, Recent, Tabs, Auto %, or Provider. Provider groups the cards one account at a time. The stat you sort on is highlighted on every card. The corner badge of a card normally shows the agent's age. Under **Recent**, it shows the time of the agent's last query, and agents with no query in the range go to the bottom.
 
@@ -141,7 +142,7 @@ When a filter is set and the sort is Name, the best match goes first. Other sort
 
 **Provider accounts:** When your agents use more than one provider account, an **All providers** dropdown appears beside the filter box. It lists each account with the number of agents that use it (`Claude Code - smash (7)`, `Codex - Default account (3)`, `OpenCode (2)`). Select one to show only those agents. Every card also shows its account name as a badge. An agent that uses a plain `~/.claude` or `~/.codex` shows the provider instead (`Claude Code default`, `Codex default`), so the badges on a Claude card and a Codex card do not look the same. An account is the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that the agent runs against. Providers that keep one credential store show as one entry named after the provider. An agent that runs over SSH is filed under a separate account for its host (`smash @ myhost`), because the directory on that host holds the host's own login.
 
-The **N agents** chip on each row of the Provider Usage tab opens this tab, filtered to that account. That chip counts only local agents.
+The **N agents** chip on each row of the Providers tab opens this tab, filtered to that account. That chip counts only local agents.
 
 **Tile size:** `+` and `-` change the size of the cards, and `0` sets the default size. The buttons beside the **Sort by** control do the same. A wider card shows more of a long agent name. A narrower card fits more agents on the screen. Maestro remembers the size. The Groups tab has its own separate size.
 
@@ -152,7 +153,7 @@ The **N agents** chip on each row of the Provider Usage tab opens this tab, filt
 - **Tokens & Cost**: total tokens, input and output, cache reads, and cost. A note shows when some queries have no token data. A separate line shows the agent's lifetime tokens and cost since it was created.
 - **Daily Activity** for every day of the range.
 - **Time per Query**: minimum, median, p95, and maximum.
-- **Query Source**: the split between your prompts and Auto Run.
+- **Query Source**: the split between your prompts, Auto Run turns, and the turns that Auto Drive started.
 - **Auto Run**: **Runs**, **Tasks completed**, **Longest run**, and **Total run time** for the agent's Auto Runs in the range.
 - The worktree relationship (the parent of a worktree, or the number of worktrees of a parent).
 - The tab breakdown, described below.
@@ -180,7 +181,7 @@ One tile for each Left Bar group, which adds up the activity of every agent in t
 
 ![The Groups tab, with one tile per Left Bar group](./screenshots/usage-dashboard-groups.png)
 
-Each tile shows the group's emoji and name, the providers its agents use, the number of agents, an **auto** badge for the Auto Run share, and four values: **Queries**, **Time**, **Tokens**, and **Cost**. Below them is a sparkline of the last 14 calendar days.
+Each tile shows the group's emoji and name, the providers its agents use, the number of agents, an **auto** badge for the share that Auto Run and Auto Drive started, and four values: **Queries**, **Time**, **Tokens**, and **Cost**. Below them is a sparkline of the last 14 calendar days.
 
 - **Filter groups** narrows the tiles by name.
 - **Sort by** orders them by Queries (the default), Name, Time, Cost, or Agents.
@@ -291,101 +292,89 @@ The card is on the **Tokens** tab and under **Tokens per Second** on the Overvie
 
 How often a provider refused work (a quota limit or an overload) and [Agent Resilience](./agent-resilience) completed the turn anyway. The cards show **Outages Survived**, **Downtime Bridged** (the wait time of recovered outages), **Recovery Rate**, and **Auto-Retries Sent**. The **Outages Over Time** chart splits each day's outages into **Recovered** and **Stopped**. Maestro records an outage only when it ends.
 
-### Activity
+### Models
 
-The Activity tab shows when and how you work over time.
+What every model other than a provider's own did in the selected range: the Maestro model server, local servers such as Ollama and LM Studio, cloud endpoints, and System One engines such as Jev. The providers' own cloud sits beside them in the table, so you can compare.
 
-**Prompts:** How often you prompt your agents. A prompt is a message you sent to an agent. Auto Run is not included, which is the difference from **Queries** (every agent turn). The cards show:
+Where Tokens reads transcripts, Models reads what Maestro itself recorded: one row per housekeeping task run, per [System One](./local-models#system-one) decision, per background request the [token proxy](./local-models#the-maestro-proxy) routed, and per agent turn that ran on a [model source](./local-models#model-source). It loads that record on its own, so it fills in even when no agent turn is recorded in the range, and it refreshes when new stats arrive.
 
-- **Total Prompts**, with the number of active days.
-- **Average / Day**, and the average per active day.
-- **Busiest Day** and **Quietest Active Day**, with the median day.
-- **Streak in Range**, and the longest streak in the range.
-- **Peak Hour**, and the most prompts you sent in one hour.
-- **Time Between Prompts** (the median, while you work).
-- **Working Stretches**. A break longer than 30 minutes starts a new stretch.
+To open it from a terminal, run `maestro-cli open usage-dashboard --tab models`. The tab has no shortcut or command palette entry of its own: open the dashboard and move to it with `Cmd+Shift+[` / `Cmd+Shift+]`.
 
-Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
+**Summary Cards:**
 
-**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
+- **Requests** - Runs, agent turns and routed requests on other models, with the number of sources and how many failed
+- **Tokens** - Tokens read and written by other models, as `in · out`. Prompt-cache tokens are not counted here; hover **Tokens in** in the Sources table to see them
+- **On This Machine** - The share of all requests, provider clouds included, that ran on this computer, with `N of M requests` under it. It reads `-` when nothing ran. The in-process engine and the model server count. An endpoint counts only when its address is loopback, so a server on your LAN does not
+- **System One Decisions** - How many decisions System One made, with how many it answered and the spend, or `None in this range`
 
-**Activity Heatmap:** When the work happened, from real hourly data. The layout depends on the length of the range:
+**Sections:**
 
-- Up to a week: one column per day and one row per hour.
-- Up to about 90 days: one column per day and one row per 4-hour block.
-- Longer: one column per week and one row per weekday.
+| Section                 | What it shows                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Sources**             | One row per source: its kind (**In-process**, **Model server**, **Endpoint**, **System One**, or **Provider cloud**), the models it ran, where it ran (**This machine**, **Remote**, **Mixed** with the count for each, or **Unknown**), requests with the runs / turns / routed split, **Tokens in**, **Tokens out**, **Errors**, **p50** and **p95**. Click a column header to sort; the busiest source is first |
+| **Latency by Source**   | Two charts, **One request** and **One agent turn**. Each bar is solid to the median and faint to p95, fastest first, on a log scale because one chart holds a 4 ms lookup and a 4 s judge                                                                                                                                                                                                                          |
+| **Tasks**               | One sortable row per task: housekeeping tasks, System One tasks, and `agent:<verb>` for requests agents sent with `maestro-cli s1`. Columns are **Runs**, **Errors**, **Tokens**, **p50**, **p95** and **Where it ran**                                                                                                                                                                                            |
+| **Model Source Agents** | One tile per agent whose turns ran on a model source: the model and source, the harness, **Turns**, **Tokens in**, **Tokens out** and **p50 turn**                                                                                                                                                                                                                                                                 |
+| **System One**          | **How decisions ended** (**Answered**, **Failed open**, **Failed closed**, **No answer**, **Cancelled**), with how many were answered from the cache, timed out, and the spend. **Auto routing, by tier** (**Low**, **Medium**, **High**). A per-task table with a **Timed out** column, and a line per engine                                                                                                     |
+| **Token Proxy Savings** | Four headline figures, a daily chart, splits by mode, provider route and algorithm, the provider's own usage, then a row for **All agents** and one per agent. Marked **Estimate**. See **Token Proxy Savings, top to bottom** below                                                                                                                                                                               |
 
-Toggle between **Count** (queries) and **Duration** (time). The weekly layout also offers **Tokens**, because tokens are known only per day. The grid is one tab stop: the arrow keys move between cells, and `Home` / `End` go to the first or last column.
+A few things to know when reading it:
 
-**Duration Trends:** The average query duration for each day (each week, for ranges longer than 120 days). Each average is weighted by the number of queries, so a day with one query does not move the line as much as a day with two hundred. A day with no queries is a gap in the line. Turn on smoothing to add a trailing average of the last 7 days (or 4 weeks). It uses only earlier days, never later ones.
+- **Latency counts answered work only.** A failed run's duration is its timeout, so it would drag the figure for no reason. A latency shown with `turn` after it is a whole agent turn, shown only for a source that answered no model calls. A cancelled run is counted as cancelled, not as an error.
+- **A provider's own cloud has no error count.** Maestro records no outcome for those turns, so the column reads 0 there. Provider cloud rows are for comparison only and are not in the **Requests** and **Tokens** cards.
+- **Unknown is not remote.** A source that was removed from Settings, or an OpenJev engine with no address, cannot be placed, so it says Unknown and is left out of the On This Machine share.
+- **A timeout is not its own outcome.** It is why a decision failed, so it is counted in the failed slices and also shown on its own.
+- **System One reads a 30-day ledger.** On a quarter, year or all-time range the tab says the decision outcomes reach back only that far. The Auto routing split and the request counts in Sources go back the whole range.
+- **Token savings are estimates.** The proxy counts at 4 characters per token. A smaller outgoing payload does not establish billed token or cost savings: **Net savings** is the figure in money, and it is an estimate too. **Tokens saved** reads `-` for an agent whose requests only passed through.
+- **Cue runs and headless `maestro-cli send` are not in Model Source Agents.** They write no turn record, so a model source used there does not appear.
 
-### Auto Run
+**Token Proxy Savings, top to bottom:**
 
-The Auto Run tab shows Auto Run work in the range.
+- **Loaded** is when the last read of the range finished. It is not when the range starts. **Refresh** reads the range again. The tab also refreshes a moment after new usage is recorded, and it does not poll while it is open. **Settings > Models > Gateway** opens the proxy settings: each agent's mode, the exclusions and the original and replacement view stay there.
+- **Net savings (est.)** is the first card: what the text left out was worth, less the extra cost of the prompt cache writes that shortening caused. It is in dollars at API list price, and a share of what the measured requests would have cost without shortening. A loss has a minus sign and is red. `unknown` means that no request could be measured, and the line under the figure says how many shortened requests are not measured. An older desktop sends no net savings, so the card is absent. The **Net savings** block under the cards shows both sides of the figure. See [how it is computed](./local-models#the-maestro-proxy).
+- **Net savings is not proof that shortening pays.** It does not count extra requests or longer answers that shortening led to. In our December 2026 test, which did count them, neither compress mode had a measured cost saving with Claude Code, so this card can show a gain where whole tasks cost no less. A subscription is not billed per token: there the figure is a price on the API, not money back.
+- **Payload reduction (est.)** is the estimated tokens the proxy removed, as a share of the estimated tokens that arrived in the requests it read (the line under it says how many). **Request coverage** is how many of the requests carried were read. A request that passed through unread is counted, and nothing about its size is estimated. **Processing time (mean)** is the mean time the proxy held a request, with the distribution and the number of timed requests under it. `unknown` means no read request carried a time, and a range with too few timed requests shows no percentiles.
+- **Provider-bound text estimates, by day** draws the estimated tokens as they arrived (solid) and as they were sent (dashed), one slot for each local calendar day from the start of the range. A gap is a day on which the proxy read nothing: its figures are unknown, not zero. The first day of a rolling range holds only the requests after the range started.
+- **Request mode** and **Provider route** split the requests carried, each request in one slice. A request recorded before the mode was tracked is **not recorded**. **Algorithm contributions** count the blocks each algorithm helped shorten. A block can be counted under more than one algorithm, so the bars do not add up, and the note under them says how many requests recorded their algorithms.
+- **Provider usage** is what the provider counted, class by class, with the number of requests each class covers. It is separate from the estimates above and from Maestro's own cache: the verdicts reused under **How the proxy handled these requests** come from Maestro's compression cache, not the provider's prompt cache.
+- Answer quality, and any extra requests or longer answers that shortening led to, are not evaluated, and no grade is given.
 
-**Auto Run Statistics:**
+**Inspect start context, opportunities, inventory and continuity** opens a read-only detail view.
+Its proxy observations cover the app's lifetime across agents, independently of the dashboard
+date range. **Refresh observations** reads another snapshot. **Measure start context** reads the
+Claude Code sessions of the last seven days in the selected agent's folder and shows how many tokens a session
+holds before any work, which files, prompts and lists they came from, their share of the cost, and the
+skills, subagents and MCP servers that were offered and never called. **Audit _agent_** reads that
+selected agent's file inventory and configured-text estimates on demand; it does not establish
+what a provider loaded or what is in its current context window. Switching agents clears the
+previous inventory. **Preview continuity for the selected AI tab** opens the existing evidence
+preview for that exact tab, including failure/pressure signals and unknowns. None of these
+controls applies a compression preview, changes routing or adds an estimate to savings. The
+inspection also remains available when range statistics are empty or cannot be read.
 
-| Card                    | What it shows                                                                                                                                                                          |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Runs**                | Auto Runs that started in the range, with how many were goal runs and how many did not finish.                                                                                         |
-| **Tasks Done**          | Checkboxes ticked, out of checkboxes attempted.                                                                                                                                        |
-| **Avg Tasks/Run**       | Average tasks per finished document run.                                                                                                                                               |
-| **Success Rate**        | Tasks done out of tasks attempted.                                                                                                                                                     |
-| **Avg Run**             | Average run time of finished runs.                                                                                                                                                     |
-| **Avg Time per Task**   | Run time for each ticked checkbox.                                                                                                                                                     |
-| **Total Auto Run Time** | Total run time, split under the figure into goal-driven runs (`/goal` and Goal Mode) and spec-driven runs (document checklists). Runs recorded before this split count as spec-driven. |
+Each section that has nothing in the range stays, says so, and links to where it is set up:
 
-Goal runs have no checkboxes, so they are counted separately and never added to the task totals. Runs that did not finish (still running, or Maestro quit before the run ended) count as runs, but are left out of the averages and the success rate.
+| Section                 | Empty link                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Tasks**               | **Settings > Models > System One** and **Settings > Models > System Two**                                     |
+| **Model Source Agents** | **Open _agent_'s Models settings**, for the active agent, which opens the Models tab of that agent's settings |
+| **System One**          | **Settings > Models > System One**                                                                            |
+| **Token Proxy Savings** | **Settings > Models > Gateway**                                                                               |
 
-**Tasks Completed Over Time** shows tasks done per day for the whole range. Hover over a bar to see the day's counts.
+A range with nothing on another model at all shows one empty state, **No model usage in this range**, with a button, **Open Settings > Models**. If the record cannot be read, the tab shows **Failed to load model usage** with a retry control.
 
-**Auto Run Wizard Statistics:** How you used the Auto Run wizard: **Time in the Wizard** (active time only), **Wizard Runs**, **Docs Produced**, **Tasks Written**, **Messages Sent**, and **Runs That Shipped**, with a **Wizard Runs Over Time** chart.
+On this tab the footer reads `N requests · N% on this machine · N decisions · N failed`, and stays blank when nothing ran. The tab has no chart sections to step through, so `Arrow Up/Down`, `Home` and `End` do nothing here. It works the same in the [web interface](./remote-control).
 
-**Agent Turn Duration Percentiles:** p50 to maximum time for each agent turn.
+The same record is available from the command line. It needs the desktop app running and Usage & Stats turned on:
 
-**Agent Turns by Time of Day:** When Auto Run agent turns start, one bar per hour, with the three busiest hours highlighted.
+```bash
+maestro-cli stats models --range week
+maestro-cli stats models --range all --json
+```
 
-<Note>
-An **agent turn** is one run of an agent on a document, whether or not it ticked a checkbox. A **task** is a ticked checkbox. The percentiles and the time-of-day chart count agent turns, so turns that ticked nothing are included there. The cards count tasks.
-</Note>
+See [CLI Reference](./cli-reference#maestro-cli-stats-models) and [Local Models](./local-models) for setting up the sources that fill this tab.
 
-**Longest Auto Runs:** Every Auto Run in the range, longest first. The columns are **Duration**, **Started**, **Provider**, **Document**, **Tasks**, and **Project**. Click a column header to sort. A goal run shows its goal text with a **Goal** tag and a single percent. The table shows 25 rows. Click **Show more** to see the next 25.
-
-**How a run's duration is measured:** the time from start to finish, minus any time the computer was asleep. It does not matter whether the Maestro window was visible. The agent runs in its own process and continues while you do other work, so a run you left alone is timed the same as one you watched.
-
-Older builds also subtracted the time the window was hidden, which on macOS includes when it was minimized or fully covered by another app. That recorded the long overnight runs as too short, and some as zero. If your history is older than the fix, `scripts/repair-autorun-durations.mjs` rebuilds each affected run's duration from its task timestamps (a dry run by default; `--apply` writes the changes, after a backup). Runs with no recorded tasks cannot be rebuilt and stay as they are.
-
-### Cue
-
-The Cue tab shows [Maestro Cue](./maestro-cue) runs in the range. It appears only when Maestro Cue and Usage & Stats are both enabled.
-
-Cue deletes the details of runs older than its **history retention** setting (14 days by default), which you change in the Cue Activity Log. The statistics stay: before Cue deletes a day of runs, it saves the totals of that day. For those older days, the duration percentiles are accurate to about 5%, and **Slowest Runs** lists only the 10 slowest runs of each trigger type per day.
-
-When the selected range starts before the first day that has Cue statistics, the bottom of the dashboard shows that day in place of the run summary, for example "Cue stats start Dec 10, 2026".
-
-- **Trigger type chips** - One chip for each trigger type in the range. Turn a chip off to remove that trigger type from every panel below. This is useful when a frequent heartbeat trigger hides everything else.
-- **Summary cards** - **Runs**, **Success Rate** (runs that succeeded and failed), **Run Time** (with the average), and **Total Tokens** when any run used tokens. Run time counts completed runs only.
-- **Completed Run Duration Percentiles** - p50 to maximum run time of completed runs.
-- **Runs Over Time** - Runs per hour or per day, split into completed and failed, with tokens drawn as a line when there are any.
-- **By Hour of Day** - When Cue runs in the day. Hours with failures are colored as warnings.
-- **By Trigger Type** - Runs for each trigger type.
-- **By Pipeline** - A sortable table with **Runs**, **Success Rate**, **Avg Run Time**, **Run Time**, **Total Tokens**, and **Total Cost** for each pipeline. Run time and its average count completed runs only.
-- **Tokens by Provider** - Shown when any run used tokens.
-- **Slowest Runs** - The slowest finished runs, with **Subscription**, **Provider**, **Status**, **Started**, **Duration**, and **Tokens**. A run that Maestro closed after a crash is not listed, because its time was downtime, not run time.
-
-### Shortcuts
-
-How much of the keyboard you use. The tab labels which figures follow the range and which do not.
-
-- **Keyboard Mastery (all time)** - Your mastery level and how many of the bound shortcuts you have used at least once. The range does not change it.
-- **Shortcut Firings** and **Peak Day** - Shortcut presses in the selected range, and the day with the most presses.
-- **Daily Firings** - Presses per day for every day of the range.
-- **Most Used Shortcuts** - Presses per shortcut in the selected range. Maestro started to record presses per shortcut in stats schema v14, so older presses count in Daily Firings but not here.
-- **Unused Shortcuts (all time)** - Bound shortcuts you have never pressed. This is the shortest path to working faster.
-
-The mastery figure counts only shortcuts that have a key bound to them. An action with no key assigned cannot be pressed, so it is not in the total and not in the unused list. The same numbers drive the mastery bar in the keyboard shortcuts help, so the two always agree.
-
-### Provider Usage
+### Providers
 
 How much of each plan you have used, for every provider that reports it. The tab has one group for each source, in alphabetical order: **Anthropic** (Claude), **Antigravity**, and **OpenAI** (Codex). A source with nothing to report has no group.
 
@@ -457,6 +446,130 @@ The automatic reset is more careful than the button:
 
 Turn it off and the **Reset now** button still works the same way.
 
+### Activity
+
+The Activity tab shows when and how you work over time.
+
+**Prompts:** How often you prompt your agents. A prompt is a message you sent to an agent. Auto Run and the messages Auto Drive sent for you are not included, which is the difference from **Queries** (every agent turn). The cards show:
+
+- **Total Prompts**, with the number of active days.
+- **Average / Day**, and the average per active day.
+- **Busiest Day** and **Quietest Active Day**, with the median day.
+- **Streak in Range**, and the longest streak in the range.
+- **Peak Hour**, and the most prompts you sent in one hour.
+- **Time Between Prompts** (the median, while you work).
+- **Working Stretches**. A break longer than 30 minutes starts a new stretch.
+
+Below the cards are charts of prompts per day (with the range average and a 7-day rolling average), prompts by hour of day, the average for each weekday, and the full percentiles for prompts per day and time between prompts. Days are calendar days, and quiet days count as zero. Today is left out of the per-day figures because it is not complete. `maestro-cli stats` prints the same numbers, and `--json` puts them under `prompts`.
+
+**Interactive vs Delegated:** Stacked bars, one per day, that split each day into interactive work and delegated work (Auto Run, Auto Drive, and Cue). Toggle between **Time** and **Queries**. Hover over a bar to see the day's Interactive, Auto Run, Auto Drive, and Cue values, and its delegated share. On a long range, days are grouped into equal blocks, and quiet days show as gaps. Days before the first day that has Cue statistics have no Cue data, and the chart says so.
+
+**Auto Drive:** How often [Auto Drive](./general-usage#auto-drive) answered a finished turn for you. The cards show:
+
+- **Messages Sent**, and the number of agents that got one.
+- **Answer Rate**: the messages sent, as a share of the turns that may have needed an answer.
+- **Left for You**: turns that waited for you. The model left them, the agent held the question for you, Auto Drive reached its limit of messages in a row, or you got to the tab first.
+- **Asked for Nothing**: turns whose reply asked for nothing your instructions cover. No model read them, and they do not count in the answer rate.
+- **Not Checked**: turns where the model gave no decision, for example because it was not running.
+
+The bars show the turns that may have needed an answer on each day. Counting started with the version that added this section, so earlier messages are not included.
+
+**Activity Heatmap:** When the work happened, from real hourly data. The layout depends on the length of the range:
+
+- Up to a week: one column per day and one row per hour.
+- Up to about 90 days: one column per day and one row per 4-hour block.
+- Longer: one column per week and one row per weekday.
+
+Toggle between **Count** (queries) and **Duration** (time). The weekly layout also offers **Tokens**, because tokens are known only per day. The grid is one tab stop: the arrow keys move between cells, and `Home` / `End` go to the first or last column.
+
+**Duration Trends:** The average query duration for each day (each week, for ranges longer than 120 days). Each average is weighted by the number of queries, so a day with one query does not move the line as much as a day with two hundred. A day with no queries is a gap in the line. Turn on smoothing to add a trailing average of the last 7 days (or 4 weeks). It uses only earlier days, never later ones.
+
+### Auto Run
+
+The Auto Run tab shows Auto Run work in the range.
+
+**Auto Run Statistics:**
+
+| Card                    | What it shows                                                                                                                                                                          |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Runs**                | Auto Runs that started in the range, with how many were goal runs and how many did not finish.                                                                                         |
+| **Tasks Done**          | Checkboxes ticked, out of checkboxes attempted.                                                                                                                                        |
+| **Avg Tasks/Run**       | Average tasks per finished document run.                                                                                                                                               |
+| **Success Rate**        | Tasks done out of tasks attempted.                                                                                                                                                     |
+| **Avg Run**             | Average run time of finished runs.                                                                                                                                                     |
+| **Avg Time per Task**   | Run time for each ticked checkbox.                                                                                                                                                     |
+| **Total Auto Run Time** | Total run time, split under the figure into goal-driven runs (`/goal` and Goal Mode) and spec-driven runs (document checklists). Runs recorded before this split count as spec-driven. |
+
+Goal runs have no checkboxes, so they are counted separately and never added to the task totals. Runs that did not finish (still running, or Maestro quit before the run ended) count as runs, but are left out of the averages and the success rate.
+
+**Tasks Completed Over Time** shows tasks done per day for the whole range. Hover over a bar to see the day's counts.
+
+**Auto Run Wizard Statistics:** How you used the Auto Run wizard: **Time in the Wizard** (active time only), **Wizard Runs**, **Docs Produced**, **Tasks Written**, **Messages Sent**, and **Runs That Shipped**, with a **Wizard Runs Over Time** chart.
+
+**Agent Turn Duration Percentiles:** p50 to maximum time for each agent turn.
+
+**Agent Turns by Time of Day:** When Auto Run agent turns start, one bar per hour, with the three busiest hours highlighted.
+
+<Note>
+An **agent turn** is one run of an agent on a document, whether or not it ticked a checkbox. A **task** is a ticked checkbox. The percentiles and the time-of-day chart count agent turns, so turns that ticked nothing are included there. The cards count tasks.
+</Note>
+
+**Longest Auto Runs:** Every Auto Run in the range, longest first. The columns are **Duration**, **Started**, **Provider**, **Document**, **Tasks**, and **Project**. Click a column header to sort. A goal run shows its goal text with a **Goal** tag and a single percent. The table shows 25 rows. Click **Show more** to see the next 25.
+
+**How a run's duration is measured:** the time from start to finish, minus any time the computer was asleep. It does not matter whether the Maestro window was visible. The agent runs in its own process and continues while you do other work, so a run you left alone is timed the same as one you watched.
+
+Older builds also subtracted the time the window was hidden, which on macOS includes when it was minimized or fully covered by another app. That recorded the long overnight runs as too short, and some as zero. If your history is older than the fix, `scripts/repair-autorun-durations.mjs` rebuilds each affected run's duration from its task timestamps (a dry run by default; `--apply` writes the changes, after a backup). Runs with no recorded tasks cannot be rebuilt and stay as they are.
+
+### Cue
+
+The Cue tab shows [Maestro Cue](./maestro-cue) runs in the range. It appears only when Maestro Cue and Usage & Stats are both enabled.
+
+Cue deletes the details of runs older than its **history retention** setting (14 days by default), which you change in the Cue Activity Log. The statistics stay: before Cue deletes a day of runs, it saves the totals of that day. For those older days, the duration percentiles are accurate to about 5%, and **Slowest Runs** lists only the 10 slowest runs of each trigger type per day.
+
+When the selected range starts before the first day that has Cue statistics, the bottom of the dashboard shows that day in place of the run summary, for example "Cue stats start Dec 10, 2026".
+
+- **Trigger type chips** - One chip for each trigger type in the range. Turn a chip off to remove that trigger type from every panel below. This is useful when a frequent heartbeat trigger hides everything else.
+- **Summary cards** - **Runs**, **Success Rate** (completed runs out of completed, failed, and refused runs), **Refused**, **Run Time** (with the average), and **Total Tokens** when any run used tokens. Run time counts completed runs only.
+- **Completed Run Duration Percentiles** - p50 to maximum run time of completed runs.
+- **Runs Over Time** - Runs per hour or per day, split into completed, failed, and refused (striped), with tokens drawn as a line when there are any.
+- **By Hour of Day** - When Cue runs in the day. Hours with failures are colored as warnings.
+- **By Trigger Type** - Runs for each trigger type.
+- **By Pipeline** - A sortable table with **Runs**, **Success Rate**, **Refused**, **Avg Run Time**, **Run Time**, **Total Tokens**, and **Total Cost** for each pipeline. Run time and its average count completed runs only.
+- **Tokens by Provider** - Shown when any run used tokens.
+- **Slowest Runs** - The slowest finished runs, with **Subscription**, **Provider**, **Status**, **Started**, **Duration**, and **Tokens**. A run that Maestro closed after a crash is not listed, because its time was downtime, not run time.
+
+A run is **refused** when the model declined the request and the turn ended there. It is not counted as failed or as completed. A run that the provider answered on its own fallback model is completed. A run that timed out, was stopped, or crashed is failed, even if the model had refused earlier. Runs paused or blocked by policy count as runs, but not in the success rate. Events stopped by a gate or by the injection screen are not runs. Runs from before Maestro recorded refusals keep the status they had.
+
+### Refusals
+
+Turns that were refused, for every agent, in the selected time range. There are two kinds. They are shown apart and never added together:
+
+- **Model declined** - The provider refused the request.
+- **Permission refused** - A tool call that nobody could approve. This section appears only when there is one to show.
+
+For each kind, the tab shows:
+
+- **Refused turns and refusal rate** - The rate is refused turns out of all turns in chats, Auto Run, and Cue. Read the two together: a busy day raises the count alone. Group Chat, consults, and Maestro's own background work are in the count but not in the rate, because their turns are not counted.
+- **Still answered and no answer** - A refused turn still got an answer when the provider recovered on its own fallback model, or when Maestro [side-stepped the refusal](./local-models#side-step-refusals).
+- **Refused Turns per Day** - The outcomes for each day, with that day's rate.
+- **Breakdowns** - What happened next, and refused turns by model, category, agent (with each agent's own rate), and surface.
+
+Maestro counts what the provider reports as a refusal. An answer that only sounds like one is not counted. Counting starts with the version that added this tab.
+
+To see earlier refusals, select **Import Last 30 Days** on the tab, or run `maestro-cli stats-refusals-import --days <n>`. Maestro never starts an import by itself. The import reads the Claude Code transcripts on this machine in the background, and you can cancel it. A cancelled import adds nothing, and you can run an import again without counting a turn twice. Imported days show counts only: the rate starts on the first whole day that Maestro recorded refusals itself. When Maestro cannot tell which agent a refusal belongs to, for example because you ran Claude outside Maestro, the agent is **Agent not known**. Transcripts on SSH remotes are not read.
+
+### Shortcuts
+
+How much of the keyboard you use. The tab labels which figures follow the range and which do not.
+
+- **Keyboard Mastery (all time)** - Your mastery level and how many of the bound shortcuts you have used at least once. The range does not change it.
+- **Shortcut Firings** and **Peak Day** - Shortcut presses in the selected range, and the day with the most presses.
+- **Daily Firings** - Presses per day for every day of the range.
+- **Most Used Shortcuts** - Presses per shortcut in the selected range. Maestro started to record presses per shortcut in stats schema v14, so older presses count in Daily Firings but not here.
+- **Unused Shortcuts (all time)** - Bound shortcuts you have never pressed. This is the shortest path to working faster.
+
+The mastery figure counts only shortcuts that have a key bound to them. An action with no key assigned cannot be pressed, so it is not in the total and not in the unused list. The same numbers drive the mastery bar in the keyboard shortcuts help, so the two always agree.
+
 ## Time Range
 
 Use the time range dropdown at the top of the dashboard to select the period that the tabs show:
@@ -488,7 +601,7 @@ The dashboard opens on your default range each time. To change the default, open
 | `Up` or `Shift+Tab`                | Previous section (or back to the tab strip from the first section), while a section has focus |
 | `Home` / `End`                     | First or last section, while a section has focus                                              |
 | `+` / `-` / `0`                    | Bigger, smaller, or default tile size on the Agents and Groups tabs                           |
-| `Cmd+R` / `Ctrl+R`                 | Refresh every source on the Provider Usage tab                                                |
+| `Cmd+R` / `Ctrl+R`                 | Refresh every source on the Providers tab                                                     |
 | `Esc`                              | Clear the Agents filter, close the open detail view, or close the dashboard                   |
 
 The section keys work only when the section itself has focus. When a control inside a section has focus (a toggle, a sortable header, a chart), the keys belong to that control: `Tab` moves through the section's controls, and the arrow keys move inside the Activity Strip and the Activity Heatmap.
@@ -506,7 +619,7 @@ The export contains:
 
 - Your agents, with the agent name and group name beside the agent id on every row.
 - Query events, with per-turn tokens and cost.
-- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, wizard runs, daily shortcut presses, and multi-window use.
+- Auto Run runs and tasks, agent lifecycle (created and deleted), Agent Resilience outages, Auto Drive outcomes, refused turns, wizard runs, daily shortcut presses, and multi-window use.
 - The delegation totals and the split for each day.
 - Token use by agent, model, project, account, and over time, and token speed by provider, model, hour of day, and over time.
 - When Maestro Cue is on: Cue runs, and the Cue tab's totals by pipeline, agent, subscription, trigger type, hour of day, and over time.
@@ -517,19 +630,21 @@ Cue keeps only its retained days of run history, so a longer range includes only
 
 Every figure on the dashboard is also available from `maestro-cli`, which reads the same data as the running app. The commands that take `-r, --range` accept `day`, `week`, `month`, `quarter`, `year`, or `all` (`week` by default). Add `--json` for machine-readable output.
 
-| Command                        | What it shows                                                                                              |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                            |
-| `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts              |
-| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted            |
-| `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                                      |
-| `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                  |
-| `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one |
-| `maestro-cli stats-agents`     | Agents Over Time: agents for each day, with created and deleted counts                                     |
-| `maestro-cli stats-activity`   | Auto Runs, wizard runs, resilience outages, and shortcut presses for a range and each day                  |
-| `maestro-cli stats-export`     | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format            |
-| `maestro-cli stats-indexing`   | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                       |
-| `maestro-cli stats-query`      | A read-only SQL query against the stats database                                                           |
+| Command                             | What it shows                                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `maestro-cli stats`                 | The dashboard totals for a range, including the Prompts figures                                               |
+| `maestro-cli stats-tokens`          | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts                 |
+| `maestro-cli stats-lifetime`        | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted               |
+| `maestro-cli stats-delegation`      | The interactive, Auto Run, Auto Drive, and Cue split for a range and for each day                             |
+| `maestro-cli stats-cue`             | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                                     |
+| `maestro-cli stats-plan-usage`      | The last plan quota reading for each Claude, Codex, and Antigravity account. `--provider <name>` picks one    |
+| `maestro-cli stats-agents`          | Agents Over Time: agents for each day, with created and deleted counts                                        |
+| `maestro-cli stats-activity`        | Auto Runs, wizard runs, resilience outages, Auto Drive answers, and shortcut presses for a range and each day |
+| `maestro-cli stats-refusals-import` | Import past refusals from this machine's transcripts (`--days`, default 30), as counts with no rate           |
+| `maestro-cli stats-refusals`        | The Refusals tab: refused turns, what came of them, and the refusal rate                                      |
+| `maestro-cli stats-export`          | The Export button. `-o <path>` is required, and `-f csv` (default) or `-f json` sets the format               |
+| `maestro-cli stats-indexing`        | The progress of a usage data scan. See [Upgrading Usage Data](#upgrading-usage-data)                          |
+| `maestro-cli stats-query`           | A read-only SQL query against the stats database                                                              |
 
 ## Season in Review
 
@@ -575,7 +690,7 @@ When an update changes how Maestro counts tokens or cost, Maestro reads your pro
 
 Usage & Stats records this data in a local stats database:
 
-- **Query events** - Each agent turn: the agent, the provider, the source (interactive or Auto Run), the start time and duration, the project path, the AI tab, whether it ran over SSH or in a worktree, and the tokens and cost when the provider reports them.
+- **Query events** - Each agent turn: the agent, the provider, the source (interactive, or automated by Auto Run or Auto Drive), the start time and duration, the project path, the AI tab, whether it ran over SSH or in a worktree, and the tokens and cost when the provider reports them.
 - **Auto Run runs and tasks** - Each Auto Run, and each agent turn on a document in that run.
 - **Agent lifecycle** - When each agent was created and deleted.
 - **Image annotations** - When you annotate an image.
@@ -583,6 +698,8 @@ Usage & Stats records this data in a local stats database:
 - **Token speed** - For providers timed from their live output, the calls, tokens and call time per provider, model and clock hour.
 - **Multi-window use** - For each day, how many windows you opened and the most that were open at the same time.
 - **Resilience outages** - Each Agent Resilience outage, recorded when it ends.
+- **Auto Drive outcomes** - For each finished turn that Auto Drive looked at: the agent, the provider, the time, and what it did. The text is not kept.
+- **Refused turns** - For each refused turn: the agent, the provider, the model, the provider's category, where it ran, the time, and what happened next. The prompt, the answer, and the provider's explanation are not kept.
 - **Wizard runs** - Each Auto Run wizard conversation, with its counts of messages, documents, and tasks.
 
 Two more sources feed the dashboard but are not in the stats database:
@@ -612,6 +729,8 @@ Usage & Stats is an [Encore Feature](./encore-features) that is on by default. T
 4. Click **Disable**
 
 When it is off, Maestro stops recording new data, and the dashboard is not available. Your existing data is kept. Maestro does not fill in the activity from the time recording was off.
+
+From a terminal, run `maestro-cli encore disable usage-stats` (and `maestro-cli encore enable usage-stats` to turn it back on).
 
 ## Accessibility
 

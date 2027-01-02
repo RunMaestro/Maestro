@@ -12,6 +12,20 @@ The problem it solves is the one you hit the moment you run more than two or thr
 
 Pianola is an [Encore Feature](/encore-features), off by default. It ships as the first-party **Pianola** plugin.
 
+## Pianola or Auto Drive?
+
+Both can answer an agent that is waiting on you. They suit different jobs.
+
+|                     | [Auto Drive](./general-usage#auto-drive)       | Pianola                                                           |
+| ------------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
+| Use it to           | Keep one agent moving                          | Run a team of agents                                              |
+| You write           | Plain sentences, per agent                     | Rules with a scope, a risk limit, and a fixed reply               |
+| Who decides         | A model reads the reply against your sentences | Your rules, then the Pianola agent if it has learned your profile |
+| Push, merge, deploy | Allowed when your sentences cover it           | Always comes to you                                               |
+| Also gives you      | Held questions, a count in the Usage Dashboard | Dashboard, decision log, task plans, product programs, memory     |
+
+You can use both, on the same agent too. **Auto Drive then does the replying.** Pianola still watches the agent, logs each ask, and tells you about it, but it sends no reply and does not hand the ask to its manager agent. The one exception is a question an agent asks in the middle of a turn, such as a permission prompt: Auto Drive reads only finished turns, so in an agent or group watch Pianola can still answer it.
+
 ## Enabling Pianola
 
 Open **Settings -> Plugins**, find **Pianola**, and turn it on. That pins one Pianola agent to the top of the Left Bar and opens its workspace.
@@ -89,7 +103,7 @@ Nothing here ever gives an agent more access than you gave it. The guard for Oh 
 
 Everything, except what you leave out: right-click an agent and choose **Leave Out of Pianola**, or open the list at the bottom of the page. Not covered are Pianola itself and an agent that judges for it. Local agents, agents run over SSH, and agents hosted on another Maestro through Federation are covered in both all-of-Maestro and picked-agent scopes. If an SSH connection drops in the middle of a turn, Pianola does not send anything, since the turn may still run there. Its files are not on this computer, so a script that a turn names cannot be looked up, and the agent is told to read it first.
 
-For headless hosts (`maestro-cli host`), run `maestro-cli host pianola on` to let the host itself decide and answer finished turns for agents covered by a driving Pianola scope, even when no desktop is connected (`maestro-cli host pianola off` or `status` to disable or inspect). A host cannot stop a step while a turn runs, so it only sends to a read-only chat of Codex or Antigravity, and only when the agent has no custom arguments. In any other chat it still marks finished work as done, and leaves each answer to you. While headless host Pianola is on for an agent, connected desktops leave its turns alone so the two never double-answer.
+For headless hosts (`maestro-cli host`), run `maestro-cli host pianola on` to let the host itself decide and answer finished turns for agents covered by a driving Pianola scope, even when no desktop is connected (`maestro-cli host pianola off` or `status` to disable or inspect). A host cannot stop a step while a turn runs, so it only sends to a read-only chat of Codex or Antigravity, and only when the agent has no custom arguments. In any other chat it still marks finished work as done, and leaves each answer to you. While headless host Pianola is on for an agent, connected desktops leave its turns alone so the two never double-answer. An agent with Auto Drive on is left to Auto Drive on a headless host too.
 
 A question that already stood in a chat when Maestro started is listed, but Pianola answers that chat only from your next message on.
 
@@ -243,6 +257,7 @@ These are not configurable, and that is the point.
 - **High-risk prompts always escalate.** No rule can auto-answer or silence one. The transcript Pianola is reading is not trusted input, so anything that reads as high risk goes to you.
 - **No matching rule means you, or the judge you allowed.** Pianola never invents an answer. See [Who answers when no rule fits](#who-answers-when-no-rule-fits).
 - **A low-confidence read escalates.** It does not guess.
+- **An agent with Auto Drive on gets no reply from Pianola** when a turn ends. One question never gets two answers.
 - **Only agents you chose are touched.** That includes new agents only if you ticked **Watch agents I create from now on**. Everything else is left alone.
 
 ## Who answers when no rule fits

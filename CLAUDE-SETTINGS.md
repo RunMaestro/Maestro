@@ -96,13 +96,14 @@ The outer `<div>` carries `data-setting-id` and nothing else. Do not put padding
 
 All four already exist. Hand-rolling them is the root cause of the drift this guide exists to stop.
 
-| Need                                | Use                      | Import from                                               |
-| ----------------------------------- | ------------------------ | --------------------------------------------------------- |
-| Uppercase section heading + icon    | `SettingsSectionHeading` | `src/renderer/components/Settings/SettingsSectionHeading` |
-| The bordered card body              | `SectionCard`            | `.../tabs/DisplayTab/components/SectionCard`              |
-| A labelled on/off row               | `ToggleSettingRow`       | `.../tabs/DisplayTab/components/ToggleSettingRow`         |
-| A 2-4 way choice                    | `ToggleButtonGroup`      | `src/renderer/components/ToggleButtonGroup`               |
-| A bare switch (inside a custom row) | `ToggleSwitch`           | `src/renderer/components/ui/ToggleSwitch`                 |
+| Need                                 | Use                      | Import from                                               |
+| ------------------------------------ | ------------------------ | --------------------------------------------------------- |
+| Uppercase section heading + icon     | `SettingsSectionHeading` | `src/renderer/components/Settings/SettingsSectionHeading` |
+| The bordered card body               | `SectionCard`            | `.../tabs/DisplayTab/components/SectionCard`              |
+| A labelled on/off row                | `ToggleSettingRow`       | `.../tabs/DisplayTab/components/ToggleSettingRow`         |
+| A 2-4 way choice                     | `ToggleButtonGroup`      | `src/renderer/components/ToggleButtonGroup`               |
+| A bare switch (inside a custom row)  | `ToggleSwitch`           | `src/renderer/components/ui/ToggleSwitch`                 |
+| A free-text row (title, field, Save) | `FieldSettingRow`        | `src/renderer/components/Settings/primitives`             |
 
 Current adoption:
 
@@ -128,20 +129,47 @@ Pass an intro paragraph as `description`, do not write your own `<p>` after the 
 
 It takes a `ReactNode`, so state-dependent copy and inline `<kbd>` still work. The component owns the gap between the two lines: with a description the label drops to `mb-1` and only the paragraph carries the `mb-2` to the card below. That is the same distance the hand-rolled version produced with `mb-2` plus a `-mt-1`, written once instead of set and then subtracted. `settingsStyleGuide.test.ts` fails on any `-mt-*` in the tree.
 
-**A plain section is a spec, not a component.** Toggles, sliders, choices, and actions are written as a `SettingsSectionSpec` and drawn by `DeclarativeSettingsSection` (`Settings/primitives/DeclarativeSettingsSection.tsx`): copy `WINDOW_CHROME_SPEC` in `DisplayTab/sections.tsx`, or the `LogLevel` / `WebInterface` sections in `GeneralTab/sections.tsx`. A section that needs its own component lives in the tab's `components/`; read `ContextWarningsSection.tsx`, or in `GeneralTab` `BrowserSection.tsx`, `PowerSection.tsx`, or `UpdatesSection.tsx` (on `SectionCard` + `ToggleSettingRow`).
+**A plain section is a spec, not a component.** Toggles, sliders, choices, and actions are written as a `SettingsSectionSpec` and drawn by `DeclarativeSettingsSection` (`Settings/primitives/DeclarativeSettingsSection.tsx`): copy `WINDOW_CHROME_SPEC` in `DisplayTab/sections.tsx`, or the `LogLevel` / `WebInterface` sections in `GeneralTab/sections.tsx`. A section that needs its own component lives in the tab's `components/`; read `ContextWarningsSection.tsx`, or in `EnvironmentTab` `BrowserSection.tsx`, `PowerSection.tsx`, or `UpdatesSection.tsx` (on `SectionCard` + `ToggleSettingRow`).
 
 ### `SectionCard` note
 
 `SectionCard` defaults to `className="space-y-3"`, which spaces its children. If you pass a custom `className` you lose that default, so re-add `space-y-3` unless you deliberately want tight packing.
 
+**A card of several settings is `divided`.** With three or more rows, `space-y-3` alone leaves one block of text: where a setting ends and the next begins is a guess. `<SectionCard divided>` draws a hairline between its direct children and spaces them, so each child reads as one setting. Two rules follow from "direct children":
+
+- One setting is ONE child. A row and its own warning, status line, or buttons go inside one wrapper, or a hairline lands between them.
+- Do not add your own `border-t pt-3` (or `ToggleSettingRow`'s `borderTop`) inside a divided card: the card already drew that line.
+
+A card that holds one setting, or one list, stays undivided.
+
+### `FieldSettingRow` note
+
+A free-text setting is `FieldSettingRow`, not a bare `FormInput` under a paragraph. The row title is the input's label (so there is no second, uppercase form label), the description sits above the field, and the buttons that act on the value (`actions`: Save, Check) share the field's line. Pass `width="narrow"` for a short value such as a number or an id. It draws `FormInput` at `density="compact"`, the size of the card's selects and `CardButton`s; the default `FormInput` density is for modal forms.
+
+```tsx
+<FieldSettingRow
+	theme={theme}
+	title="Timeout (ms)"
+	description="How long one request may take."
+	value={draft}
+	onChange={setDraft}
+	onSubmit={save}
+	submitEnabled={changed}
+	error={problem}
+	width="narrow"
+	actions={<CardButton theme={theme} icon={Check} label="Save" onClick={save} primary />}
+/>
+```
+
 ---
 
 ## 4. Typography
 
-Only these four roles exist. If you find yourself inventing a fifth, you are probably building something that should be a card of its own.
+Only these five roles exist. If you find yourself inventing a sixth, you are probably building something that should be a card of its own.
 
 | Role                  | Classes                                                                 | Color                            |
 | --------------------- | ----------------------------------------------------------------------- | -------------------------------- |
+| Group heading         | `text-sm font-bold` over a hairline (`GeneralTab` only)                 | `theme.colors.textMain`          |
 | Section heading       | via `SettingsSectionHeading` (`text-xs font-bold opacity-70 uppercase`) | inherit (never override)         |
 | Setting title         | `text-sm` (what `ToggleSettingRow` renders; no `font-medium`)           | `theme.colors.textMain`          |
 | Description / helper  | `text-xs opacity-70`                                                    | **inherit - do not set a color** |
@@ -189,13 +217,14 @@ A warning is an icon plus text, colored with `theme.colors.warning`, placed **ab
 
 ## 6. Spacing and order
 
-| Level                  | Rule                                           |
-| ---------------------- | ---------------------------------------------- |
-| Between sections       | `space-y-5` on the tab root (owned by the tab) |
-| Between rows in a card | `space-y-3` (the `SectionCard` default)        |
-| Heading -> card        | `mb-2` (baked into `SettingsSectionHeading`)   |
-| Title -> description   | `mt-0.5`                                       |
-| Description -> control | `mb-2`                                         |
+| Level                      | Rule                                           |
+| -------------------------- | ---------------------------------------------- |
+| Between sections           | `space-y-5` on the tab root (owned by the tab) |
+| Between rows in a card     | `space-y-3` (the `SectionCard` default)        |
+| Between settings in a card | a hairline, from `<SectionCard divided>`       |
+| Heading -> card            | `mb-2` (baked into `SettingsSectionHeading`)   |
+| Title -> description       | `mt-0.5`                                       |
+| Description -> control     | `mb-2`                                         |
 
 `space-y-5` is the rhythm for **every** tab, including `EncoreTab`, which used to run at `space-y-6`. Sections carry no margins of their own, so the tab root is the only place that gap is decided and one tab at a different value reads as a different density inside the same modal. `settingsStyleGuide.test.ts` asserts it per tab root.
 
@@ -205,20 +234,24 @@ A warning is an icon plus text, colored with `theme.colors.warning`, placed **ab
 
 Controls go last and full width. Do not put a wide control in a `justify-between` header row beside the title: it renders narrow and right-aligned, which reads as a different design language from every other section. A `ToggleSwitch` is the one exception - it is small and belongs inline on the right, which is exactly what `ToggleSettingRow` does.
 
-`ToggleButtonGroup` buttons are `flex-1`, so they span the container automatically. The component does **not** accept a `className` prop; wrap it in a spacing div if you need margin.
+`ToggleButtonGroup` buttons are `flex-1`, so they span the container automatically. The component does **not** accept a `className` prop; wrap it in a spacing div if you need margin. It also takes its type size from its parent: inside a card of compact controls, wrap it in `<div className="max-w-sm text-xs">`, or two words become two full-width slabs at body size.
+
+**A card that is a table of same-shaped rows** (a task and its source, a Model Map slot and its model) is the second exception to "controls go last". Each row puts its one short `<select>` on the right in a fixed column (`SOURCE_COLUMN_CLASS` in `LocalModelsTab/CardParts.tsx`), so the pickers line up and the column reads top to bottom. This holds only when every row of the card has the same single control. A row with a text field, or more than one control, goes back to the fixed order.
+
+**Status is a list, not a sentence.** Read-only facts about a setting (connected or not, what was found, what is missing) are `CardFacts` label and value pairs, never a paragraph of `Label: value. Label: value.` Explanation that most readers need once goes in a `Disclosure` (`src/renderer/components/ui/Disclosure.tsx`), closed by default, with the one sentence everybody must read left outside it. `CardFacts` is in `LocalModelsTab/CardParts.tsx`.
 
 ---
 
 ## 7. Choosing a control
 
-| Situation                      | Control                                                 |
-| ------------------------------ | ------------------------------------------------------- |
-| Boolean                        | `ToggleSettingRow` (with `clickableRow`)                |
-| 2-4 mutually exclusive options | `ToggleButtonGroup`                                     |
-| 5+ options                     | Native `<select>`, themed                               |
-| Bounded numeric with feel      | `<input type="range">`                                  |
-| Precise numeric                | `<input type="number">` in a themed wrapper             |
-| Free text / paths              | `FormInput` from `src/renderer/components/ui/FormInput` |
+| Situation                      | Control                                                         |
+| ------------------------------ | --------------------------------------------------------------- |
+| Boolean                        | `ToggleSettingRow` (with `clickableRow`)                        |
+| 2-4 mutually exclusive options | `ToggleButtonGroup`                                             |
+| 5+ options                     | Native `<select>`, themed                                       |
+| Bounded numeric with feel      | `<input type="range">`                                          |
+| Precise numeric                | `<input type="number">` in a themed wrapper                     |
+| Free text / paths              | `FieldSettingRow` (it draws `FormInput` at its compact density) |
 
 Set `clickableRow` on `ToggleSettingRow` so the whole row is a hit target. It already wires `role="button"`, `tabIndex`, and Enter/Space handling; do not re-implement that.
 
@@ -242,12 +275,12 @@ A settings control is not done when it renders. All six steps or it will not per
 2. Store - in `src/renderer/stores/settingsStore.ts` or the domain slice that owns it (`settings*Slice.ts`: annotator, wakatime, file explorer, notifications, left panel display, browser tabs, shortcuts, theme): interface field, initial-state default, setter action (which must call `window.maestro.settings.set`), and the `allSettings[...]` hydration in `loadAllSettings()` or the slice's `hydrate*Settings()`. Skipping hydration is the classic "setting resets on restart" bug.
 3. `src/renderer/hooks/settings/useSettings.ts` - add the field and setter to `UseSettingsReturn`. The store is spread at runtime, but the type is curated, so TS fails without this.
 4. `src/main/stores/defaults.ts` - **only** if `MaestroSettings` requires the key. Editor/input-behavior settings deliberately do not live here; their default comes from the metadata file.
-5. Searchable registry - add a `SearchableSetting` to the per-tab file (`searchableSettingsGeneral.ts`, `searchableSettingsDisplay.ts`, `searchableSettingsMisc.ts`, `searchableSettingsNotifications.ts`, `searchableSettingsEncore.ts`; `searchableSettings.ts` only composes them) whose `id` exactly matches the `data-setting-id` on your section root. Put every user-visible string from the section into `keywords`. The search shows only the matched wrappers of a section, so give each control the registry names its own `data-setting-id` wrapper, and keep text that belongs to a control inside that control's wrapper.
-6. Register the section. On the General, Display, and Encore tabs the tab does not render sections directly: add a self-contained component to that tab's `sections.tsx` (`GENERAL_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS`). It reads settings with `useSettingsValues()` (never `useSettings()`, whose lifecycle effects would re-read the settings file once per section) and owns its own helper hooks. List every `data-setting-id` it renders in `settingIds`. The tab and the Settings search both mount this one component, so a search result expands to the real section.
+5. Searchable registry - add a `SearchableSetting` to the per-tab file (`searchableSettingsGeneral.ts`, `searchableSettingsConversations.ts`, `searchableSettingsAutomation.ts`, `searchableSettingsEnvironment.ts`, `searchableSettingsDisplay.ts`, `searchableSettingsMisc.ts`, `searchableSettingsNotifications.ts`, `searchableSettingsEncore.ts`; `searchableSettings.ts` only composes them) whose `id` exactly matches the `data-setting-id` on your section root. Put every user-visible string from the section into `keywords`. The search shows only the matched wrappers of a section, so give each control the registry names its own `data-setting-id` wrapper, and keep text that belongs to a control inside that control's wrapper.
+6. Register the section. On the General, Conversations, Automation, Environment, Display, and Encore tabs the tab does not render sections directly: add a self-contained component to that tab's `sections.tsx` (`GENERAL_SECTION_GROUPS`, `CONVERSATIONS_SECTIONS`, `AUTOMATION_SECTIONS`, `ENVIRONMENT_SECTIONS`, `DISPLAY_SECTIONS`, `ENCORE_SECTIONS`; a setting Maestro owns for one installed plugin goes in `PLUGIN_SECTIONS`). It reads settings with `useSettingsValues()` (never `useSettings()`, whose lifecycle effects would re-read the settings file once per section) and owns its own helper hooks. List every `data-setting-id` it renders in `settingIds`. The tab and the Settings search both mount this one component, so a search result expands to the real section.
 
 `searchableSettings.test.ts` enforces DOM parity in both directions: a `data-setting-id` with no registry entry fails, and a registry entry with no `data-setting-id` fails. It also asserts that specific user-typed phrases surface your section, so add your visible strings to that `it.each` table.
 
-`settingsSections.test.ts` fails when a General, Display, or Encore registry entry belongs to no section, when an id is listed in two sections, or when a `toggle` key is not a boolean with a `set<Key>` setter.
+`settingsSections.test.ts` fails when a registry entry of one of those tabs belongs to no section, when an id is listed in two sections, or when a `toggle` key is not a boolean with a `set<Key>` setter.
 
 ---
 
@@ -283,13 +316,14 @@ Before you call a settings change done:
 | **`ThemeTab` / `ShortcutsTab` headings** | The three mode headings and the two shortcut-group headings were hand-rolled at full brightness with `textDim` and no icon. All five migrated to `SettingsSectionHeading`, which also brought them onto the `opacity-70` dim channel.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **Tab rhythm**                           | `EncoreTab` (`space-y-6`), `ShortcutsTab` (`space-y-4`) and `ThemeTab`'s picker block (`space-y-6`) unified on `space-y-5`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Opacity scale**                        | 84 sites collapsed from five values (`40/50/60/70/80`) toward two: `opacity-70` for descriptions, `opacity-55` for micro-notes. The test bans `opacity-60` only; the five remaining `opacity-50` / `opacity-40` text sites are listed in §4.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Models panes**                         | Every card under Settings > Models with more than one setting is `divided`; free-text settings are `FieldSettingRow` with their Save on the field's line; hand-rolled buttons moved to `CardButton`; status blocks moved to `CardFacts`; the Gateway explainer moved into a `Disclosure`; the Semantic index card took a `SettingsSectionHeading`; description text that used `textDim` moved to the `opacity-70` channel; a multi-file model shows its folder once instead of every file path.                                                                                                                                                                                                                                                                                     |
 | **Low-contrast themes**                  | `solarized-light`'s `textMain` raised from `#5f737b` (4.61:1) to Solarized base02 `#073642` (12.05:1). With `opacity-70`, **every theme clears 3:1** (worst: `ayu-light` at 3.12:1), and the test re-measures on every run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 Note on the theme fix: the original plan was to brighten all six failing themes, but the measurement showed no theme's `textDim` was ever below 3:1 and five of the six failures were _light_ themes, where an opacity utility blends text toward the background and even pure-black `textMain` caps near 3.9:1. That is a property of the dimming approach, not of the themes, so raising the description opacity was the actual fix. Only `solarized-light` additionally needed a theme edit.
 
 ### Remaining
 
-- **`GeneralTab` still has one hand-rolled toggle row** - `InputBehaviorSection.tsx` uses a raw `ToggleSwitch`; the declarative specs and `BrowserSection`, `PowerSection`, `UpdatesSection` are on `SectionCard` + `ToggleSettingRow`. Migrating it normalises padding and border color, but each row's click/keyboard behaviour needs verifying, so it deserves its own PR. Do it opportunistically when you are already in a section, or as one deliberate pass.
+- **`ConversationsTab` has one hand-rolled toggle row** - `InputBehaviorSection.tsx` uses a raw `ToggleSwitch`; the declarative specs and `BrowserSection`, `PowerSection`, `UpdatesSection` are on `SectionCard` + `ToggleSettingRow`. Migrating it normalises padding and border color, but each row's click/keyboard behaviour needs verifying, so it deserves its own PR. Do it opportunistically when you are already in a section, or as one deliberate pass.
 - **Hand-rolled `text-xs font-bold uppercase` headings remain** in the Plugins tab settings bodies (`EncoreTab/components/SymphonyRegistrySection.tsx`, `DirectorNotesSection.tsx`, `CueSettingsSection.tsx`), `DisplayTab/components/AccessibilitySection.tsx` (2), `MaestroPromptsTab.tsx`, `EnvironmentTab.tsx`, the Settings-root `SshRemotesSection.tsx:194` and `IgnorePatternsSection.tsx:133` (both also `opacity-50`), and the marketplace panes `Extensions/WebLoginUsers.tsx` (2), `Extensions/AgentDispatchAllowlist.tsx`, `Extensions/ExtensionDetails.tsx` (4). The style-guide test enforces `GeneralTab`, `ThemeTab` and `ShortcutsTab`; add each remaining scope to `MIGRATED_HEADING_SCOPES` as it is migrated.
 - **Off-scale text opacity** - the five `opacity-50` / `opacity-40` text sites in §4. The test only bans `opacity-60`, so these do not fail the build.
 - **Sections that follow a heading with their own `<p>`** - the `description` slot exists now, but only the four sections that carried a `-mt-1` have been moved onto it. The rest render an identical paragraph a line lower; migrate them opportunistically.

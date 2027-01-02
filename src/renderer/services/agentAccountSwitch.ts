@@ -18,11 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useClaudeUsageStore } from '../stores/claudeUsageStore';
 import { useCodexUsageStore } from '../stores/codexUsageStore';
 import { getRetryEntry } from '../stores/retryStore';
-import {
-	providerKeyForSession,
-	releaseSwitchedAgent,
-	useAuthOutageStore,
-} from '../stores/authOutageStore';
+import { latestAuthRejection, releaseSwitchedAgent } from '../stores/authOutageStore';
 import { beginAccountSwitch } from '../stores/accountSwitchInFlight';
 import { resolveHomeDir } from '../utils/homeDir';
 import { mapSnoozedAiTabs } from '../utils/snoozedAiTabs';
@@ -30,6 +26,7 @@ import { collectSnoozedAiTabs } from '../utils/snoozeHelpers';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { prepareSessionForPersistence } from '../hooks/utils/useDebouncedPersistence';
 import { resolveAgentEnvironment } from '../../shared/agentEnvironment';
+import { turnHostPointer } from '../../shared/executionTarget';
 import {
 	getAccountKeyHelpers,
 	getProviderProfileConfig,
@@ -83,7 +80,10 @@ function blockerFor(session: Session, providerEnv: Record<string, string>): stri
 		toolType: session.toolType,
 		env,
 		agentName: session.name,
-		remote: Boolean(session.sessionSshRemoteConfig?.enabled),
+		remote:
+			Boolean(session.sessionSshRemoteConfig?.enabled) ||
+			turnHostPointer(session, useSettingsStore.getState().federationHostedAgents === true) !==
+				undefined,
 	});
 }
 
@@ -162,15 +162,11 @@ const unsavedAccountMoves = new Map<string, UnsavedAccountMove>();
 /**
  * When the login was rejected that blocks this agent now, or null when nothing
  * blocks it. Per agent, not per outage: a rejection by the new account can join
- * an outage that is still open. A login the user started has no rejection, so
- * its own start stands in.
+ * an outage that is still open.
  */
 function blockedSince(sessionId: string): number | null {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!session) return null;
-	const outage = useAuthOutageStore.getState().outages[providerKeyForSession(session)];
-	const agent = outage?.blocked.find((b) => b.sessionId === sessionId);
-	return agent ? (agent.lastFailureAt ?? outage.startedAt) : null;
+	return session ? latestAuthRejection(sessionId, session.toolType) : null;
 }
 
 /**

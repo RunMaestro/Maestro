@@ -37,6 +37,21 @@ const REFUSAL = JSON.stringify({
 	},
 });
 
+function syntheticRun(completed: CompletedTurn): RunAgentTurnStart {
+	return {
+		ok: true,
+		run: {
+			pid: 4242,
+			events: (async function* () {})(),
+			result: Promise.resolve(completed),
+			interrupt: () => undefined,
+			terminate: () => undefined,
+			terminateNow: () => undefined,
+			stopRequested: () => false,
+		},
+	};
+}
+
 type Reply = 'refuse' | 'fail' | 'answer';
 
 describe('Auto Run turns: a refused effort', () => {
@@ -66,7 +81,11 @@ describe('Auto Run turns: a refused effort', () => {
 			paths: resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } }),
 			repository: { getAgent: () => record, ...(writeRefusal ? { writeRefusal } : {}) },
 			registry: createProcessRegistry({ waitMs: 2_000 }),
-			statsRecorder: { recordQuery: async () => ({ ok: true, id: 'q1' }) },
+			statsRecorder: {
+				recordQuery: async () => ({ ok: true, id: 'q1' }),
+				recordRefusal: async () => ({ ok: true, id: 'r1' }),
+				settleRefusal: async () => ({ ok: true, id: 'r1' }),
+			},
 			host: { bundledPromptsDir: BUNDLED_PROMPTS },
 			deps: {
 				now: () => Date.now(),
@@ -202,21 +221,6 @@ describe('Auto Run turns: a refused effort', () => {
 			};
 		}
 
-		function syntheticRun(completed: CompletedTurn): RunAgentTurnStart {
-			return {
-				ok: true,
-				run: {
-					pid: 4242,
-					events: (async function* () {})(),
-					result: Promise.resolve(completed),
-					interrupt: () => undefined,
-					terminate: () => undefined,
-					terminateNow: () => undefined,
-					stopRequested: () => false,
-				},
-			};
-		}
-
 		/** A runner over an agent of `toolType` whose every attempt ends as `completed` says. */
 		function syntheticRunner(
 			toolType: string,
@@ -237,7 +241,11 @@ describe('Auto Run turns: a refused effort', () => {
 				paths: resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } }),
 				repository: { getAgent: () => record },
 				registry: createProcessRegistry({ waitMs: 2_000 }),
-				statsRecorder: { recordQuery: async () => ({ ok: true, id: 'q1' }) },
+				statsRecorder: {
+					recordQuery: async () => ({ ok: true, id: 'q1' }),
+					recordRefusal: async () => ({ ok: true, id: 'r1' }),
+					settleRefusal: async () => ({ ok: true, id: 'r1' }),
+				},
 				host: { bundledPromptsDir: BUNDLED_PROMPTS },
 				deps: {
 					now: () => Date.now(),
@@ -341,6 +349,91 @@ describe('Auto Run turns: a refused effort', () => {
 				expect(attempts).toHaveLength(1);
 				expect(result.success).toBe(false);
 			}
+		});
+	});
+
+	describe('a refusal with side-stepping on', () => {
+		async function run(slot: Record<string, unknown>) {
+			fs.writeFileSync(
+				path.join(dir, 'maestro-settings.json'),
+				JSON.stringify({ refusalSideStepEnabled: true, modelMap: { refusal: slot } })
+			);
+			const seen: Array<{ model?: string; resumed?: string; fallbackOff: boolean }> = [];
+			const settled: string[] = [];
+			const recorded: string[] = [];
+			const record = {
+				id: 'a1',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: dir,
+				projectRoot: dir,
+			};
+			const result = await createAutoRunTurnRunner({
+				agentId: 'a1',
+				paths: resolveMaestroPaths({ env: { MAESTRO_USER_DATA: dir } }),
+				repository: { getAgent: () => record as unknown as AgentRecord },
+				registry: createProcessRegistry({ waitMs: 2_000 }),
+				statsRecorder: {
+					recordQuery: async () => ({ ok: true, id: 'q1' }),
+					recordRefusal: async (event) => {
+						recorded.push(event.id);
+						return { ok: true, id: event.id };
+					},
+					settleRefusal: async (id, outcome) => {
+						settled.push(`${recorded.includes(id)}:${outcome}`);
+						return { ok: true, id };
+					},
+				},
+				host: { bundledPromptsDir: BUNDLED_PROMPTS },
+				deps: {
+					now: () => Date.now(),
+					probeBinary: async (binaryName) => ({ exists: true, path: `/fake/bin/${binaryName}` }),
+					runAgentTurn: async (turn: AssembledTurn, options) => {
+						seen.push({
+							model: turn.settings.model,
+							resumed: turn.resumeSessionId,
+							fallbackOff: options.disableRefusalFallback === true,
+						});
+						const refused = seen.length === 1;
+						return syntheticRun({
+							outcome: refused ? 'crashed' : 'completed',
+							answerText: refused ? undefined : 'Done.',
+							sessionId: `sess-${seen.length}`,
+							usage: undefined,
+							...(refused && { refusal: { refusal: { category: 'cyber' }, recovered: false } }),
+							exit: { exitCode: refused ? 1 : 0, signal: null, stderrText: '' },
+						} as unknown as CompletedTurn);
+					},
+				},
+				onStream: () => undefined,
+			}).run({ purpose: 'task', prompt: 'do the task' });
+			return { result, seen, settled };
+		}
+
+		it('runs the task again on the Refusal model and reports that answer', async () => {
+			const { result, seen, settled } = await run({
+				type: 'provider',
+				agentId: 'claude-code',
+				modelId: 'claude-sonnet-5-6',
+			});
+			expect(seen).toMatchObject([
+				{ fallbackOff: true },
+				{ model: 'claude-sonnet-5-6', resumed: undefined, fallbackOff: false },
+			]);
+			expect(result).toMatchObject({ success: true, response: 'Done.' });
+			expect(settled).toEqual(['true:side-stepped']);
+		});
+
+		it('gives a source this host cannot run back to the own model, with its fallback', async () => {
+			const { result, seen, settled } = await run({
+				type: 'endpoint',
+				endpointId: 'ep-1',
+				model: 'cyberglm',
+			});
+			expect(seen).toMatchObject([{ fallbackOff: true }, { fallbackOff: false }]);
+			expect(seen[1].model).toBe(seen[0].model);
+			expect(result.success).toBe(true);
+			expect(settled).toEqual(['true:side-step-failed']);
 		});
 	});
 });

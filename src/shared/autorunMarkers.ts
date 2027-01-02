@@ -132,6 +132,26 @@ export function findPendingHitlGate(content: string): HitlGate | null {
 	return pendingGate;
 }
 
+/**
+ * The question an agent's REPLY holds for the user, or null.
+ *
+ * The same marker as a playbook gate, with the same meaning: only a person can
+ * take this step. In a reply it keeps Auto Drive from answering, so nothing
+ * below it has to be checked off first. A quoted or fenced marker is an agent
+ * explaining the syntax, and holds nothing.
+ */
+export function findHeldQuestion(reply: string): HitlGate | null {
+	if (!HITL_MARKER_REGEX.test(reply)) return null;
+	let held: HitlGate | null = null;
+	forEachMarkdownLine(reply, (line, i) => {
+		const match = stripInlineCode(line).match(HITL_MARKER_REGEX);
+		if (!match) return;
+		held = parseHitlAttributes(match[1] || '', i);
+		return false;
+	});
+	return held;
+}
+
 /** Text of the checkbox Resume writes to record that a person passed a gate. */
 export const HITL_ACK_TASK_TEXT = 'Human step done';
 
