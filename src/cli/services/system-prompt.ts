@@ -9,6 +9,8 @@
 
 import type { SessionInfo } from '../../shared/types';
 import { resolvePeerRosterForPrompt, type PeerRosterInput } from '../../shared/peerAgents';
+import type { LinkedRosterAgent } from '../../shared/agentLinks';
+import { readLinkedAgentsFromDesktop } from './linked-agents';
 import { groupLedBy, type PeerRosterGroup } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
@@ -92,6 +94,11 @@ export interface PrepareMaestroSystemPromptCliOptions {
 	 * to the groups file, the way `readAgents` defaults to the sessions file.
 	 */
 	readGroups?: () => readonly PeerRosterGroup[];
+	/**
+	 * How to read the agents on linked computers. The CLI asks the desktop, which holds the links
+	 * (the default); a caller inside the desktop's main process passes the service's own roster.
+	 */
+	readLinkedAgents?: () => Promise<readonly LinkedRosterAgent[]>;
 	/**
 	 * The place the spawned turn takes in a consult chain (the chain
 	 * `admitCliConsult()` returned for a `send`). The Peer Agents block then
@@ -186,7 +193,8 @@ export async function prepareMaestroSystemPromptCli(
 	const peerRoster = resolvePeerRosterForPrompt(
 		session,
 		options.readAgents ?? readSessions,
-		readGroupList
+		readGroupList,
+		isSsh ? [] : await (options.readLinkedAgents ?? readLinkedAgentsFromDesktop)()
 	);
 	// Only an agent in a group can lead one, so the groups are read only then.
 	const peerLeadsGroup = session.groupId ? groupLedBy(session, readGroupList())?.name : undefined;

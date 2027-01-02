@@ -117,6 +117,7 @@ import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
 import { PLUGINS_HANDLERS } from './plugins';
 import { POOL_HANDLERS } from './pool';
+import { AGENT_LINK_HANDLERS } from './agentLinks';
 import { PROFILING_HANDLERS } from './profiling';
 import { handlePromptLinkCommand } from './promptLinks';
 import { handleHostSignInCommand } from './hostSignIn';
@@ -216,6 +217,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...NOTIFICATIONS_HANDLERS,
 	...MOVEMENT_HANDLERS,
 	...POOL_HANDLERS,
+	...AGENT_LINK_HANDLERS,
 	...PROFILING_HANDLERS,
 	...SSH_REACHABILITY_HANDLERS,
 	...SYSTEM_LOGS_HANDLERS,

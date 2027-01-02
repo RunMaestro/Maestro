@@ -120,6 +120,8 @@ import {
 } from './tokenless';
 import { TUNNEL_PROBE_PATH } from '../tunnel-health';
 import { normalizeRenameTabResult, type RenameTabResult } from './types';
+import type { ConsultAgentParams } from './types';
+import type { ConsultChain } from '../../shared/consultBudget';
 import type { StarTabResult } from '../../shared/starTab';
 
 // Import shared types from canonical location
@@ -657,7 +659,7 @@ export class WebServer {
 	newAITabWithPromptFromMain(
 		sessionId: string,
 		prompt: string,
-		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
+		placement: { hidden?: boolean; quietCompletion?: boolean; consultChain?: ConsultChain } = {}
 	): ReturnType<NonNullable<WebServerCallbacks['newAITabWithPrompt']>> {
 		return this.callbackRegistry.call(
 			'newAITabWithPrompt',
@@ -665,11 +667,26 @@ export class WebServer {
 			prompt,
 			true,
 			placement.hidden,
-			undefined, // consultChain
+			placement.consultChain,
 			undefined, // mentionRouting
 			undefined, // control
 			placement.quietCompletion
 		);
+	}
+
+	/** Consult an agent for an asker on a linked computer, as `maestro-cli ask` does for one here. */
+	consultAgentFromMain(
+		params: ConsultAgentParams
+	): ReturnType<NonNullable<WebServerCallbacks['consultAgent']>> {
+		return this.callbackRegistry.call('consultAgent', params);
+	}
+
+	/** The computers paired with this one, and this computer's owner to ask about them. */
+	get pairedComputers(): Pick<
+		HostAccess,
+		'federationDevices' | 'federationDevice' | 'setAgentLink' | 'askOwner'
+	> {
+		return this.litePairing;
 	}
 
 	requestStartAutoRun(
@@ -1083,6 +1100,7 @@ export class WebServer {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
 			getFederationDevices: () => this.litePairing.federationDevices(),
+			getFederationDevice: (id: string) => this.litePairing.federationDevice(id),
 			setFederationDeviceNetworkAccess: (id: string, allowed: boolean) =>
 				this.litePairing.setNetworkAccessFromCommand(id, allowed),
 			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,

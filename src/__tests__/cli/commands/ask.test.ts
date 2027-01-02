@@ -88,6 +88,13 @@ function mockClient(response: Record<string, unknown>) {
 	return sendCommand;
 }
 
+/** A target not found here is looked up once among the linked agents. Nothing else may be sent. */
+function expectOnlyLinksRead(sendCommand: ReturnType<typeof vi.fn>) {
+	expect(sendCommand.mock.calls.map(([message]) => message)).toEqual([
+		{ type: 'federation_command', action: 'agent-links' },
+	]);
+}
+
 /** The place in the chain the guard hands the consulted agent by default. */
 const TARGET_CHAIN = { chainId: 'chain-under-test', depth: 1 };
 
@@ -226,7 +233,7 @@ describe('ask command', () => {
 		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
 		expect(output).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
 		expect(output.error).toContain('"laptop" is not an agent on this host');
-		expect(sendCommand).not.toHaveBeenCalled();
+		expectOnlyLinksRead(sendCommand);
 	});
 
 	it("asks an agent on a peer the host has from a hosted agent's turn, in the chain it spent from", async () => {
@@ -234,7 +241,7 @@ describe('ask command', () => {
 		vi.mocked(resolveAgentId).mockImplementation(() => {
 			throw new Error('Agent not found');
 		});
-		vi.mocked(readSshRemotes).mockReturnValueOnce([{ id: 'r1', name: 'laptop-box' } as never]);
+		vi.mocked(readSshRemotes).mockReturnValue([{ id: 'r1', name: 'laptop-box' } as never]);
 		const peerSend = vi
 			.fn()
 			.mockResolvedValue({ type: 'cross_agent_ask_result', success: true, answer: 'in main' });
@@ -242,6 +249,7 @@ describe('ask command', () => {
 		try {
 			await ask('laptop-box:agent-1', 'Where is the gate?', { json: true });
 		} finally {
+			vi.mocked(readSshRemotes).mockReturnValue([]);
 			peerBridge.sendCommand = null;
 		}
 		expect(spies.getJsonOutput()).toMatchObject({
@@ -435,7 +443,7 @@ describe('ask command', () => {
 				peerBridge.sendCommand = null;
 			}
 
-			expect(localSend).not.toHaveBeenCalled();
+			expectOnlyLinksRead(localSend);
 			expect(peerSend.mock.calls[0][0]).toMatchObject({
 				type: 'cross_agent_ask',
 				sessionId: 'host-agent-1',
@@ -498,6 +506,48 @@ describe('ask command', () => {
 			expect(sendCommand).not.toHaveBeenCalled();
 			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: an agent cannot consult itself');
 		});
+	});
+
+	it("asks an agent on a linked computer from a hosted agent's turn, through the desktop here", async () => {
+		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		vi.mocked(resolveAgentId).mockImplementation(() => {
+			throw new Error('Agent not found');
+		});
+		const sendCommand = vi.fn(async (message: Record<string, unknown>) =>
+			message.action === 'agent-links'
+				? {
+						success: true,
+						agentLinks: [
+							{
+								id: 'l1',
+								computer: 'Desk',
+								status: 'on',
+								agents: [{ id: 'far-agent-1', name: 'Builder', toolType: 'codex' }],
+							},
+						],
+					}
+				: { success: true, linkOutcome: { success: true, answer: 'Green.' } }
+		);
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+		await ask('far-agent-1', 'Is the build green?', { timeout: '60' });
+		expect(spies.consoleSpy).toHaveBeenCalledWith('Green.');
+		expect(sendCommand.mock.calls[1][0]).toMatchObject({
+			action: 'agent-link-call',
+			call: {
+				op: 'ask',
+				agentId: 'far-agent-1',
+				text: 'Is the build green?',
+				consultChain: TARGET_CHAIN,
+				timeoutMs: 60_000,
+			},
+		});
+
+		// The other computer cannot read a transcript or a tab of this one.
+		await ask('far-agent-1', 'And now?', { withContext: true });
+		expect(spies.processExitSpy).toHaveBeenCalled();
+		expect(sendCommand).toHaveBeenCalledTimes(3);
 	});
 
 	describe('the consult budget', () => {

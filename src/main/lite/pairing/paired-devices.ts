@@ -17,7 +17,15 @@ export interface PairedDevice {
 	 * pairing made before the question existed never answered it.
 	 */
 	networkAccess?: boolean;
+	/**
+	 * This computer's side of the agent link (`src/shared/agentLinks.ts`): its agents and that
+	 * computer's may consult and delegate to each other once both sides are on. Absent is off, and
+	 * a pairing never sets it.
+	 */
+	agentLink?: boolean;
 }
+/** What an owner may allow one paired Federation computer. */
+type DevicePermission = 'networkAccess' | 'agentLink';
 interface DeviceRecord extends PairedDevice {
 	verifier: string;
 }
@@ -73,6 +81,7 @@ export class PairedDevices {
 				!Number.isSafeInteger(row.createdAt) ||
 				!(row.purpose === undefined || row.purpose === 'lite' || row.purpose === 'federation') ||
 				!(row.networkAccess === undefined || typeof row.networkAccess === 'boolean') ||
+				!(row.agentLink === undefined || typeof row.agentLink === 'boolean') ||
 				records.has(row.id)
 			)
 				throw new Error('Paired device registry is invalid.');
@@ -84,6 +93,7 @@ export class PairedDevices {
 				createdAt: row.createdAt,
 				...(row.purpose !== undefined ? { purpose: row.purpose } : {}),
 				...(row.networkAccess !== undefined ? { networkAccess: row.networkAccess } : {}),
+				...(row.agentLink !== undefined ? { agentLink: row.agentLink } : {}),
 				verifier: row.verifier,
 			});
 		}
@@ -152,15 +162,24 @@ export class PairedDevices {
 			await this.persist();
 		});
 	}
-	/**
-	 * Allow or refuse a Federation device's browser tabs this computer's network. A refusal counts
-	 * at once, and a permission that could not be saved is taken back.
-	 */
-	async setNetworkAccess(id: string, allowed: boolean): Promise<PairedDevice> {
+	/** Allow or refuse a Federation device's browser tabs this computer's network. */
+	setNetworkAccess(id: string, allowed: boolean): Promise<PairedDevice> {
+		return this.setPermission(id, 'networkAccess', allowed);
+	}
+	/** Turn this computer's side of the agent link with a Federation device on or off. */
+	setAgentLink(id: string, allowed: boolean): Promise<PairedDevice> {
+		return this.setPermission(id, 'agentLink', allowed);
+	}
+	/** A refusal counts at once, and a permission that could not be saved is taken back. */
+	private async setPermission(
+		id: string,
+		permission: DevicePermission,
+		allowed: boolean
+	): Promise<PairedDevice> {
 		const set = (value: boolean | undefined): DeviceRecord => {
 			const row = this.records.get(id);
 			if (row?.purpose !== 'federation') throw new Error('No such paired Federation device.');
-			const next = { ...row, networkAccess: value };
+			const next = { ...row, [permission]: value };
 			this.records.set(id, next);
 			return next;
 		};
@@ -170,7 +189,7 @@ export class PairedDevices {
 		}
 		return this.writes.enqueue(this.store?.file ?? 'devices', async () => {
 			await this.load();
-			const before = this.records.get(id)?.networkAccess;
+			const before = this.records.get(id)?.[permission];
 			const { verifier: _verifier, ...device } = set(allowed);
 			if (!allowed) this.reduced();
 			try {

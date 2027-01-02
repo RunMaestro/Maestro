@@ -7,6 +7,8 @@
  * client or a paired device can never approve itself.
  */
 
+import type { AgentLinkSummary } from './agentLinks';
+
 export type PairedDevicePurpose = 'lite' | 'federation';
 
 /** Where one pairing request stands. */
@@ -85,6 +87,8 @@ export interface RemoteAccessState {
 	advertising: boolean;
 	requests: LocalPairingRequest[];
 	devices: RemoteAccessDevice[];
+	/** Every computer linked with this one, in either direction, with its agent link. */
+	agentLinks: AgentLinkSummary[];
 	/** The request the owner chose Show code for, so the controls open on it. */
 	focusRequestId?: string;
 	error?: string;
@@ -120,6 +124,7 @@ export type RemoteAccessAction =
 	| 'revoke'
 	| 'revoke-device'
 	| 'set-network-access'
+	| 'set-agent-link'
 	| 'update-check'
 	| 'update-download'
 	| 'update-install';
@@ -128,10 +133,10 @@ export interface RemoteAccessPayload {
 	name?: string;
 	endpoint?: string;
 	interfaceAddress?: string;
-	/** The request or device an action is about. */
+	/** The request, device or linked computer an action is about. */
 	id?: string;
 	consent?: boolean;
-	/** `set-network-access`: on or off. */
+	/** `set-network-access` and `set-agent-link`: on or off. */
 	allowed?: boolean;
 	lan?: boolean;
 	advanced?: boolean;

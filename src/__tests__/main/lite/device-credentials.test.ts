@@ -196,4 +196,22 @@ describe('host paired device persistence', () => {
 		await expect(store.setNetworkAccess(id, true)).rejects.toThrow('Synthetic disk failure');
 		expect(access()).toBe(false);
 	});
+	it('never links agents by pairing, and keeps the answer the owner gave', async () => {
+		const store = new PairedDevices(directory);
+		await store.add(first, 'Laptop', 'aster-id', origin, 'federation');
+		await store.add(second, 'Phone', 'aster-id', origin, 'lite');
+		const id = first.split('.')[0];
+		const linked = (from: PairedDevices) => from.resolve(first, 'aster-id', origin)?.agentLink;
+		expect(linked(store)).toBeUndefined();
+		await expect(store.setAgentLink(second.split('.')[0], true)).rejects.toThrow('No such paired');
+
+		await store.setAgentLink(id, true);
+		const restarted = new PairedDevices(directory);
+		await restarted.load();
+		expect(linked(restarted)).toBe(true);
+
+		const turningOff = restarted.setAgentLink(id, false);
+		expect(linked(restarted)).toBe(false);
+		await turningOff;
+	});
 });

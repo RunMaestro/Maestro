@@ -277,6 +277,32 @@ The switch covers browser tabs. A paired computer can still run agents on the ho
 
 **Link-local and cloud metadata addresses** (`169.254.0.0/16`, `fe80::/10`, and the metadata services of the large cloud providers) never open through a paired host, also when a name resolves to one. On a cloud machine they hand out its credentials.
 
+### Link the agents on two computers
+
+When two computers are paired, you can let **every** agent on one consult and delegate to **every** agent on the other, in both directions, instead of adding peers one at a time. It is off until you turn it on, and a pairing from an earlier version stays off.
+
+1. On each computer, open **Remote Desktop Access > Manage access**.
+2. Find the other computer. A computer that connects to this one is under **Paired devices**. A computer that this one connects to is under **Computers this one connects to**.
+3. Turn on **Link agents**. Until the other owner does the same, the row says **Waiting** and nothing is shared, not even agent names.
+
+While it is on:
+
+- **Every agent is included**, and so is one you add later. Each agent sees the others in its [Peer Agents](./agent-delegation#what-the-agent-sees) list, with the name of their computer.
+- **Ask for one by ID or by computer:** `maestro-cli ask <agent-id> "..."` or `maestro-cli dispatch "Desk:Builder" "..."`. A dispatch opens a new background tab on the other computer.
+- **The [consultation budget](./agent-delegation) still applies.** A chain that crosses computers keeps its count on each of them, so two agents cannot hand work back and forth without end.
+- **Either owner can turn it off at any time.** It stops at once in both directions, and an answer still on its way is not delivered. Peers you set by hand stay as they are.
+
+> [!WARNING]
+> An agent acts with the permissions it has on its own computer. Turn this on only for a computer you trust to start work on yours. An agent there can also pass on a request from any agent it is allowed to reach.
+
+```bash
+maestro-cli federation links                            # the computers, the state, and the agents each shares
+maestro-cli federation link-agents <computer-id> on     # this computer's side; asks the person here first
+maestro-cli federation link-agents <computer-id> off    # stop it now
+```
+
+**Limits:** it needs paired computers, both running a Maestro with this setting, and a live connection between them: a station that you only reach over SSH is not included. It works for `ask` and `dispatch` from an agent or a script, not for an `@mention`. An agent that runs on an SSH remote can be asked, but it cannot start a call over the link itself. `--notify-on-complete`, `--tab`, `--queue`, and `--with-context` do not cross computers. An agent that is itself hosted on a third computer is not shared. A row with no access for a [hosted agent](#settings-of-a-hosted-agent) in the **Peers** tab keeps that agent out of the list.
+
 ### Shell commands on a hosted agent
 
 [Command mode](./general-usage#command-mode-) and the **Run** button of a code block run on the agent's host, in the agent's folder there, with the environment variables of the SSH remote and of **Settings > Environment**, as they did over SSH. So does `maestro-cli dispatch --shell`.

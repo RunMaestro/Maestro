@@ -99,6 +99,8 @@ export interface FederationRuntimeDeps {
 	hostsAgents?: PeerMirrorServiceDeps['hostsAgents'];
 	/** Settings -> Environment on this machine (`PeerMirrorServiceDeps.readShellEnvVars`). */
 	readShellEnvVars?: PeerMirrorServiceDeps['readShellEnvVars'];
+	/** Join a connected paired station to the agent link (`PeerMirrorServiceDeps.connectAgentLink`). */
+	connectAgentLink?: PeerMirrorServiceDeps['connectAgentLink'];
 	/** Test seam: build the service from these deps instead of the real forward and client. */
 	overrides?: Partial<PeerMirrorServiceDeps>;
 }
@@ -121,6 +123,7 @@ export function buildPeerMirrorServiceDeps(deps: FederationRuntimeDeps): PeerMir
 		onError: (error, operation) => void captureException(error, { operation }),
 		...(deps.hostsAgents ? { hostsAgents: deps.hostsAgents } : {}),
 		...(deps.readShellEnvVars ? { readShellEnvVars: deps.readShellEnvVars } : {}),
+		...(deps.connectAgentLink ? { connectAgentLink: deps.connectAgentLink } : {}),
 		...deps.overrides,
 	};
 }

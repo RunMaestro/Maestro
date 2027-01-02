@@ -1,7 +1,7 @@
 import { buildSessionDeepLink, buildGroupDeepLink } from './deep-link-urls';
 import { formatAdditionalDirectoriesForPrompt } from './additionalDirectories';
 import type { ConsultBudgetStatus } from './consultBudget';
-import { formatPeerAgentsForPrompt, type ResolvedPeer } from './peerAgents';
+import { formatPeerAgentsForPrompt, type RosterPeer } from './peerAgents';
 import type { AdditionalDirectory } from './types';
 import { resolveEncoreFeatures, type EncoreFeatureDefaults } from './encoreFeatureDefaults';
 import type { SystemOnePromptVariables } from './local-models/system-one-prompt';
@@ -288,7 +288,7 @@ export interface TemplateContext {
 	 * and the session object does not carry it. An absent value renders nothing,
 	 * which is what every other call site gets.
 	 */
-	peerRoster?: ResolvedPeer[];
+	peerRoster?: RosterPeer[];
 	/**
 	 * Where the consultation budget stands for the turn being spawned
 	 * (`ConsultBudgetStatus` in `src/shared/consultBudget.ts`), rendered as one

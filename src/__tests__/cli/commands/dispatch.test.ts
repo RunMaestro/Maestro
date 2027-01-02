@@ -82,6 +82,34 @@ import {
 } from '../../../shared/agentDelegation';
 import { HOSTED_TURN_ENV_VAR } from '../../../shared/maestro-lib/agents/lift-pointer';
 
+/** A target not found here is looked up among the linked agents before it is refused. */
+const LINKS_READ = { type: 'federation_command', action: 'agent-links' };
+
+/** Everything the command sends to the desktop, which answers each with a refusal. */
+function recordSent(): unknown[] {
+	const sent: unknown[] = [];
+	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+		action({
+			sendCommand: async (message: unknown) => {
+				sent.push(message);
+				return { success: false };
+			},
+		} as never)
+	);
+	return sent;
+}
+
+const AGENT_LINKS = [
+	{
+		id: 'l1',
+		computer: 'Desk',
+		pairedAs: 'station',
+		allowed: true,
+		status: 'on',
+		agents: [{ id: 'far-agent-1', name: 'Builder', toolType: 'codex' }],
+	},
+];
+
 /** The place in the chain the guard hands the dispatch target by default. */
 const TARGET_CHAIN = { chainId: 'chain-under-test', depth: 1 };
 
@@ -103,6 +131,7 @@ describe('dispatch command', () => {
 
 	it("refuses a target off the host from a hosted agent's turn, by name", async () => {
 		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		const sent = recordSent();
 		vi.mocked(resolveAgentId).mockImplementation(() => {
 			throw new Error('Agent not found: laptop');
 		});
@@ -111,7 +140,7 @@ describe('dispatch command', () => {
 		expect(local.error).toContain('"laptop" is not an agent on this host');
 		const peer = await runDispatch('laptop-box:agent-1', 'Hello', {});
 		expect(peer).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
-		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(sent).toEqual([LINKS_READ, LINKS_READ]);
 		expect(resolvePeerAgent).not.toHaveBeenCalled();
 		expect(admitCliConsult).not.toHaveBeenCalled();
 	});
@@ -180,6 +209,87 @@ describe('dispatch command', () => {
 			);
 			const result = await runDispatch('laptop-box:agent-1', 'Hello', {});
 			expect(result).toMatchObject({ success: false, code: 'PEER_HOST_DOWN', peer: 'laptop-box' });
+		});
+	});
+
+	describe('an agent on a linked computer', () => {
+		/** The desktop here: it lists one live link and carries the call. */
+		function desktop(outcome: Record<string, unknown> = { success: true, tabId: 'far-tab' }) {
+			const sendCommand = vi.fn(async (message: Record<string, unknown>) =>
+				message.action === 'agent-links'
+					? { success: true, agentLinks: AGENT_LINKS }
+					: message.action === 'agent-link-call'
+						? { success: true, linkOutcome: outcome }
+						: { success: false }
+			);
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return () => sendCommand.mock.calls.map(([m]) => m).filter((m) => m.call);
+		}
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw new Error('Agent not found');
+			});
+		});
+
+		it.each(['far-agent-1', 'Desk:Builder'])(
+			"takes work from a hosted agent's turn by %s, in the chain it spent from",
+			async (ref) => {
+				process.env[HOSTED_TURN_ENV_VAR] = '1';
+				process.env[CALLER_AGENT_ID_ENV_VAR] = 'me';
+				vi.mocked(getSessionById).mockReturnValue({ id: 'me', name: 'Me' } as never);
+				const calls = desktop();
+				expect(await runDispatch(ref, 'Hello', { newTab: true })).toMatchObject({
+					success: true,
+					agentId: 'far-agent-1',
+					tabId: 'far-tab',
+					peer: 'Desk',
+				});
+				expect(calls()).toMatchObject([
+					{
+						call: {
+							op: 'dispatch',
+							agentId: 'far-agent-1',
+							text: 'Hello',
+							consultChain: TARGET_CHAIN,
+							fromAgentId: 'me',
+							fromAgentName: 'Me',
+						},
+					},
+				]);
+				expect(admitCliConsult).toHaveBeenCalledTimes(1);
+			}
+		);
+
+		it('refuses what cannot cross computers, and a spent budget, before sending anything', async () => {
+			const calls = desktop();
+			for (const options of [
+				{ newTab: true, notifyOnComplete: 'me' },
+				{ tab: 'tab-1' },
+				{ queue: true },
+			]) {
+				expect(await runDispatch('far-agent-1', 'Hello', options)).toMatchObject({
+					success: false,
+					code: 'INVALID_OPTIONS',
+				});
+			}
+			vi.mocked(admitCliConsult).mockReturnValue({
+				allowed: false,
+				message: 'spent',
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			} as never);
+			expect(await runDispatch('far-agent-1', 'Hello', {})).toMatchObject({
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			});
+			expect(calls()).toEqual([]);
+		});
+
+		it('keeps the local refusal for an agent no link shares', async () => {
+			desktop();
+			expect(await runDispatch('nobody', 'Hello', {})).toMatchObject({ code: 'AGENT_NOT_FOUND' });
+			process.env[HOSTED_TURN_ENV_VAR] = '1';
+			expect(await runDispatch('nobody', 'Hello', {})).toMatchObject({ code: 'TARGET_OFF_HOST' });
 		});
 	});
 
@@ -1259,6 +1369,7 @@ describe('dispatch command', () => {
 			vi.mocked(resolveAgentId).mockImplementation(() => {
 				throw new Error('No agent matching "bogus"');
 			});
+			const sent = recordSent();
 
 			await dispatch('bogus', 'Hello', {});
 
@@ -1266,7 +1377,7 @@ describe('dispatch command', () => {
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('AGENT_NOT_FOUND');
 			expect(output.error).toBe('No agent matching "bogus"');
-			expect(withMaestroClient).not.toHaveBeenCalled();
+			expect(sent).toEqual([LINKS_READ]);
 		});
 
 		// Addressed by its local id with no desktop running, a hosted agent's dispatch goes to its

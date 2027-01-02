@@ -269,13 +269,20 @@ export function hostedTurnPeerRefusal(
 	overrides: Partial<Pick<PeerResolverDeps, 'readRemotes' | 'resolveRemoteId'>> = {}
 ): string | undefined {
 	const refusal = hostedTurnTargetRefusal(ref, env);
-	if (!refusal) return undefined;
+	return refusal && !isKnownPeer(target, overrides) ? refusal : undefined;
+}
+
+/** Whether `peer:agent` names an SSH remote of this machine, one that cannot be used now included. */
+export function isKnownPeer(
+	target: PeerTarget,
+	overrides: Partial<Pick<PeerResolverDeps, 'readRemotes' | 'resolveRemoteId'>> = {}
+): boolean {
 	try {
 		findPeerRemote(target.peer, overrides);
-		return undefined;
+		return true;
 	} catch (error) {
 		if (!(error instanceof PeerResolveError)) throw error;
-		return error.code === 'unknown-peer' ? refusal : undefined;
+		return error.code !== 'unknown-peer';
 	}
 }
 

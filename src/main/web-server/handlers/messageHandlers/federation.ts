@@ -21,6 +21,8 @@ import {
 import { requestFederationWindow } from '../../../federation/federation-window';
 import { getPairedStationsStore } from '../../../federation/paired-stations-store';
 import { removePairedStation } from '../../../federation/pairing-registry';
+import { getAgentLinkService } from '../../../federation/agent-links';
+import { parseAgentLinkCall } from '../../../../shared/agentLinks';
 const loadPairingSession = () => import('../../../federation/pairing-session');
 import {
 	findMirrorPeer,
@@ -183,6 +185,34 @@ export async function handleFederationCommand(
 			}
 			const device = await setFederationDeviceNetworkAccess(deviceId, allowed);
 			reply({ success: true, devices: [toDeviceSummary(device)] });
+			return;
+		}
+		if (action === 'agent-links' || action === 'agent-link-set' || action === 'agent-link-call') {
+			const links = getAgentLinkService();
+			if (!links) {
+				reply({ success: false, error: 'Agent links are not ready yet. Try again shortly.' });
+				return;
+			}
+			if (action === 'agent-links') {
+				reply({ success: true, agentLinks: await links.list() });
+				return;
+			}
+			if (action === 'agent-link-set') {
+				const { linkId, allowed } = raw;
+				if (typeof linkId !== 'string' || !linkId || typeof allowed !== 'boolean') {
+					reply({ success: false, error: 'Name the linked computer by its ID, and say on or off' });
+					return;
+				}
+				// A command, so turning it on asks the person at this computer first.
+				reply({ success: true, agentLinks: [await links.setAllowed(linkId, allowed, false)] });
+				return;
+			}
+			const call = parseAgentLinkCall(raw.call);
+			if (typeof call === 'string') {
+				reply({ success: false, error: call });
+				return;
+			}
+			reply({ success: true, linkOutcome: await links.call(call) });
 			return;
 		}
 		if (action === 'pair-status') {

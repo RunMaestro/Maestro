@@ -3166,6 +3166,15 @@ registerSubcommands(
 			(deviceId: string, value: string, options) =>
 				fedCmd.federationNetworkAccess(deviceId, value, options),
 		],
+		links: [
+			'List the computers linked with this one, whether agents on both may reach each other, and the agents each shares',
+			(options) => fedCmd.federationLinks(options),
+		],
+		'link-agents <computer-id> <on|off>': [
+			'Let every agent here and every agent on a linked computer consult and delegate to each other, or stop it. Both computers must turn it on. On asks the person at this computer first',
+			(linkId: string, value: string, options) =>
+				fedCmd.federationLinkAgents(linkId, value, options),
+		],
 		agents: [
 			'List every agent the mirrored hosts run, and which ones the Left Bar shows',
 			{

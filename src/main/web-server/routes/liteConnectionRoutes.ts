@@ -25,6 +25,7 @@ import type { ApiRoutes } from './apiRoutes';
 import type { WsRoute } from './wsRoute';
 import { registerLiteRoutes, type RemoteHostStatus } from './liteRoutes';
 import { registerPairedTcpRoute } from './pairedTcpRoute';
+import { PAIRED_DEVICE_USER_PREFIX } from '../types';
 
 /** Dedicated paired-device routes reuse the production application without changing legacy account policy.
  */
@@ -43,7 +44,7 @@ export function registerLiteConnectionRoutes(
 	const token = CONNECT_PATH.slice(1);
 	const resolveHost = (request: FastifyRequest) => options.getHost(request);
 	const toActingUser = (device: { id: string; name: string }) => ({
-		id: 'paired-device:' + device.id,
+		id: PAIRED_DEVICE_USER_PREFIX + device.id,
 		username: 'paired-device',
 		displayName: device.name,
 	});

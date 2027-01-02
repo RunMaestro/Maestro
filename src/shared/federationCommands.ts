@@ -12,6 +12,7 @@
 
 import type { MirrorPeerSummary, PeerMirrorConnection } from './maestro-lib/client/peer-mirror';
 import type { AutoFederationSnapshot } from './federationAuto';
+import type { AgentLinkCall, AgentLinkOutcome, AgentLinkSummary } from './agentLinks';
 import type {
 	FederationFieldStatus,
 	LiftSyncConflict,
@@ -36,6 +37,8 @@ export interface PairedStationConfig {
 	transport: PairedStationTransport;
 	enabled: boolean;
 	createdAt: number;
+	/** This computer's side of the agent link (`./agentLinks`). Absent is off; pairing never sets it. */
+	agentLink?: boolean;
 }
 
 /** A computer that paired with this one for Federation, seen from this one (the host). */
@@ -135,6 +138,9 @@ export type FederationCommandAction =
 	| 'paired-remove'
 	| 'device-list'
 	| 'device-network-access'
+	| 'agent-links'
+	| 'agent-link-set'
+	| 'agent-link-call'
 	| 'create-agent'
 	| 'providers'
 	| 'models'
@@ -165,6 +171,9 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'paired-remove',
 	'device-list',
 	'device-network-access',
+	'agent-links',
+	'agent-link-set',
+	'agent-link-call',
 	'pair-status',
 	'pair-start',
 	'pair-stop',
@@ -330,6 +339,10 @@ export interface FederationCommandRequest {
 	/** `device-network-access`: the paired device's ID, and whether its tabs may use this network. */
 	deviceId?: string;
 	allowed?: boolean;
+	/** `agent-link-set`: the linked computer's ID (a paired device's or a paired station's), with `allowed`. */
+	linkId?: string;
+	/** `agent-link-call`: the consult or dispatch to run on the linked computer. */
+	call?: AgentLinkCall;
 	/** `create-agent`: remote agent creation payload. */
 	createInput?: AgentCreateInput;
 	/** `models`: provider ID to list models for on the target peer. */
@@ -360,6 +373,10 @@ export interface FederationCommandResult {
 	pairedStations?: PairedStationConfig[];
 	/** `device-list`: the computers paired with this one. `device-network-access`: the changed one. */
 	devices?: FederationDeviceSummary[];
+	/** `agent-links`: every linked computer. `agent-link-set`: the one that changed. */
+	agentLinks?: AgentLinkSummary[];
+	/** `agent-link-call`: how the consult or dispatch ended. */
+	linkOutcome?: AgentLinkOutcome;
 	/** `paired-remove`: whether a matching paired station was removed. */
 	removed?: boolean;
 	/** `pair-*`: current discovery and pairing session state. */

@@ -1,4 +1,5 @@
 import { pianolaPersistenceConsumer } from './pianola-persistence';
+import { getAgentLinkService } from '../../federation/agent-links';
 /**
  * Two-phase orchestrator for all IPC handler registrations plus inline wiring
  * blocks (group-chat mention/session callbacks, coworking bridge startup,
@@ -49,6 +50,8 @@ const getPeerMirrorService: FederationModule['getPeerMirrorService'] = () =>
 	getLoadedFederationModule()?.getPeerMirrorService() ?? null;
 const noteHostedAgentsChanged: FederationModule['noteHostedAgentsChanged'] = () => {
 	getLoadedFederationModule()?.noteHostedAgentsChanged();
+	// An agent added, renamed or removed here reaches the linked computers (nothing when there is none).
+	getAgentLinkService()?.refresh();
 };
 
 let cueExecutorModule: CueExecutorModule | null = null;

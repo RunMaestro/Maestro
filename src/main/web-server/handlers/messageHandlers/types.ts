@@ -189,6 +189,8 @@ export interface MessageHandlerCallbacks {
 	getAutoRunState?: (sessionId: string) => AutoRunState | undefined;
 	/** The computers paired with this one for Federation (`federation devices`). */
 	getFederationDevices?: () => Promise<PairedDevice[]>;
+	/** One of them as it stands now, for a check on a live frame (`agentLinks.ts`). */
+	getFederationDevice?: (id: string) => PairedDevice | undefined;
 	/** Off at once. On only after a person at this computer said yes, and it rejects on a no. */
 	setFederationDeviceNetworkAccess?: (id: string, allowed: boolean) => Promise<PairedDevice>;
 	executeCommand: (
