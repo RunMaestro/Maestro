@@ -31,6 +31,7 @@ describe('wordFormsPattern', () => {
 
 	it.each([
 		['themes', 'keep them'],
+		['off', 'top of the list'],
 		['tabs', 'a table'],
 		['plans', 'plane'],
 		['string', 'str'],

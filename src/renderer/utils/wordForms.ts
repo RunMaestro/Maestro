@@ -34,7 +34,8 @@ export function wordFormsPattern(word: string): RegExp | null {
 	if (eStem) return forms(eStem, '(?:e|es|ed|ing)');
 
 	// A short verb doubles its last letter to take an ending: "run", "running".
-	const single = base.replace(/([^aeiou])\1$/, '$1');
+	// "off" keeps both, or it would find "of".
+	const single = base.length > MIN_STEM_LENGTH ? base.replace(/([^aeiou])\1$/, '$1') : base;
 	return forms(
 		`${single}${single.slice(-1)}?`,
 		openStem ? '(?:s|e|es|ed|ing)?' : '(?:s|es|ed|ing)?'

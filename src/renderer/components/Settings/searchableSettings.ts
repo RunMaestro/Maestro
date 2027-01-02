@@ -242,11 +242,10 @@ export function searchSettings(
 
 			let score = 0;
 			for (const { term, forms } of matchers) {
-				const exact = fields.find((field) => field.text.includes(term));
-				const match = exact ?? (forms && fields.find((field) => forms.test(field.text)));
+				const match = fields.find(({ text }) => text.includes(term) || forms?.test(text));
 				// Every search term must appear somewhere
 				if (!match) return null;
-				score += exact ? match.weight : match.weight - 0.5;
+				score += match.text.includes(term) ? match.weight : match.weight - 0.5;
 			}
 
 			return { setting, score };
