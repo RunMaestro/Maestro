@@ -400,6 +400,10 @@ export interface WebClient {
 	 * approvals do not display a misleading `127.0.0.1`.
 	 */
 	remoteAddress?: string;
+	/** The live dev sites of the server this client is connected to. Absent for the CLI and for peers. */
+	liveSites?: import('../live-site').LiveSites;
+	/** It connected to this server's own HTTPS listener. A tunnel or a proxy connects over HTTP. */
+	overHttps?: boolean;
 }
 
 /**

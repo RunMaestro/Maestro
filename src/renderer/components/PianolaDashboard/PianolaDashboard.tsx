@@ -14,7 +14,15 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 } from 'react';
-import { ChevronRight, MoreHorizontal, Pause, Play, RotateCw } from 'lucide-react';
+import {
+	CheckCircle2,
+	ChevronRight,
+	MoreHorizontal,
+	Pause,
+	PauseCircle,
+	Play,
+	RotateCw,
+} from 'lucide-react';
 import type { PianolaDecisionRecord } from '../../../shared/pianola/storage';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { formatRelativeTime } from '../../../shared/formatters';
@@ -31,6 +39,7 @@ import { HistoryPage } from './HistoryPage';
 import { MemoryPage } from './MemoryPage';
 import { Instructions, useInstructions } from './Instructions';
 import { NeedsYou } from './NeedsYou';
+import { PianoRoll } from './PianoRoll';
 import { StartPage } from './StartPage';
 import type { PianolaPrStatus } from '../../../main/pianola/pianola-pr-watch';
 import { Away, Finished, Goals, Moving, OpenPullRequests, OutcomeBox } from './Work';
@@ -396,147 +405,269 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 		!!supervisor.sweepWaiting &&
 		needs.earlier.length > 0;
 
+	const scrollToSection = (id: string): void => {
+		if (current !== 'now') goTo('now');
+		requestAnimationFrame(() => {
+			const el = document.getElementById(id);
+			if (el) {
+				if (el instanceof HTMLDetailsElement) el.open = true;
+				el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			}
+		});
+	};
+
+	const hasRightRail =
+		portfolio.goals.length > 0 || openPrs.length > 0 || chats.finished.length > 0;
+
+	const handledToday = activity.byRules + activity.judged;
+
+	const coverageSection = (
+		<div className="pnl-coverage-box">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<details id="pnl-sec-coverage" className="pnl-who min-w-0 flex-1">
+					<summary>
+						<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+						<span>Watching: {included}</span>
+					</summary>
+					<WatchList
+						theme={theme}
+						overview={overview}
+						coverage={coverage}
+						known={state.kind !== 'unknown' && !readError}
+						tasks={portfolio.stuckTasks}
+						needs={needs}
+						supervisor={supervisor}
+						onOpen={onJumpToAgent}
+						onEdit={(list) => setPicking({ list })}
+					/>
+				</details>
+				{driving && supervisor.canConfigure && supervisor.sweepWaiting && !showSweepBanner && (
+					<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+						{sweeping ? 'Sweeping...' : 'Sweep waiting'}
+					</PnlButton>
+				)}
+			</div>
+		</div>
+	);
+
 	return (
 		<div data-pianola-dashboard className="pnl flex-1 min-h-0">
-			<div className="pnl-page pnl-scroll scrollbar-thin">
-				<header className="pnl-status" data-state={state.kind} hidden={unwatched}>
-					<div className="pnl-status-text">
-						<h2 role="status">
-							<Dot tone={!ready ? 'busy' : unread ? 'warn' : state.tone} />
-							{!ready
-								? 'Loading Pianola'
-								: unread
-									? 'Finished turns wait to be read'
-									: state.headline}
-						</h2>
-						{ready && state.detail && <p className="pnl-soft">{state.detail}</p>}
-						{ready && isWatching && !driving && !error && (
-							<p className="pnl-meta">
-								{checked.length > 0 &&
-									`Checked ${formatRelativeTime(Math.min(...checked), { includeSeconds: true })}. `}
-								{did.length > 0 && (
-									<button
-										type="button"
-										className="pnl-link"
-										onClick={() => showHistory(activity.undelivered > 0 ? 'undelivered' : 'all')}
-									>
-										In the last 24 hours: {did.join(', ')}
-									</button>
+			<div className="pnl-scroll scrollbar-thin">
+				<div className="pnl-header" data-unwatched={unwatched || undefined}>
+					<header className="pnl-status" data-state={state.kind} hidden={unwatched}>
+						<div className="pnl-status-text">
+							<div className="pnl-status-title-row">
+								<h2 role="status">
+									<Dot tone={!ready ? 'busy' : unread ? 'warn' : state.tone} />
+									{!ready
+										? 'Loading Pianola'
+										: unread
+											? 'Finished turns wait to be read'
+											: state.headline}
+								</h2>
+								{ready && !unwatched && (
+									<PianoRoll
+										decisions={decisions}
+										variant="compact"
+										onOpenHistory={() => goTo('history')}
+									/>
 								)}
-							</p>
-						)}
-					</div>
-					{ready && !unwatched && state.kind !== 'unknown' && (
-						<>
-							{primary || (!canSwitchMode && resume)}
-							{canSwitchMode && (
-								<div
-									className="pnl-mode-switch"
-									role="group"
-									aria-label="Pianola mode"
-									data-testid="pnl-mode-switch"
-								>
-									<button
-										type="button"
-										className="pnl-mode-btn"
-										aria-pressed={currentMode === 'autopilot'}
-										title="Pianola reads finished turns, answers routine questions, and keeps agents moving."
-										onClick={() => switchMode('autopilot')}
-									>
-										Autopilot
-									</button>
-									<button
-										type="button"
-										className="pnl-mode-btn"
-										aria-pressed={currentMode === 'watch'}
-										title="Watch agents and surface escalations without sending automatic replies."
-										onClick={() => switchMode('watch')}
-									>
-										Watch
-									</button>
-									<button
-										type="button"
-										className="pnl-mode-btn"
-										aria-pressed={currentMode === 'paused'}
-										title="Pause all Pianola monitoring."
-										onClick={() => switchMode('paused')}
-									>
-										Paused
-									</button>
-								</div>
-							)}
-							{(!canSwitchMode || coverage.mode !== 'everything') && (
-								<>
-									<PnlButton
-										className="pnl-tools-toggle"
-										aria-label="Watching options"
-										aria-expanded={toolsOpen}
-										aria-controls="pnl-tools"
-										onClick={() => setToolsOpen((open) => !open)}
-									>
-										<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-										Options
-									</PnlButton>
+							</div>
+							{ready && state.detail && <p className="pnl-status-sub">{state.detail}</p>}
+						</div>
+						{ready && !unwatched && state.kind !== 'unknown' && (
+							<div className="pnl-status-controls">
+								{primary || (!canSwitchMode && resume)}
+								{canSwitchMode && (
 									<div
-										id="pnl-tools"
-										className="pnl-actions pnl-tools"
-										data-open={toolsOpen || undefined}
+										className="pnl-mode-switch"
+										role="group"
+										aria-label="Pianola mode"
+										data-testid="pnl-mode-switch"
 									>
-										{!canSwitchMode && activeLists.length > 0 && state.kind !== 'stopped' && (
-											<PnlButton
-												onClick={() =>
-													void Promise.all(
-														activeLists.map((list) => supervisor.setEnabled(list.target.id, false))
-													)
-												}
-											>
-												<Pause className="w-3.5 h-3.5" aria-hidden="true" />
-												Pause
-											</PnlButton>
-										)}
-										{coverage.mode !== 'everything' && supervisor.canConfigure && (
-											<PnlButton kind="primary" onClick={() => setOffering(true)}>
-												Monitor all
-											</PnlButton>
-										)}
-										{coverage.mode !== 'everything' && (
-											<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
-												{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
-											</PnlButton>
-										)}
+										<button
+											type="button"
+											className="pnl-mode-btn"
+											aria-pressed={currentMode === 'autopilot'}
+											title="Pianola reads finished turns, answers routine questions, and keeps agents moving."
+											onClick={() => switchMode('autopilot')}
+										>
+											Autopilot
+										</button>
+										<button
+											type="button"
+											className="pnl-mode-btn"
+											aria-pressed={currentMode === 'watch'}
+											title="Watch agents and surface escalations without sending automatic replies."
+											onClick={() => switchMode('watch')}
+										>
+											Watch
+										</button>
+										<button
+											type="button"
+											className="pnl-mode-btn"
+											aria-pressed={currentMode === 'paused'}
+											title="Pause all Pianola monitoring."
+											onClick={() => switchMode('paused')}
+										>
+											Paused
+										</button>
 									</div>
-								</>
-							)}
-						</>
-					)}
-				</header>
+								)}
+								{(!canSwitchMode || coverage.mode !== 'everything') && (
+									<>
+										<PnlButton
+											className="pnl-tools-toggle"
+											aria-label="Watching options"
+											aria-expanded={toolsOpen}
+											aria-controls="pnl-tools"
+											onClick={() => setToolsOpen((open) => !open)}
+										>
+											<MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+											Options
+										</PnlButton>
+										<div
+											id="pnl-tools"
+											className="pnl-actions pnl-tools"
+											data-open={toolsOpen || undefined}
+										>
+											{!canSwitchMode && activeLists.length > 0 && state.kind !== 'stopped' && (
+												<PnlButton
+													onClick={() =>
+														void Promise.all(
+															activeLists.map((list) =>
+																supervisor.setEnabled(list.target.id, false)
+															)
+														)
+													}
+												>
+													<Pause className="w-3.5 h-3.5" aria-hidden="true" />
+													Pause
+												</PnlButton>
+											)}
+											{coverage.mode !== 'everything' && supervisor.canConfigure && (
+												<PnlButton kind="primary" onClick={() => setOffering(true)}>
+													Monitor all
+												</PnlButton>
+											)}
+											{coverage.mode !== 'everything' && (
+												<PnlButton onClick={() => setPicking({ list: only ?? undefined })}>
+													{only || overview.lists.length === 0 ? 'Choose agents' : 'Add a list'}
+												</PnlButton>
+											)}
+										</div>
+									</>
+								)}
+							</div>
+						)}
+					</header>
 
-				<div
-					ref={tabsRef}
-					className="pnl-tabs"
-					role="tablist"
-					aria-label="Pianola"
-					onKeyDown={onTabKey}
-				>
-					{pages.map((entry) => (
-						<button
-							key={entry.id}
-							type="button"
-							role="tab"
-							id={`pnl-tab-${entry.id}`}
-							className="pnl-tab"
-							aria-selected={entry.id === current}
-							aria-controls="pnl-panel"
-							tabIndex={entry.id === current ? 0 : -1}
-							onClick={() => goTo(entry.id)}
-						>
-							{entry.label}
-							{!!entry.count && ready && <span className="pnl-count">{entry.count}</span>}
-						</button>
-					))}
+					{ready && !unwatched && !offering && (
+						<div className="pnl-pulse-strip" role="group" aria-label="Live fleet pulse">
+							<button
+								type="button"
+								className="pnl-pulse-btn"
+								data-tone="warn"
+								data-active={entries.length > 0 || undefined}
+								data-zero={entries.length === 0 || undefined}
+								onClick={() => scrollToSection('pnl-sec-needs')}
+							>
+								<Dot tone={entries.length > 0 ? 'warn' : 'off'} />
+								<strong>{entries.length}</strong>
+								<span>{entries.length === 1 ? 'needs you' : 'need you'}</span>
+							</button>
+							<button
+								type="button"
+								className="pnl-pulse-btn"
+								data-tone="busy"
+								data-active={chats.moving.length > 0 || undefined}
+								data-zero={chats.moving.length === 0 || undefined}
+								onClick={() => scrollToSection('pnl-sec-moving')}
+							>
+								<Dot tone={chats.moving.length > 0 ? 'busy' : 'off'} />
+								<strong>{chats.moving.length}</strong>
+								<span>working</span>
+							</button>
+							<button
+								type="button"
+								className="pnl-pulse-btn"
+								data-tone="on"
+								data-active={chats.finished.length > 0 || undefined}
+								data-zero={chats.finished.length === 0 || undefined}
+								onClick={() => scrollToSection('pnl-sec-finished')}
+							>
+								<Dot tone={chats.finished.length > 0 ? 'on' : 'off'} />
+								<strong>{chats.finished.length}</strong>
+								<span>ready to ship</span>
+							</button>
+							<button
+								type="button"
+								className="pnl-pulse-btn"
+								data-zero={overview.agentCount === 0 || undefined}
+								onClick={() => scrollToSection('pnl-sec-coverage')}
+							>
+								<strong>{overview.agentCount}</strong>
+								<span>watched</span>
+							</button>
+							<span className="pnl-pulse-spacer" aria-hidden="true" />
+							{isWatching && !error && (
+								<span className="pnl-pulse-fresh">
+									{did.length > 0 ? (
+										<button
+											type="button"
+											className="pnl-link"
+											onClick={() => showHistory(activity.undelivered > 0 ? 'undelivered' : 'all')}
+										>
+											24h: {did.join(', ')}
+										</button>
+									) : checked.length > 0 ? (
+										`Checked ${formatRelativeTime(Math.min(...checked), { includeSeconds: true })}`
+									) : null}
+								</span>
+							)}
+						</div>
+					)}
+
+					<div
+						ref={tabsRef}
+						className="pnl-tabs"
+						role="tablist"
+						aria-label="Pianola"
+						onKeyDown={onTabKey}
+					>
+						{pages.map((entry) => {
+							const badge =
+								entry.id === 'now'
+									? entries.length > 0
+										? entries.length
+										: undefined
+									: entry.count;
+							return (
+								<button
+									key={entry.id}
+									type="button"
+									role="tab"
+									id={`pnl-tab-${entry.id}`}
+									className="pnl-tab"
+									aria-selected={entry.id === current}
+									aria-controls="pnl-panel"
+									tabIndex={entry.id === current ? 0 : -1}
+									onClick={() => goTo(entry.id)}
+								>
+									{entry.label}
+									{!!badge && ready && <span className="pnl-count">{badge}</span>}
+								</button>
+							);
+						})}
+					</div>
 				</div>
 
-				<div id="pnl-panel" role="tabpanel" aria-labelledby={`pnl-tab-${current}`}>
+				<div
+					id="pnl-panel"
+					className="pnl-page-body"
+					role="tabpanel"
+					aria-labelledby={`pnl-tab-${current}`}
+				>
 					{current !== 'memory' && (
 						<DamagedFiles
 							theme={theme}
@@ -567,143 +698,153 @@ export function PianolaDashboard({ theme, onJumpToAgent }: PianolaDashboardProps
 						/>
 					)}
 					{current === 'now' && ready && !unwatched && !offering && (
-						<div className="pnl-now">
-							{away && <Away away={away} onOpen={onJumpToAgent} />}
-							{driving && <ReaderProblem reader={supervisor.reader} />}
-							{showSweepBanner && (
-								<div className="pnl-offer" data-testid="pnl-sweep-banner">
-									<p>
-										{needs.earlier.length === 1
-											? '1 waiting chat from before Autopilot.'
-											: `${needs.earlier.length} waiting chats from before Autopilot.`}{' '}
-										Sweep to handle {needs.earlier.length === 1 ? 'it' : 'them'} now.
-									</p>
-									<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
-										{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
-									</PnlButton>
-								</div>
-							)}
-							{sweepMessage && (
-								<p className="pnl-meta" role="status">
-									{sweepMessage}
-								</p>
-							)}
-							{!driving &&
-								held !== 'only-watch' &&
-								state.kind !== 'paused' &&
-								supervisor.canConfigure &&
-								!readError && (
-									<div className="pnl-offer">
+						<div className="pnl-deck" data-has-rail={hasRightRail ? 'true' : undefined}>
+							<div className="pnl-deck-main">
+								{away && <Away away={away} onOpen={onJumpToAgent} />}
+								{driving && <ReaderProblem reader={supervisor.reader} />}
+								{showSweepBanner && (
+									<div className="pnl-offer" data-testid="pnl-sweep-banner">
 										<p>
-											Answers only where your rules or judge allow. Switch to Autopilot to keep
-											agents moving.
+											{needs.earlier.length === 1
+												? '1 waiting chat from before Autopilot.'
+												: `${needs.earlier.length} waiting chats from before Autopilot.`}{' '}
+											Sweep to handle {needs.earlier.length === 1 ? 'it' : 'them'} now.
 										</p>
-										<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
-									</div>
-								)}
-							{entries.length > 0 ? (
-								<NeedsYou
-									theme={theme}
-									entries={entries}
-									approval={
-										<RulesApproval
-											supervisor={supervisor}
-											held={tasksHeld}
-											rules={rules.rules}
-											waiting={portfolio.waiting}
-										/>
-									}
-									decisions={decisions}
-									rules={rules.rules}
-									focusId={focusId}
-									onOpen={onJumpToAgent}
-									onMakeRule={makeRule}
-									onEditRule={editRule}
-								/>
-							) : (
-								nothing && <p className="pnl-calm">{nothing}</p>
-							)}
-							<Goals goals={portfolio.goals} sessions={sessions} onOpen={onJumpToAgent} />
-							<OpenPullRequests
-								prs={openPrs}
-								fixing={fixingPrs}
-								autoFixEnabled={autoFixEnabled}
-								onEnableAutoFix={() => {
-									void setAutoFixEnabled(true)
-										.then(() =>
-											setSweepMessage(
-												'Automatic repairs enabled for failing PR CI checks and task plans.'
-											)
-										)
-										.catch((err: unknown) =>
-											notifyToast({
-												color: 'red',
-												title: 'Pianola',
-												message: `Could not enable automatic repairs: ${ipcErrorMessage(err)}`,
-											})
-										);
-								}}
-								onFixFailing={() => void refreshPrStatus(true)}
-								onOpen={onJumpToAgent}
-							/>
-							<Moving chats={chats} onOpen={onJumpToAgent} />
-							<Finished chats={chats} onOpen={onJumpToAgent} />
-							<div className="flex flex-wrap items-start justify-between gap-2">
-								<details className="pnl-who min-w-0 flex-1">
-									<summary>
-										<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-										{included}
-									</summary>
-									<WatchList
-										theme={theme}
-										overview={overview}
-										coverage={coverage}
-										known={state.kind !== 'unknown' && !readError}
-										tasks={portfolio.stuckTasks}
-										needs={needs}
-										supervisor={supervisor}
-										onOpen={onJumpToAgent}
-										onEdit={(list) => setPicking({ list })}
-									/>
-								</details>
-								{driving &&
-									supervisor.canConfigure &&
-									supervisor.sweepWaiting &&
-									!showSweepBanner && (
-										<PnlButton kind="quiet" disabled={sweeping} onClick={() => void runSweep()}>
+										<PnlButton kind="primary" disabled={sweeping} onClick={() => void runSweep()}>
 											{sweeping ? 'Sweeping...' : 'Sweep waiting chats'}
 										</PnlButton>
+									</div>
+								)}
+								{sweepMessage && (
+									<p className="pnl-meta" role="status">
+										{sweepMessage}
+									</p>
+								)}
+								{!driving &&
+									held !== 'only-watch' &&
+									state.kind !== 'paused' &&
+									supervisor.canConfigure &&
+									!readError && (
+										<div className="pnl-offer">
+											<p>
+												Answers only where your rules or judge allow. Switch to Autopilot to keep
+												agents moving.
+											</p>
+											<PnlButton onClick={() => setOffering(true)}>Turn on Autopilot</PnlButton>
+										</div>
 									)}
+								<div id="pnl-sec-needs">
+									{entries.length > 0 ? (
+										<NeedsYou
+											theme={theme}
+											entries={entries}
+											approval={
+												<RulesApproval
+													supervisor={supervisor}
+													held={tasksHeld}
+													rules={rules.rules}
+													waiting={portfolio.waiting}
+												/>
+											}
+											decisions={decisions}
+											rules={rules.rules}
+											focusId={focusId}
+											onOpen={onJumpToAgent}
+											onMakeRule={makeRule}
+											onEditRule={editRule}
+										/>
+									) : (
+										nothing && (
+											<div
+												className="pnl-all-clear"
+												data-tone={state.kind === 'paused' ? 'off' : 'on'}
+											>
+												<span className="pnl-all-clear-icon" aria-hidden="true">
+													{state.kind === 'paused' ? (
+														<PauseCircle className="w-4 h-4" />
+													) : (
+														<CheckCircle2 className="w-4 h-4" />
+													)}
+												</span>
+												<div>
+													<h3>Nothing needs your decision</h3>
+													<p>
+														{nothing}
+														{handledToday > 0
+															? ` Handled ${handledToday} routine ${handledToday === 1 ? 'turn' : 'turns'} in the last 24 hours.`
+															: ''}
+													</p>
+												</div>
+											</div>
+										)
+									)}
+								</div>
+								<div id="pnl-sec-moving">
+									<Moving chats={chats} onOpen={onJumpToAgent} />
+								</div>
+								{!hasRightRail && coverageSection}
 							</div>
+
+							{hasRightRail && (
+								<aside className="pnl-deck-rail" aria-label="Fleet progress and coverage">
+									<Goals goals={portfolio.goals} sessions={sessions} onOpen={onJumpToAgent} />
+									<OpenPullRequests
+										prs={openPrs}
+										fixing={fixingPrs}
+										autoFixEnabled={autoFixEnabled}
+										onEnableAutoFix={() => {
+											void setAutoFixEnabled(true)
+												.then(() =>
+													setSweepMessage(
+														'Automatic repairs enabled for failing PR CI checks and task plans.'
+													)
+												)
+												.catch((err: unknown) =>
+													notifyToast({
+														color: 'red',
+														title: 'Pianola',
+														message: `Could not enable automatic repairs: ${ipcErrorMessage(err)}`,
+													})
+												);
+										}}
+										onFixFailing={() => void refreshPrStatus(true)}
+										onOpen={onJumpToAgent}
+									/>
+									<div id="pnl-sec-finished">
+										<Finished chats={chats} onOpen={onJumpToAgent} />
+									</div>
+									{coverageSection}
+								</aside>
+							)}
 						</div>
 					)}
 					{current === 'rules' && ready && (
-						<>
-							<Instructions
-								state={instructions}
+						<div className="pnl-stack">
+							<div className="pnl-instructions-grid">
+								<Instructions
+									state={instructions}
+									decisions={decisions}
+									driven={driving ? sessions.filter(({ id }) => coverage.seen.has(id)) : []}
+									canEdit={supervisor.canConfigure}
+								/>
+								{driving && <Reader supervisor={supervisor} decisions={decisions} />}
+							</div>
+							<RulesPage
+								theme={theme}
+								state={rules}
+								supervisor={supervisor}
+								judgeName={judgeName}
+								judgeDown={judgeDown}
+								driving={driving}
+								onlyWatching={held === 'only-watch'}
+								explained={damaged.files.length > 0 || !!readError}
 								decisions={decisions}
-								driven={driving ? sessions.filter(({ id }) => coverage.seen.has(id)) : []}
-								canEdit={supervisor.canConfigure}
+								onEdit={editRule}
+								onMakeRule={makeRule}
+								onUndelivered={() => showHistory('undelivered')}
+								onOpen={onJumpToAgent}
 							/>
-							{driving && <Reader supervisor={supervisor} decisions={decisions} />}
-						</>
-					)}
-					{current === 'rules' && ready && (
-						<RulesPage
-							theme={theme}
-							state={rules}
-							supervisor={supervisor}
-							judgeName={judgeName}
-							judgeDown={judgeDown}
-							driving={driving}
-							onlyWatching={held === 'only-watch'}
-							explained={damaged.files.length > 0 || !!readError}
-							decisions={decisions}
-							onEdit={editRule}
-							onMakeRule={makeRule}
-							onUndelivered={() => showHistory('undelivered')}
-							onOpen={onJumpToAgent}
-						/>
+						</div>
 					)}
 					{current === 'history' && ready && (
 						<HistoryPage

@@ -1766,6 +1766,20 @@ Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
 maestro-cli drafts edit <tab-id> "Rerun the failing test" --agent <agent-id>
 ```
 
+## `maestro-cli drafts attach <tab-id> <files...>`
+
+Upload local files to an SSH-linked station and add the returned paths to an AI draft
+
+| Option               | Description                                | Default |
+| -------------------- | ------------------------------------------ | ------- |
+| `-a, --agent <id>`   | Local Linked Station agent ID              | -       |
+| `--placement <mode>` | temporary or project (required)            | -       |
+| `--json`             | Output paths and any upload errors as JSON | -       |
+
+```bash
+maestro-cli drafts attach <tab-id> ./screenshot.png --agent <agent-id> --placement temporary
+```
+
 ## `maestro-cli drafts send [tab-ids...]`
 
 Send drafts to their own tabs, queued behind any work the agent has
@@ -3055,6 +3069,7 @@ List Cue pipelines with their owning agent, group, and suspended state
 | -------------------------- | ------------------------------------------------------------------------------- | ------- |
 | `-a, --agent <id-or-name>` | Only pipelines this agent owns                                                  | -       |
 | `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group                         | -       |
+| `--sort <order>`           | Order by name, or creation (most recently created first)                        | `name`  |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 
@@ -6521,7 +6536,7 @@ Backfill and retrieve evidence-backed user and project memory
 | `--provider <id>`          | Historical provider for a custom root                                                                     | -       |
 | `--root <path>`            | Custom account/data root                                                                                  | -       |
 | `--mine`                   | Explicitly attribute selected pools to your human-authored history                                        | -       |
-| `--mode <mode>`            | local, cli, hosted, or batch                                                                              | -       |
+| `--mode <mode>`            | local, cli, or hosted                                                                                     | -       |
 | `--cli-provider <id>`      | Installed Maestro CLI to use for extraction                                                               | -       |
 | `--hosted-provider <id>`   | Hosted extraction provider: openai or nan                                                                 | -       |
 | `--model <model>`          | Extraction model                                                                                          | -       |

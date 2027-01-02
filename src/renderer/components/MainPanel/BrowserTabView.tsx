@@ -44,7 +44,7 @@ import {
 } from '../../utils/browserTabPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { RemoteBrowserTabView } from './RemoteBrowserTabView';
+import { WebBrowserTabView } from './WebBrowserTabView';
 import {
 	BrowserTunnelLoadError,
 	BrowserTunnelNotice,
@@ -1404,7 +1404,7 @@ const NativeBrowserTabView = React.memo(
 					}}
 				>
 					<div
-						className="flex items-center gap-2 px-3 py-2 border-b"
+						className="flex flex-wrap items-center gap-2 px-3 py-2 border-b"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
@@ -1414,7 +1414,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleBack}
 							disabled={!tab.canGoBack}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title={`Back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
 						>
@@ -1424,7 +1424,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleForward}
 							disabled={!tab.canGoForward}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title={`Forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
 						>
@@ -1433,13 +1433,13 @@ const NativeBrowserTabView = React.memo(
 						<button
 							type="button"
 							onClick={handleReload}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors"
 							style={{ color: theme.colors.textMain }}
 							title={tab.isLoading ? 'Stop' : 'Reload'}
 						>
 							{tab.isLoading ? <Spinner size={16} /> : <RotateCw className="w-4 h-4" />}
 						</button>
-						<form className="flex-1 min-w-0" onSubmit={handleSubmit}>
+						<form className="flex-1 min-w-[min(14rem,100%)]" onSubmit={handleSubmit}>
 							<label className="sr-only" htmlFor={`browser-tab-address-${tab.id}`}>
 								Browser URL
 							</label>
@@ -1462,9 +1462,7 @@ const NativeBrowserTabView = React.memo(
 										</VenetianMask>
 									) : null}
 									{tunnel && !/^file:/i.test(tab.url) ? (
-										<span className="flex min-w-0 overflow-hidden">
-											<BrowserTunnelPill theme={theme} tunnel={tunnel} />
-										</span>
+										<BrowserTunnelPill theme={theme} tunnel={tunnel} />
 									) : null}
 									{tab.favicon ? (
 										<img alt="" className="w-4 h-4 shrink-0" src={tab.favicon} />
@@ -1495,7 +1493,7 @@ const NativeBrowserTabView = React.memo(
 												webviewRef.current?.focus();
 											}
 										}}
-										className="w-full min-w-0 bg-transparent outline-none text-sm"
+										className="min-w-0 flex-1 bg-transparent outline-none text-sm"
 										style={{ color: theme.colors.textMain }}
 										placeholder="Enter a URL or search term"
 									/>
@@ -1526,7 +1524,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleOpenExternal}
 							disabled={tab.url === DEFAULT_BROWSER_TAB_URL}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title="Open in External Browser"
 						>
@@ -1545,7 +1543,7 @@ const NativeBrowserTabView = React.memo(
 								<button
 									type="button"
 									onClick={handleToggleHiddenFromAgent}
-									className="flex items-center justify-center w-8 h-8 rounded transition-colors"
+									className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors"
 									style={{
 										color: tab.hiddenFromAgent ? theme.colors.warning : theme.colors.textDim,
 									}}
@@ -1569,7 +1567,7 @@ const NativeBrowserTabView = React.memo(
 							type="button"
 							onClick={handleClearSessionData}
 							disabled={!tab.partition}
-							className="flex items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{
 								color: clearArmed ? theme.colors.error : theme.colors.textDim,
 							}}
@@ -1783,7 +1781,7 @@ export const BrowserTabView = React.memo(
 		}
 		if (isWebDesktop()) {
 			return (
-				<RemoteBrowserTabView
+				<WebBrowserTabView
 					key={`${props.tab.id}:${routeKey}`}
 					{...props}
 					tunnel={tunnel}

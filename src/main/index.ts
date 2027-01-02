@@ -882,6 +882,7 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	getWindowForSession,
 	deliverCadenza: (...args) => (deliverCadenzaFn ? deliverCadenzaFn(...args) : false),
 	getProcessManager: () => processManager,
+	getAgentDetector: () => agentDetector,
 	getCueEngine: () => getOrCreateCueEngine(),
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
@@ -2080,6 +2081,10 @@ app
 				require('./cue/cue-engine') as typeof import('./cue/cue-engine');
 			const { createCueEngineLease, cueEngineLeasePath } =
 				require('./cue/cue-engine-lease') as typeof import('./cue/cue-engine-lease');
+			const { getCuePipelineFirstRunDays } =
+				require('./cue/cue-db') as typeof import('./cue/cue-db');
+			const { loadPipelineFirstSeen, recordPipelinesSeen } =
+				require('./cue/cue-pipeline-first-seen') as typeof import('./cue/cue-pipeline-first-seen');
 			const { executeCuePrompt, stopCueRun } =
 				require('./cue/cue-executor') as typeof import('./cue/cue-executor');
 			const { recordRefusal, settleRefusal } =
@@ -2477,6 +2482,11 @@ app
 					version: app.getVersion(),
 					ownsDataDirectory: () => app.hasSingleInstanceLock(),
 				}),
+				pipelineFirstSeen: {
+					load: loadPipelineFirstSeen,
+					record: (source, subscriptions) =>
+						recordPipelinesSeen(source, subscriptions, getCuePipelineFirstRunDays),
+				},
 			});
 		};
 

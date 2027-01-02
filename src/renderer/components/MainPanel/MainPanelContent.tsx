@@ -1144,7 +1144,11 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					{/* Logs Area - Show DocumentGenerationView while generating OR when docs exist (waiting for user to click Exit Wizard), WizardConversationView when wizard is active, otherwise show TerminalOutput */}
 					{/* Note: wizardState is per-tab (stored on activeTab), not per-session */}
 					{/* User clicks "Exit Wizard" button in DocumentGenerationView which calls onWizardComplete to convert tab to normal session */}
-					<div className="flex-1 overflow-hidden flex flex-col relative" data-tour="main-terminal">
+					{/* `isolate`: the transcript's own layers (z-20) stay under the browser tabs beside it (z-2). */}
+					<div
+						className="flex-1 overflow-hidden flex flex-col relative isolate"
+						data-tour="main-terminal"
+					>
 						{activeSession.inputMode === 'ai' &&
 						(activeTab?.wizardState?.isGeneratingDocs ||
 							(activeTab?.wizardState?.generatedDocuments?.length ?? 0) > 0) ? (

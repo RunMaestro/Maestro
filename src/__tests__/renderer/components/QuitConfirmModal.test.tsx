@@ -16,6 +16,8 @@ import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuitConfirmModal } from '../../../renderer/components/QuitConfirmModal';
 import { AgentErrorModal } from '../../../renderer/components/AgentErrorModal';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import type { Session } from '../../../renderer/types';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
@@ -518,8 +520,10 @@ describe('QuitConfirmModal', () => {
 				/>
 			);
 
-			expect(screen.getByText('Quit when idle')).toBeInTheDocument();
-			expect(screen.getByRole('checkbox')).toBeInTheDocument();
+			expect(screen.getByRole('checkbox', { name: /Quit when idle/ })).toBeInTheDocument();
+			expect(
+				screen.getByRole('checkbox', { name: /Quit after active agents/ })
+			).toBeInTheDocument();
 		});
 
 		it('hides the checkbox when nothing is actually running', () => {
@@ -555,7 +559,7 @@ describe('QuitConfirmModal', () => {
 			// Default: primary button quits immediately.
 			expect(screen.getByRole('button', { name: 'Quit Anyway' })).toBeInTheDocument();
 
-			fireEvent.click(screen.getByRole('checkbox'));
+			fireEvent.click(screen.getByRole('checkbox', { name: /Quit when idle/ }));
 
 			const primary = screen.getByRole('button', { name: 'Quit When Idle' });
 			expect(primary).toBeInTheDocument();
@@ -564,6 +568,36 @@ describe('QuitConfirmModal', () => {
 			// No Auto Run can resume, so there is nothing to carry across the quit.
 			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false });
 			expect(onConfirmQuit).not.toHaveBeenCalled();
+		});
+
+		it('holds the queue when quitting after the active agents, and clears Quit when idle', () => {
+			const onQuitWhenIdle = vi.fn();
+			useSessionStore.setState({
+				sessions: [
+					{ id: 's1', executionQueue: [{ id: 'q1' }, { id: 'q2', paused: true }, { id: 'q3' }] },
+				] as unknown as Session[],
+			});
+			renderWithLayerStack(
+				<QuitConfirmModal
+					theme={testTheme}
+					busyAgentCount={1}
+					busyAgentNames={['Agent A']}
+					onConfirmQuit={vi.fn()}
+					onQuitWhenIdle={onQuitWhenIdle}
+					onCancel={vi.fn()}
+				/>
+			);
+			// A message the user paused would not run anyway, so it is not counted.
+			expect(screen.getByText(/Holds 2 queued messages/)).toBeInTheDocument();
+
+			const idle = screen.getByRole('checkbox', { name: /Quit when idle/ });
+			fireEvent.click(idle);
+			fireEvent.click(screen.getByRole('checkbox', { name: /Quit after active agents/ }));
+			expect(idle).not.toBeChecked();
+
+			fireEvent.click(screen.getByRole('button', { name: 'Quit After Agents Finish' }));
+			expect(onQuitWhenIdle).toHaveBeenCalledWith({ resumeAutoRuns: false, holdQueue: true });
+			useSessionStore.setState({ sessions: [] });
 		});
 	});
 

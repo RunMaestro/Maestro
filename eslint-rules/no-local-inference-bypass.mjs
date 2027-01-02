@@ -157,9 +157,9 @@ export const ALLOWED = {
 		why: 'Unloads its model when a session ends. Its turns go through the task router.',
 		uses: ['getLocalTextEngine'],
 	},
-	'src/main/pianola/memory-models.ts': { why: DEBT, uses: ['@huggingface/transformers'] },
-	'src/main/pianola/memory-relevance.ts': { why: DEBT, uses: ['server'] },
-	'src/main/pianola/memory-database.ts': { why: DEBT, uses: ['server'] },
+	'src/main/pianola/memory-extractor.ts': { why: DEBT, uses: ['server'] },
+	'src/main/pianola/memory-engine.ts': { why: DEBT, uses: ['server'] },
+	'src/main/pianola/memory-store.ts': { why: DEBT, uses: ['server'] },
 	'src/main/crew/local-inference.ts': { why: DEBT, uses: ['server'] },
 };
 

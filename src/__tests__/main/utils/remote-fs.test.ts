@@ -28,6 +28,7 @@ import {
 	writeFileRemote,
 	writeFileAtomicRemote,
 	createExclusiveRemote,
+	uploadChatAttachmentRemote,
 	replaceFileRemoteIfUnchanged,
 	sha256FileRemote,
 	existsRemote,
@@ -58,6 +59,7 @@ import {
 } from '../../../main/utils/remote-fs';
 import { __resetSshHostLimitersForTest } from '../../../main/utils/ssh-host-limiter';
 import type { SshRemoteConfig } from '../../../shared/types';
+import { STATION_FILE_TRANSFER_TIMEOUT_MS } from '../../../shared/stationChatAttachments';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
 import type { ExecResult } from '../../../main/utils/execFile';
 import { shellEscapeRemotePath } from '../../../main/utils/shell-escape';
@@ -88,6 +90,58 @@ describe('remote-fs', () => {
 		privateKeyPath: '~/.ssh/id_ed25519',
 		enabled: true,
 	};
+
+	it.skipIf(process.platform === 'win32')(
+		'publishes station chat uploads without clobbering and isolates temporary copies',
+		async () => {
+			const root = fs.mkdtempSync(path.join(os.tmpdir(), 'station-attachment-test-'));
+			try {
+				const project = fs.mkdirSync(path.join(root, 'project'), { recursive: true })!;
+				const name = "report's bytes.pdf";
+				const bytes = Buffer.from([0, 1, 200, 255]);
+				const deps: RemoteFsDeps = {
+					buildSshArgs: () => [],
+					execSsh: async (_ssh, [command], input, timeoutMs) => {
+						expect(timeoutMs).toBe(STATION_FILE_TRANSFER_TIMEOUT_MS);
+						const result = spawnSync('sh', ['-c', command], {
+							input,
+							encoding: 'utf8',
+							env: { ...process.env, TMPDIR: root },
+						});
+						return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+					},
+				};
+
+				const copied = await uploadChatAttachmentRemote(name, bytes, project, baseConfig, deps);
+				expect(copied).toEqual({ success: true, data: path.join(fs.realpathSync(project), name) });
+				expect(fs.readFileSync(copied.data!)).toEqual(bytes);
+
+				const conflict = await uploadChatAttachmentRemote(
+					name,
+					Buffer.from('new'),
+					project,
+					baseConfig,
+					deps
+				);
+				expect(conflict.success).toBe(false);
+				expect(fs.readFileSync(copied.data!)).toEqual(bytes);
+				expect(fs.readdirSync(project)).toEqual([name]);
+				fs.mkdirSync(path.join(project, 'folder.pdf'));
+				expect(
+					(await uploadChatAttachmentRemote('folder.pdf', bytes, project, baseConfig, deps)).success
+				).toBe(false);
+				expect(fs.readdirSync(path.join(project, 'folder.pdf'))).toEqual([]);
+
+				const attached = await uploadChatAttachmentRemote(name, bytes, undefined, baseConfig, deps);
+				expect(attached.success).toBe(true);
+				expect(path.dirname(path.dirname(attached.data!))).toBe(fs.realpathSync(root));
+				expect(fs.readFileSync(attached.data!)).toEqual(bytes);
+				expect(fs.statSync(attached.data!).mode & 0o777).toBe(0o600);
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		}
+	);
 
 	/**
 	 * The error remote-fs reports for a run that exited with `exitCode`. Exit 255

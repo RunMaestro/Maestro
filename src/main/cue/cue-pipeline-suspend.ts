@@ -23,6 +23,7 @@
 import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import type { CueGraphSession } from '../../shared/cue/contracts';
+import { loadPipelineFirstSeen } from './cue-pipeline-first-seen';
 import { createCueQueryService } from './cue-query-service';
 import { loadCueConfig, resolveCueConfigPath } from './cue-yaml-loader';
 import { patchSubscriptionsInYaml } from './cue-subscription-edit';
@@ -110,5 +111,6 @@ export function readCueGraphFromDisk(agents: readonly CueGraphDiskAgent[]): CueG
 		getSessionStates: () => new Map(),
 		getActiveRunCount: () => 0,
 		loadConfigForProjectRoot: loadCueConfig,
+		loadPipelineFirstSeen,
 	}).getGraphData();
 }

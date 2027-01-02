@@ -6,6 +6,7 @@ import {
 	getAllFolderPaths,
 	flattenTree,
 	compareFileTrees,
+	shareUnchangedNodes,
 	buildTreeFromPaths,
 	spliceMaestroIntoTree,
 	loadFileTreeRemoteBatched,
@@ -1529,6 +1530,58 @@ describe('fileExplorer utils', () => {
 	// ============================================================================
 	// compareFileTrees
 	// ============================================================================
+	describe('shareUnchangedNodes', () => {
+		const build = (extra: FileTreeNode[] = []): FileTreeNode[] => [
+			{
+				name: 'src',
+				type: 'folder',
+				children: [
+					{ name: 'deep', type: 'folder', children: [{ name: 'a.ts', type: 'file' }] },
+					{ name: 'other', type: 'folder', children: [] },
+				],
+			},
+			{ name: 'lib', type: 'folder', children: [{ name: 'b.ts', type: 'file' }, ...extra] },
+			{ name: 'readme.md', type: 'file' },
+		];
+
+		it('returns the previous tree when a new scan found nothing different', () => {
+			const previous = build();
+			expect(shareUnchangedNodes(previous, build())).toBe(previous);
+		});
+
+		// Old tree versions stay referenced by memoized UI. A version may only cost
+		// the folders that changed, or a large tree multiplies into gigabytes.
+		it('keeps every unchanged node and copies only the path to a change', () => {
+			const previous = build();
+			const next = build([{ name: 'c.ts', type: 'file' }]);
+			const shared = shareUnchangedNodes(previous, next);
+
+			expect(shared).toEqual(next);
+			expect(shared[0]).toBe(previous[0]);
+			expect(shared[2]).toBe(previous[2]);
+			expect(shared[1]).not.toBe(previous[1]);
+			expect(shared[1].children?.[0]).toBe(previous[1].children?.[0]);
+			expect(previous).toEqual(build());
+		});
+
+		it('matches entries by name when an added, removed or retyped one shifts the rest', () => {
+			const previous = build();
+			const added = shareUnchangedNodes(previous, [
+				{ name: 'aaa', type: 'folder', children: [] },
+				...build(),
+			]);
+			expect(added.slice(1).every((node, i) => node === previous[i])).toBe(true);
+
+			const removed = shareUnchangedNodes(previous, build().slice(1));
+			expect(removed).toEqual(previous.slice(1));
+			expect(removed[0]).toBe(previous[1]);
+
+			const retyped = build();
+			retyped[2] = { name: 'readme.md', type: 'folder', children: [] };
+			expect(shareUnchangedNodes(previous, retyped)).toEqual(retyped);
+		});
+	});
+
 	describe('compareFileTrees', () => {
 		it('preserves path-set counts for fresh arrays, metadata, duplicates, and nested edits', () => {
 			const oldTree: FileTreeNode[] = [
@@ -1586,11 +1639,6 @@ describe('fileExplorer utils', () => {
 			});
 		});
 
-		// The path sets for a tree array are cached by array identity, because on
-		// each auto-refresh tick the "old" tree is the previous tick's "new" tree
-		// and re-walking it is pure waste. Successive comparisons must still be
-		// correct: the array carried forward keeps its own paths, and the array
-		// that replaced it is walked fresh.
 		it('stays correct when a tree array is carried forward across comparisons', () => {
 			const first: FileTreeNode[] = [{ name: 'a.txt', type: 'file' }];
 			const second: FileTreeNode[] = [
@@ -1602,6 +1650,19 @@ describe('fileExplorer utils', () => {
 			expect(compareFileTrees(first, second)).toMatchObject({ newFiles: 1, removedFiles: 0 });
 			expect(compareFileTrees(second, third)).toMatchObject({ newFiles: 0, removedFiles: 1 });
 			expect(compareFileTrees(first, third)).toMatchObject({ newFiles: 1, removedFiles: 1 });
+		});
+
+		it('counts a path once when a folder lists two entries with the same name', () => {
+			const twice: FileTreeNode[] = [
+				{ name: 'dup', type: 'folder', children: [{ name: 'a.ts', type: 'file' }] },
+				{ name: 'dup', type: 'folder', children: [{ name: 'b.ts', type: 'file' }] },
+			];
+			const once: FileTreeNode[] = [
+				{ name: 'dup', type: 'folder', children: [{ name: 'a.ts', type: 'file' }] },
+			];
+
+			expect(compareFileTrees(once, twice)).toMatchObject({ totalChanges: 1, newFiles: 1 });
+			expect(compareFileTrees(twice, once)).toMatchObject({ totalChanges: 1, removedFiles: 1 });
 		});
 
 		it('detects new files', () => {

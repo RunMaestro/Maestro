@@ -28,7 +28,7 @@ export function BrowserTunnelPill({
 					? `This tab loads through ${tunnel.machine}. localhost is ${tunnel.machine}.`
 					: `This tab loads through ${tunnel.machine}, which is not reachable now.`
 			}
-			className="truncate max-w-[12rem] shrink-0 normal-case"
+			className="truncate max-w-[min(12rem,25%)] normal-case"
 			testId="browser-tab-machine"
 		/>
 	);

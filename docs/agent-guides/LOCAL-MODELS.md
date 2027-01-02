@@ -20,7 +20,7 @@ Exempt on purpose: the services and engines themselves, the lender (`pool-host.t
 
 Known debt, older than the router. Do not copy it, and remove its `ALLOWED` entry when it moves:
 
-- **Pianola memory** loads its own encoder (`memory-models.ts`) and calls Ollama directly (`memory-relevance.ts`).
+- **Pianola memory** calls Ollama directly when it is set to a local model (`memory-extractor.ts`).
 - **Crew** calls Ollama or LM Studio directly (`src/main/crew/local-inference.ts`).
 - **The plugin media tool** runs `whisper-cli` as a process (`src/main/plugins/plugin-media-tools.ts`). The rule does not check for processes.
 
@@ -130,7 +130,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **The Local Models catalog and store (which models exist, where their files are):** `LOCAL_MODEL_CATALOG`, `getLocalModel()`, `isLocalModelId()`, `localModelsForRuntime()` in `src/shared/local-models/model-catalog.ts`; `getStatus()`, `isInstalled()`, `verify()`, `installPathFor()`
 - **Making a local model usable, and which tasks may offer it:** `installLocalModel()`, `ensureLocalRuntimeForModel()` in `src/main/local-models/service.ts`; `isLocalModelOfferedForTask()`, `localModelAssignmentCaution()` over `unofferedLocalModels` in `src/shared/local-models/tasks.ts`; `<LocalModelsEnginesCard>`
 - **Loading a native runtime for a local model:** `loadLocalRuntime(runtimeId, consumerId)` in `src/main/local-models/runtime/load-runtime.ts`; `registerNativeRuntimeConsumer()` in `src/main/local-models/runtime/runtime-consumers.ts`
-- **ONNX session safety and CPU policy:** `ONNX_SESSION_OPTIONS`, `SPEECH_ONNX_SESSION_OPTIONS`, `ALWAYS_ON_ONNX_SESSION_OPTIONS` in `src/main/local-models/runtime/onnx-types.ts`
+- **ONNX session safety and CPU policy:** `ONNX_SESSION_OPTIONS`, `SPEECH_ONNX_SESSION_OPTIONS`, `ALWAYS_ON_ONNX_SESSION_OPTIONS`, `VARIABLE_SHAPE_ONNX_SESSION_OPTIONS` in `src/main/local-models/runtime/onnx-types.ts`
 - **Calling a user-run model server (Ollama, LM Studio, OpenAI-compatible):** `validateLocalModelEndpoint()`, `parseLocalModelEndpoints()`, `resolveEndpointApiKey()` in `src/shared/local-models/endpoints.ts`; `endpointChat()`, `endpointEmbed()`, `endpointTranscribe()`
 - **Whether a Local Models task would run right now:** `resolveTaskReadiness()`, `resolveAllTaskReadiness()` in `src/main/local-models/task-readiness.ts`; `isTaskRunnable()`, `LOCAL_MODEL_TASK_UNREADY_REASONS` in `src/shared/local-models/task-readiness.ts`
 - **Generating text on a local model or an endpoint:** `generateText()`, `getLocalTextEngine()` in `src/main/local-models/text-gen.ts` (one shared, idle-unloading llama model held in the llama host process; `getLlama()` only in `runtime/llama-text-session.ts`)

@@ -34,13 +34,13 @@ const MAX_CONSECUTIVE_FAILURES = 6;
 const STARTUP_TIMEOUT_MS = 30000;
 
 /** A quick tunnel prints its address; this pulls it out of cloudflared's log. */
-const QUICK_TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+export const QUICK_TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 
 /**
- * A named tunnel prints no address (the hostname is routed in Cloudflare), so
- * the first registered edge connection is the signal that it is up.
+ * The first registered edge connection. A named tunnel prints no address (the
+ * hostname is routed in Cloudflare), so this is the signal that it is up.
  */
-const NAMED_TUNNEL_CONNECTED_PATTERN = /Registered tunnel connection/i;
+export const TUNNEL_CONNECTED_PATTERN = /Registered tunnel connection/i;
 
 /**
  * cloudflared's metrics server, on loopback and a free port. Its `/ready`
@@ -106,6 +106,33 @@ export function buildCloudflaredInvocation(
 		return { args: runArgs, env: { ...baseEnv, TUNNEL_TOKEN: tunnel } };
 	}
 	return { args: [...runArgs, tunnel], env: baseEnv };
+}
+
+/** End a cloudflared process, by force if it does not go by itself. */
+export function killCloudflared(proc: ChildProcess): void {
+	if (isWindows() && proc.pid) {
+		try {
+			execFileSync('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { timeout: 5000 });
+		} catch {
+			// Already dead - fine.
+		}
+	} else {
+		try {
+			proc.kill('SIGTERM');
+		} catch {
+			// Already dead - fine.
+		}
+		// A wedged cloudflared can ignore SIGTERM and never exit, and the
+		// supervised restart waits on that exit. Escalate, as stop() does.
+		const escalate = setTimeout(() => {
+			try {
+				proc.kill('SIGKILL');
+			} catch {
+				// Already dead - fine.
+			}
+		}, SIGTERM_GRACE_MS);
+		proc.once('exit', () => clearTimeout(escalate));
+	}
 }
 
 class TunnelManager {
@@ -306,7 +333,7 @@ class TunnelManager {
 				// A quick tunnel's address is in the log; a named tunnel's is the
 				// hostname the user routed, confirmed by its first registered connection.
 				const establishedUrl = named
-					? NAMED_TUNNEL_CONNECTED_PATTERN.test(outputBuffer)
+					? TUNNEL_CONNECTED_PATTERN.test(outputBuffer)
 						? `https://${named.hostname}`
 						: null
 					: (outputBuffer.match(QUICK_TUNNEL_URL_PATTERN)?.[0] ?? null);
@@ -426,31 +453,7 @@ class TunnelManager {
 
 	/** Kill the current cloudflared process without touching supervision state. */
 	private killCurrentProcess(): void {
-		const proc = this.process;
-		if (!proc) return;
-		if (isWindows() && proc.pid) {
-			try {
-				execFileSync('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { timeout: 5000 });
-			} catch {
-				// Already dead - fine.
-			}
-		} else {
-			try {
-				proc.kill('SIGTERM');
-			} catch {
-				// Already dead - fine.
-			}
-			// A wedged cloudflared can ignore SIGTERM and never exit, and the
-			// supervised restart waits on that exit. Escalate, as stop() does.
-			const escalate = setTimeout(() => {
-				try {
-					proc.kill('SIGKILL');
-				} catch {
-					// Already dead - fine.
-				}
-			}, SIGTERM_GRACE_MS);
-			proc.once('exit', () => clearTimeout(escalate));
-		}
+		if (this.process) killCloudflared(this.process);
 	}
 
 	async stop(): Promise<void> {

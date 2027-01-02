@@ -157,6 +157,7 @@ const shellRead = lazyFn('extra', 'shellRead');
 const shellStop = lazyFn('extra', 'shellStop');
 const draftsList = lazyFn('extra', 'draftsList');
 const draftsEdit = lazyFn('extra', 'draftsEdit');
+const draftsAttach = lazyFn('extra', 'draftsAttach');
 const draftsSend = lazyFn('extra', 'draftsSend');
 const draftsDelete = lazyFn('extra', 'draftsDelete');
 const listAgents = lazyFn('core', 'listAgents');
@@ -1499,6 +1500,15 @@ registerGroup(program, 'drafts', 'List, edit, send or delete unsent draft messag
 		{ '-a, --agent <id>': 'Agent that owns the tab', '--json': 'Output the edited draft as JSON' },
 		draftsEdit,
 	],
+	'attach <tab-id> <files...>': [
+		'Upload local files to an SSH-linked station and add the returned paths to an AI draft',
+		{
+			'-a, --agent <id>': 'Local Linked Station agent ID',
+			'--placement <mode>': 'temporary or project (required)',
+			'--json': 'Output paths and any upload errors as JSON',
+		},
+		draftsAttach,
+	],
 	'send [tab-ids...]': [
 		'Send drafts to their own tabs, queued behind any work the agent has',
 		{
@@ -2290,6 +2300,7 @@ registerSubcommands(
 			{
 				'-a, --agent <id-or-name>': 'Only pipelines this agent owns',
 				'-g, --group <id-or-name>': 'Only pipelines owned by an agent in this Left Bar group',
+				'--sort <order>': ['Order by name, or creation (most recently created first)', 'name'],
 			},
 			cueSuspendCmd.cuePipelines,
 		],
@@ -4669,7 +4680,7 @@ registerSubcommands(
 				'--provider <id>': 'Historical provider for a custom root',
 				'--root <path>': 'Custom account/data root',
 				'--mine': 'Explicitly attribute selected pools to your human-authored history',
-				'--mode <mode>': 'local, cli, hosted, or batch',
+				'--mode <mode>': 'local, cli, or hosted',
 				'--cli-provider <id>': 'Installed Maestro CLI to use for extraction',
 				'--hosted-provider <id>': 'Hosted extraction provider: openai or nan',
 				'--model <model>': 'Extraction model',

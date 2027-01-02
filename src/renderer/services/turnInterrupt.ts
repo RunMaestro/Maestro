@@ -55,6 +55,7 @@ import {
 	syncAgentStateToTabs,
 } from '../utils/tabHelpers';
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
+import { isQueueHeldForQuit } from '../stores/quitWhenIdleStore';
 import { parseSessionId } from '../utils/sessionIdParser';
 import { canAppendToLogEntry } from '../utils/logEntries';
 import { withCanceledNote } from '../utils/canceledNote';
@@ -768,7 +769,7 @@ function settleStoppedAgent(
 	let startedItem: QueuedItem | undefined;
 	updateSessionWith(sessionId, (s): Session => {
 		const { item: nextItem, remaining: remainingQueue } = dispatch
-			? takeNextRunnableQueueItem(s.executionQueue)
+			? takeNextRunnableQueueItem(s.executionQueue, isQueueHeldForQuit)
 			: { item: undefined, remaining: s.executionQueue };
 		if (nextItem) {
 			startedItem = nextItem;

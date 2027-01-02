@@ -126,6 +126,23 @@ describe('createRetryEngine', () => {
 		);
 	});
 
+	it('keeps an early retry waiting while the host holds sends, but lets Try Now through', async () => {
+		const plain = plainHost();
+		plain.host.agents.resendHold = (_agent, byUser) => (byUser ? null : { waitMs: 1000 });
+		const engine = createRetryEngine(plain.host);
+		engine.noteDispatch('a1', MESSAGE, null);
+		engine.scheduleRetryForError('a1', 't1', OVERLOADED);
+
+		engine.retryEarly('a1', 't1');
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(plain.send).not.toHaveBeenCalled();
+		expect(engine.hasPendingRetry('a1', 't1')).toBe(true);
+
+		engine.retryNow('a1', 't1');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(plain.send).toHaveBeenCalledTimes(1);
+	});
+
 	it('sends nothing once the person cancels', async () => {
 		const plain = plainHost();
 		const engine = createRetryEngine(plain.host);

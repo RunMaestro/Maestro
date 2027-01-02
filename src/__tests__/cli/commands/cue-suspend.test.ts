@@ -74,6 +74,7 @@ function enabledFlags(projectRoot: string): Record<string, unknown> {
 describe('cue pipelines / suspend / resume', () => {
 	let benchRoot = '';
 	let pedRoot = '';
+	let dataDir = '';
 	let consoleSpy: MockInstance;
 	let consoleErrorSpy: MockInstance;
 
@@ -86,6 +87,9 @@ describe('cue pipelines / suspend / resume', () => {
 		vi.clearAllMocks();
 		benchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-suspend-bench-'));
 		pedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-suspend-ped-'));
+		// The first-seen record lives in the data directory: never the real one.
+		dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-suspend-data-'));
+		vi.stubEnv('MAESTRO_USER_DATA', dataDir);
 		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		// The real exit never returns; throwing reproduces that for the code under test.
@@ -124,7 +128,10 @@ describe('cue pipelines / suspend / resume', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
-		for (const root of [benchRoot, pedRoot]) fs.rmSync(root, { recursive: true, force: true });
+		vi.unstubAllEnvs();
+		for (const root of [benchRoot, pedRoot, dataDir]) {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it('lists every pipeline with its owner, group, and state', () => {
@@ -141,6 +148,22 @@ describe('cue pipelines / suspend / resume', () => {
 			expect.objectContaining({ name: 'Recon', owner_name: 'Bench Lab' }),
 			expect.objectContaining({ name: 'Tasks', owner_id: 'ped', group_id: 'g-obs' }),
 		]);
+	});
+
+	it('lists newest first with --sort creation, and refuses an unknown order', () => {
+		fs.writeFileSync(
+			path.join(dataDir, 'cue-pipeline-first-seen.json'),
+			JSON.stringify({ version: 1, pipelines: { 'Bench Lab': 1_000, Recon: 3_000, Tasks: 2_000 } })
+		);
+		cuePipelines({ sort: 'creation', json: true });
+		expect(jsonOutput()).toEqual([
+			expect.objectContaining({ name: 'Recon', first_seen_at: '1970-01-01T00:00:03.000Z' }),
+			expect.objectContaining({ name: 'Tasks' }),
+			expect.objectContaining({ name: 'Bench Lab' }),
+		]);
+
+		expect(() => cuePipelines({ sort: 'oldest', json: true })).toThrow('process.exit(1)');
+		expect(jsonOutput()).toMatchObject({ ok: false, code: 'INVALID_SORT' });
 	});
 
 	it('narrows the list to one group', () => {

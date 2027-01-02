@@ -36,6 +36,7 @@ describe('Forwarding Listeners', () => {
 			on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
 				eventHandlers.set(event, handler);
 			}),
+			get: vi.fn(),
 		} as unknown as ProcessManager;
 	});
 
@@ -232,6 +233,34 @@ describe('Forwarding Listeners', () => {
 		vi.advanceTimersByTime(50);
 
 		expect(mockSafeSend).not.toHaveBeenCalled();
+	});
+
+	// `codex exec` counts its items from `item_0` in every run, and the renderer keeps a tool row as
+	// `tool-<call id>`: a later turn's call must not merge into an earlier turn's row.
+	it('gives a counter call id a different value in each run, and the same one within a run', () => {
+		let startTime = 1_000;
+		vi.mocked(mockProcessManager.get).mockImplementation(() => ({ startTime }) as never);
+		setupForwardingListeners(mockProcessManager, mockDeps);
+		const sent = (toolCallId: string, parentToolUseId?: string) => {
+			eventHandlers.get('tool-execution')?.('s1-ai-t1', {
+				toolName: 'shell',
+				state: { status: 'running' },
+				timestamp: 1,
+				toolCallId,
+				parentToolUseId,
+			});
+			return vi.mocked(mockSafeSend).mock.lastCall?.[2] as {
+				toolCallId: string;
+				parentToolUseId?: string;
+			};
+		};
+
+		const started = sent('item_0');
+		expect(sent('item_0').toolCallId).toBe(started.toolCallId);
+		expect(sent('item_1', 'item_0').parentToolUseId).toBe(started.toolCallId);
+		startTime = 2_000;
+		expect(sent('item_0').toolCallId).not.toBe(started.toolCallId);
+		expect(sent('toolu_01AbCd').toolCallId).toBe('toolu_01AbCd');
 	});
 
 	it('should forward tool-execution events to renderer', () => {

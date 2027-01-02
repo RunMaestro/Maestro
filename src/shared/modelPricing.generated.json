@@ -299,9 +299,9 @@
 		},
 		"gemini-3.6-flash": {
 			"provider": "google",
-			"input": 0.75,
-			"output": 3.75,
-			"cacheRead": 0.075
+			"input": 1.5,
+			"output": 7.5,
+			"cacheRead": 0.15
 		},
 		"gemini-3.7-flash": {
 			"provider": "google",
@@ -311,9 +311,9 @@
 		},
 		"gemini-3.8-flash": {
 			"provider": "google",
-			"input": 0.75,
-			"output": 3.75,
-			"cacheRead": 0.075
+			"input": 1.5,
+			"output": 7.5,
+			"cacheRead": 0.15
 		},
 		"gemini-4-argon": {
 			"provider": "google",
@@ -347,9 +347,9 @@
 		},
 		"gemini-flash-latest": {
 			"provider": "google",
-			"input": 0.75,
-			"output": 3.75,
-			"cacheRead": 0.075
+			"input": 1.5,
+			"output": 7.5,
+			"cacheRead": 0.15
 		},
 		"gemini-flash-lite-latest": {
 			"provider": "google",
@@ -396,14 +396,14 @@
 		},
 		"gemini-robotics-er-2-preview": {
 			"provider": "google",
-			"input": 1,
-			"output": 5,
-			"cacheRead": 0.1
+			"input": 2,
+			"output": 10,
+			"cacheRead": 0.2
 		},
 		"gemini-robotics-er-2-streaming-preview": {
 			"provider": "google",
-			"input": 1,
-			"output": 5
+			"input": 2,
+			"output": 10
 		},
 		"gpt-5": {
 			"provider": "openai",

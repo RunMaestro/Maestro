@@ -98,6 +98,8 @@ export interface CueSessionRuntimeServiceDeps {
 	onPreventSleep?: (reason: string) => void;
 	onAllowSleep?: (reason: string) => void;
 	registry: CueSessionRegistry;
+	/** Called with every subscription of each config that loads, before its triggers start. */
+	onConfigLoaded?: (session: SessionInfo, subscriptions: readonly CueSubscription[]) => void;
 	/**
 	 * Dispatch a fired event for a subscription. This is the single dispatch
 	 * entry point - it handles fan-out vs single-target routing internally.
@@ -455,6 +457,7 @@ export function createCueSessionRuntimeService(
 		}
 
 		const config = loadResult.config;
+		deps.onConfigLoaded?.(session, config.subscriptions);
 
 		// Surface non-fatal materialization warnings (e.g. unresolved prompt_file)
 		const healthWarnings = new Map(

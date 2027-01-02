@@ -60,11 +60,13 @@ function withExitedTabIdle(session: Session, exitingTabId: string | undefined): 
 export function exitQueueHoldContext(
 	session: Session,
 	exitingTabId: string | undefined,
-	retryHolds: QueueRetryHolds
+	retryHolds: QueueRetryHolds,
+	heldForQuit = false
 ): QueueHoldContext {
 	const afterExit = withExitedTabIdle(session, exitingTabId);
 	return {
 		retryHolds,
+		heldForQuit,
 		isTargetBusy: (item) => isQueuedItemTargetBusy(afterExit, item),
 	};
 }
@@ -77,7 +79,9 @@ export function chooseNextQueuedItem(
 	 * `retryStore.queueRetryHolds`). Injected rather than read here so this
 	 * helper stays pure.
 	 */
-	retryHolds: QueueRetryHolds = new Map()
+	retryHolds: QueueRetryHolds = new Map(),
+	/** A deferred quit holds the whole queue (`isQueueHeldForQuit`). Injected like the retries. */
+	heldForQuit = false
 ): QueueDecision {
 	// Paused items are held by the user - skip them. If everything is held (or the
 	// queue is empty), there's nothing to do.
@@ -94,7 +98,7 @@ export function chooseNextQueuedItem(
 	// (or, for a provider-wall retry, the whole agent): see queueHolds.ts.
 	const nextItem = nextRunnableQueueItem(
 		session.executionQueue,
-		queueItemHeld(exitQueueHoldContext(session, exitingTabId, retryHolds))
+		queueItemHeld(exitQueueHoldContext(session, exitingTabId, retryHolds, heldForQuit))
 	);
 	if (!nextItem) {
 		return { action: 'wait', item: firstItem };

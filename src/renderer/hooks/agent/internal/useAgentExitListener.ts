@@ -60,6 +60,7 @@ import { withCanceledNote } from '../../../utils/canceledNote';
 import { chooseNextQueuedItem, exitQueueHoldContext } from './helpers/exitDequeue';
 import { takeNextRunnableQueueItem } from '../../../utils/executionQueue';
 import { queueItemHeld } from '../../../utils/queueHolds';
+import { isQueueHeldForQuit } from '../../../stores/quitWhenIdleStore';
 import { refreshGitRefsAfterTerminalExit } from './helpers/exitGitRefresh';
 import {
 	runExitSynopsis,
@@ -356,8 +357,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				// If the two disagreed, a tab would be marked busy for a spawn that never
 				// happens, or an item would dequeue with nothing running it.
 				const retryHolds = queueRetryHolds(actualSessionId);
+				const heldForQuit = isQueueHeldForQuit();
 				const exitHeld = (sess: Session) =>
-					queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds));
+					queueItemHeld(exitQueueHoldContext(sess, tabIdFromSession, retryHolds, heldForQuit));
 
 				// Only the full owning renderer consumes the shared queue. Attached
 				// clients mirror its persisted decisions and never execute a second turn.
@@ -367,7 +369,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const queueDecision = chooseNextQueuedItem(
 							currentSession,
 							tabIdFromSession,
-							retryHolds
+							retryHolds,
+							heldForQuit
 						);
 						if (queueDecision.action === 'dequeue' && queueDecision.item) {
 							queuedItemToProcess = {

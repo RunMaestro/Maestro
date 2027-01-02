@@ -91,6 +91,8 @@ export type { BusyTabSummary };
 interface QueuedItemsListProps {
 	executionQueue: QueuedItem[];
 	theme: Theme;
+	/** Bound the list so it cannot take over a space-constrained composer. */
+	scrollable?: boolean;
 	onRemoveQueuedItem?: (itemId: string) => void;
 	onTogglePauseQueuedItem?: (itemId: string) => void;
 	// Edit a queued message's prompt text and attached images. Only wired for
@@ -149,6 +151,7 @@ export const QueuedItemsList = memo(
 	({
 		executionQueue,
 		theme,
+		scrollable,
 		onRemoveQueuedItem,
 		onTogglePauseQueuedItem,
 		onEditQueuedItem,
@@ -382,7 +385,17 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 phone:mx-3 ${QUEUE_PROSE_SCOPE}`} data-queued-list>
+				<div
+					className={`mx-6 phone:mx-3 ${QUEUE_PROSE_SCOPE}${
+						scrollable
+							? ' max-h-[min(10rem,25dvh)] overflow-y-auto overscroll-y-contain scrollbar-thin'
+							: ''
+					}`}
+					data-queued-list
+					role={scrollable ? 'region' : undefined}
+					aria-label={scrollable ? 'Queued items' : undefined}
+					tabIndex={scrollable ? 0 : undefined}
+				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired. `forcedParallelEnabled`

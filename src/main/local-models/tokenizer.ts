@@ -22,7 +22,7 @@
  *     all of a long input rather than its first 512 tokens.
  *   - **Tensors-ready output.** ONNX Runtime wants `int64` inputs, so ids come
  *     back as `BigInt64Array`s rather than number arrays each caller converts,
- *     and {@link LocalTokenizer.encodeBatch} pads a batch into the flat
+ *     and {@link LocalTokenizer.encodeBatches} pads batches into the flat
  *     `[batch, sequence]` layout a tensor is built from.
  *
  * Loaded tokenizers are cached per directory: `tokenizer.json` is large (the
@@ -101,8 +101,11 @@ export interface LocalTokenizer {
 	 * once per sequence is not counted once per sentence.
 	 */
 	countTokens(text: string): number;
-	/** Encode every text and pad them to the longest. An empty list is an error. */
-	encodeBatch(texts: readonly string[], options?: TokenizerEncodeOptions): TokenizedBatch;
+	/**
+	 * Encode every text and pad them, in order, into as few batches as
+	 * `maxBatchTokens` allows. An empty list is an error.
+	 */
+	encodeBatches(texts: readonly string[], options?: TokenizerBatchOptions): TokenizedBatch[];
 	/**
 	 * Encode a text as one or more overlapping windows, each at most
 	 * `maxLength` tokens and each wrapped in the model's own special tokens.
@@ -110,6 +113,15 @@ export interface LocalTokenizer {
 	 * see all of it reads every window instead. A text that fits is one window.
 	 */
 	encodeWindows(text: string, options: TokenizerWindowOptions): TokenizedInput[];
+}
+
+export interface TokenizerBatchOptions extends TokenizerEncodeOptions {
+	/**
+	 * Most positions in one batch, padding included (rows x longest row). A row
+	 * longer than this on its own still gets a batch to itself. Unbounded when
+	 * omitted.
+	 */
+	maxBatchTokens?: number;
 }
 
 export interface TokenizerWindowOptions {
@@ -208,10 +220,24 @@ export function createLocalTokenizer(
 		countTokens(text) {
 			return tokenizer.encode(text, { add_special_tokens: false }).ids.length;
 		},
-		encodeBatch(texts, options = {}) {
+		encodeBatches(texts, { maxBatchTokens = Infinity, ...options } = {}) {
 			if (texts.length === 0) throw new Error('Cannot encode an empty batch');
-			const rows = texts.map((text) => local.encode(text, options));
-			return padTokenizedRows(rows, padTokenId);
+			const batches: TokenizedBatch[] = [];
+			let rows: TokenizedInput[] = [];
+			let longest = 0;
+			for (const text of texts) {
+				const row = local.encode(text, options);
+				const padded = Math.max(longest, row.inputIds.length);
+				if (rows.length > 0 && (rows.length + 1) * padded > maxBatchTokens) {
+					batches.push(padTokenizedRows(rows, padTokenId));
+					rows = [];
+					longest = 0;
+				}
+				rows.push(row);
+				longest = Math.max(longest, row.inputIds.length);
+			}
+			batches.push(padTokenizedRows(rows, padTokenId));
+			return batches;
 		},
 		encodeWindows(text, { maxLength, overlap }) {
 			const full = tokenizer.encode(text, { return_token_type_ids: true });
@@ -265,7 +291,7 @@ function toTokenizedInput(ids: readonly number[], typeIds?: readonly number[]): 
 }
 
 /**
- * Pad already-encoded rows into one batch. {@link LocalTokenizer.encodeBatch}
+ * Pad already-encoded rows into one batch. {@link LocalTokenizer.encodeBatches}
  * is this over freshly encoded texts; a caller holding rows of its own (the
  * windows of one long text) batches them here. An empty list is an error.
  */

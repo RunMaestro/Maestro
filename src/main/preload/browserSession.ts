@@ -18,6 +18,7 @@ import type {
 	BrowserTabCreateRequest,
 } from '../../shared/browserPage';
 import type { BrowserTab } from '../../shared/browserPage';
+import type { LiveSiteOpenRequest, LiveSiteOpenResult } from '../../shared/liveSite';
 import type { BrowserTunnelEvent, BrowserTunnelStatus } from '../../shared/browserTunnel';
 
 export interface BrowserSessionApi {
@@ -40,6 +41,11 @@ export interface BrowserSessionApi {
 	relayInput: (leaseId: string, input: BrowserRelayInput) => Promise<void>;
 	relayAction: (leaseId: string, action: BrowserRelayAction) => Promise<unknown>;
 	relayClose: (leaseId: string) => Promise<void>;
+	liveOpen: (
+		target: BrowserRelayTarget,
+		request: LiveSiteOpenRequest
+	) => Promise<LiveSiteOpenResult>;
+	liveClose: (id: string, endAddress?: boolean) => Promise<void>;
 	relayReady: (ready: boolean) => Promise<void>;
 	onRelayRequest: (callback: (request: BrowserRelayRequest) => void) => () => void;
 	relayRespond: (requestId: string, result: BrowserRelayHostResult) => void;
@@ -84,6 +90,8 @@ export function createBrowserSessionApi(): BrowserSessionApi {
 		relayInput: invoke('relayInput'),
 		relayAction: invoke('relayAction'),
 		relayClose: invoke('relayClose'),
+		liveOpen: invoke('liveOpen'),
+		liveClose: invoke('liveClose'),
 		relayReady: invoke('relayReady'),
 		onRelayRequest: (callback) => subscribeIpc('browser:relayRequest', callback),
 		relayRespond: (requestId, result) =>

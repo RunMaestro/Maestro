@@ -382,7 +382,7 @@ function codexTransportOf(agent: object): CodexTransport | undefined {
 }
 
 /**
- * Whether a turn event belongs in the cards a sticky tab keeps (`RecordedTurn.streamed`): a
+ * Whether a turn event belongs in the cards a 'sticky' tab keeps (`RecordedTurn.streamed`): a
  * thinking or tool event, or the first answer text after a thinking block, which closes that block
  * as the live tail closes it (so two blocks split by the answer stay two cards).
  */
@@ -639,7 +639,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 	const verdicts = new Map<string, (verdict: Verdict) => void>();
 
 	/** Send one turn event to every client; answers it as sent, stamped. */
-	/** Whether the tab keeps its thinking and tool cards past the turn's end, read as it is now. */
+	/** Whether the tab keeps its thinking cards past the turn's end, read as it is now. */
 	const isStickyTab = (agentId: string, tabId: string): boolean =>
 		repository.getTab(agentId, tabId)?.showThinking === 'sticky';
 
@@ -1044,6 +1044,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			parser: createOutputParser(provider) ?? undefined,
 			resumedSessionId: turn.resumeSessionId,
 			now: deps.now,
+			toolCallScope: ctx.newId(),
 		});
 		const receipt = provider === 'grok' ? run.nativeLaunchReceipt : undefined;
 		const scope =
@@ -1059,10 +1060,10 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		let observedSession: string | undefined;
 		let identityFailure: string | undefined;
 		let sessionWrite: Promise<void> = Promise.resolve();
-		// The cards a 'sticky' tab keeps in the transcript once the turn ends (`RecordedTurn.streamed`),
-		// folded as a client's live tail folds them from the very events sent. Only thinking and tool
-		// events are folded, and only while the tab is sticky: no other tab keeps them, and the answer
-		// is recorded from `completed`. Any other tab only notes that a tool ran (the History gate).
+		// The cards a tab keeps in the transcript once the turn ends (`RecordedTurn.streamed`), folded
+		// as a client's live tail folds them from the very events sent. Every tab keeps its tool cards
+		// (`logsKeptAtTurnEnd()`); thinking is folded only while the tab is 'sticky', since no other
+		// tab keeps it. The answer is recorded from `completed`.
 		let streamed: LiveTurn | undefined;
 		let ranTool = false;
 		const foldContext = { newId: () => ctx.newId() };
@@ -1141,7 +1142,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 					}
 					const sent = emitTurn(agentId, tabId, event);
 					if (sent.kind === 'tool') ranTool = true;
-					if (keepsCards(sent, streamed) && isStickyTab(agentId, tabId)) {
+					if (sent.kind === 'tool' || (keepsCards(sent, streamed) && isStickyTab(agentId, tabId))) {
 						streamed = foldLiveTurn(streamed, sent, foldContext) ?? streamed;
 					}
 				}
