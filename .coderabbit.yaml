@@ -1,7 +1,16 @@
 # CodeRabbit configuration
 # Docs: https://docs.coderabbit.ai/configuration
 reviews:
+  poem: false
+  collapse_walkthrough: true
+  path_filters:
+    - '!docs/**'
+    - '!Plans/**'
+    - '!package-lock.json'
+    - '!**/*.snap'
+    - '!**/*.svg'
   auto_review:
+    drafts: false
     # Review PRs targeting both main and rc branches
     base_branches:
       - main
