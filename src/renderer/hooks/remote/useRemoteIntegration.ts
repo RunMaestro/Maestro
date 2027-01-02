@@ -2190,21 +2190,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							resolvedTabId,
 							command,
 							images ?? [],
-							// Another computer's message is that computer's to keep: kept here too, it runs twice.
+							// Another computer's message (it alone carries `turnOverrides`) is that computer's to
+							// keep: kept here too, it runs twice, and a retry here takes this tab's settings.
 							() =>
-								held || originHost || entryId
+								held || originHost || entryId || turnOverrides
 									? null
 									: withAgentText(
-											withQueuedTurnOverrides(
-												buildQueuedMessageItem({
-													session,
-													tab: targetTab,
-													text: command,
-													images,
-													planMentions: false,
-												}),
-												turnOverrides
-											)
+											buildQueuedMessageItem({
+												session,
+												tab: targetTab,
+												text: command,
+												images,
+												planMentions: false,
+											})
 										),
 							{
 								held,

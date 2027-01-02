@@ -7,7 +7,7 @@ import type { QueuedItem, Session } from '../types';
 import type { TurnSendReceipt } from '../../shared/maestro-lib/client/types';
 import { notifyToast } from '../stores/notificationStore';
 import { hasPendingRetry } from '../stores/retryStore';
-import { inHostTabOrder, keepTurnForHost } from './hostedQueuedTurn';
+import { hostedSendOnItsWay, inHostTabOrder, keepTurnForHost } from './hostedQueuedTurn';
 import { sendHostedTurn } from './hostedTurns';
 
 /** What became of a message sent with `sendHostedTurnOrKeep()`: at most one field is set. */
@@ -18,6 +18,14 @@ export interface HostedSendOutcome {
 	kept?: QueuedItem;
 	/** The host was not connected, and nothing kept it. Already shown. */
 	unavailable?: string;
+}
+
+const sendOrderKey = (sessionId: string, tabId: string | undefined) =>
+	`${sessionId}:${tabId ?? ''}`;
+
+/** Whether an earlier message of this tab is still on its way to the host. */
+export function isHostedSendPending(sessionId: string, tabId: string | undefined): boolean {
+	return hostedSendOnItsWay(sendOrderKey(sessionId, tabId));
 }
 
 /**
@@ -52,7 +60,7 @@ export function sendHostedTurnOrKeep(
 		// Not kept (Agent Resilience off): the failure is drawn in the tab.
 		return keepTurnForHost(session.id, item, reason) ? { kept: item } : { unavailable: notKept };
 	};
-	return inHostTabOrder(`${session.id}:${tabId ?? ''}`, async () => {
+	return inHostTabOrder(sendOrderKey(session.id, tabId), async () => {
 		if (tabId && hasPendingRetry(session.id, tabId)) {
 			const waiting = 'An earlier message on this tab is waiting for the host to come back.';
 			return keep(waiting, `${waiting} Nothing was sent.`);

@@ -202,6 +202,11 @@ export function inHostTabOrder<T>(key: string, task: () => Promise<T>): Promise<
 	return run;
 }
 
+/** Whether a hosted send of this tab is still on its way: the next one would wait behind it. */
+export function hostedSendOnItsWay(key: string): boolean {
+	return tabSendChains.has(key);
+}
+
 /** Put `item` at the end of this agent's queue, waiting (not held), unless it is already there. */
 function queueBehind(sessionId: string, item: QueuedItem): void {
 	updateSessionWith(sessionId, (session) => {

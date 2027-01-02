@@ -3378,6 +3378,22 @@ describe('useRemoteHandlers', () => {
 			}
 		});
 
+		it('hosted: refuses a second dispatch at once while the first is on its way, and never runs it', async () => {
+			let land: (answer: unknown) => void = () => undefined;
+			act$.mockReturnValueOnce(new Promise((resolve) => (land = resolve)));
+			const first = send('hosted', 'first');
+			await vi.waitFor(() => expect(hostSends()).toHaveLength(1), { interval: 5 });
+			await send('hosted', 'second');
+			expect(window.maestro.process.sendRemoteCommandReceipt).toHaveBeenLastCalledWith(
+				'receipt',
+				false,
+				'tab-busy'
+			);
+			land({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } });
+			await first;
+			expect(hostSends().map(([, , action]) => action.text)).toEqual(['first']);
+		});
+
 		it.each(AGENT_MODES)('%s: /history runs for the tab and nothing spawns here', async (mode) => {
 			const history = vi.fn().mockResolvedValue(undefined);
 			registerMaestroBuiltinCommandHandlers({ history, skills: vi.fn() });

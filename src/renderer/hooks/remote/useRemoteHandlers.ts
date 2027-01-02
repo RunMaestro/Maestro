@@ -75,7 +75,7 @@ import {
 } from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
-import { sendHostedTurnOrKeep } from '../../services/hostedSend';
+import { isHostedSendPending, sendHostedTurnOrKeep } from '../../services/hostedSend';
 import { hostedTargetOf } from '../../services/hostedTurns';
 import { dispatchShellCommand } from '../../services/shellCommand';
 import {
@@ -517,6 +517,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			}
 
 			const sendToHost = async (namesTab = false) => {
+				// The caller is told "failed" after a few seconds. Waiting here behind a send that
+				// outlives that, the message could still be kept and run later, beside the caller's
+				// second try. Refused at once, `force` or not, as `pendingRemoteStarts` refuses it
+				// for a local or SSH agent.
+				if (isHostedSendPending(sessionId, writeTabId)) {
+					reportDelivery(false, 'tab-busy');
+					return;
+				}
 				let refusal: string | undefined;
 				const { receipt, kept, unavailable } = await sendHostedTurnOrKeep(
 					session,
