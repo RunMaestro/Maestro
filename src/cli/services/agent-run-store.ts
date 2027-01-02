@@ -518,13 +518,14 @@ export function upsertAgentRun(run: AgentRun): AgentRun {
 	});
 }
 
+/** A run in the live file or the archive. Never scans the history. */
+export function getRecentAgentRun(runId: string): AgentRun | undefined {
+	return readAgentRuns().find((run) => run.id === runId);
+}
+
 export function getAgentRun(runId: string): AgentRun | undefined {
 	// The history last: it is scanned, so only a run the recent files lack pays.
-	return (
-		readAgentRuns().find((run) => run.id === runId) ??
-		validateAgentRun(findRunInHistory(runId)) ??
-		undefined
-	);
+	return getRecentAgentRun(runId) ?? validateAgentRun(findRunInHistory(runId)) ?? undefined;
 }
 
 /** Copy the runs of a JSONL file, one per line, into the history. */

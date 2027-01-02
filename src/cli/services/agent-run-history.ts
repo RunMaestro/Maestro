@@ -30,6 +30,7 @@ import {
 	type AgentRunEvent,
 } from '../../shared/agent-run';
 import { fileTimestampSlug } from '../../shared/formatters';
+import { isWindows } from '../../shared/platformDetection';
 import { withStoreLock } from './agent-run-lock';
 import { getConfigDirectory } from './storage';
 
@@ -168,8 +169,27 @@ function appendLinesDurably(filePath: string, lines: string[]): void {
 		const separator = size > 0 && lastByte[0] !== NEWLINE ? '\n' : '';
 		fs.writeFileSync(fd, `${separator}${lines.join('\n')}\n`, 'utf-8');
 		fs.fsyncSync(fd);
+		if (size === 0) syncNewFileEntry(filePath);
 	} finally {
 		fs.closeSync(fd);
+	}
+}
+
+/**
+ * Put the name of a new history file on disk, and of the history directory,
+ * which may be new as well. Syncing the file alone does not: after a power loss
+ * it could be gone with its content. Windows cannot sync a directory.
+ */
+function syncNewFileEntry(filePath: string): void {
+	if (isWindows()) return;
+	const directory = path.dirname(filePath);
+	for (const target of [directory, path.dirname(directory)]) {
+		const fd = fs.openSync(target, 'r');
+		try {
+			fs.fsyncSync(fd);
+		} finally {
+			fs.closeSync(fd);
+		}
 	}
 }
 
@@ -220,13 +240,26 @@ export function appendRunsToHistory(entries: unknown[]): void {
 }
 
 /**
+ * Ids not in the history, with the state of its files when they were looked up.
+ * The Pianola orchestrator asks on every tick for runs that do not exist yet.
+ */
+const knownMisses = new Map<string, string>();
+const KNOWN_MISSES_MAX = 1000;
+
+/**
  * The newest copy of a run in the history, as stored: validate it to read it, or
  * write over it to keep the fields a newer version added. An id the history does
- * not hold costs a scan of all of it, so look in the recent files first.
+ * not hold costs a scan of all of it, again each time the history has grown, so
+ * look in the recent files first.
  */
 export function findRunInHistory(runId: string): unknown | undefined {
+	const files = historyFiles(RUNS_FILE_PATTERN).reverse();
+	// Taken before the scan, so a run appended during it is looked for again.
+	const state = files.map((filePath) => `${filePath}:${fs.statSync(filePath).size}`).join('\n');
+	if (knownMisses.get(runId) === state) return undefined;
+
 	const needle = Buffer.from(JSON.stringify(runId));
-	for (const filePath of historyFiles(RUNS_FILE_PATTERN).reverse()) {
+	for (const filePath of files) {
 		let newest: ParsedRun | undefined;
 		forEachLine(
 			filePath,
@@ -239,6 +272,8 @@ export function findRunInHistory(runId: string): unknown | undefined {
 		);
 		if (newest) return newest.entry;
 	}
+	if (knownMisses.size >= KNOWN_MISSES_MAX) knownMisses.clear();
+	knownMisses.set(runId, state);
 	return undefined;
 }
 
@@ -290,9 +325,10 @@ export interface AgentRunImport {
 }
 
 /**
- * Copy the runs of a JSONL file (one run per line) into the history. A run the
- * store holds at the same or a newer `updatedAt` is skipped, so importing a file
- * twice adds nothing. The file is not changed.
+ * Copy the runs of a JSONL file (one run per line) into the history, and change
+ * nothing else. A run in the recent files is skipped whatever its date, because
+ * their copy is the one every read returns. So is a run the history holds at the
+ * same or a newer `updatedAt`, so importing a file twice adds nothing.
  *
  * @param recent The runs in the live and archive files.
  */
@@ -313,15 +349,12 @@ export function importRunsIntoHistory(sourcePath: string, recent: AgentRun[]): A
 		}
 	});
 
-	const dropIfStored = (run: AgentRun): void => {
-		const candidate = wanted.get(run.id);
-		if (candidate && run.updatedAt >= candidate.updatedAt) wanted.delete(run.id);
-	};
-	recent.forEach(dropIfStored);
+	for (const run of recent) wanted.delete(run.id);
 	for (const filePath of historyFiles(RUNS_FILE_PATTERN)) {
 		forEachLine(filePath, (line) => {
 			const run = parseRunLine(line)?.run;
-			if (run) dropIfStored(run);
+			const candidate = run && wanted.get(run.id);
+			if (candidate && run.updatedAt >= candidate.updatedAt) wanted.delete(run.id);
 		});
 	}
 

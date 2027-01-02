@@ -127,6 +127,15 @@ describe('runs past both caps', () => {
 		expect(page(8, 9)).toEqual(['dec-2', 'dec-1', 'dec-0', 'old']);
 	});
 
+	it('finds a run that reaches the history after a lookup missed it', () => {
+		appendRunsToHistory([run('a', JANUARY)]);
+		expect(getAgentRun('b')).toBeUndefined();
+		expect(getAgentRun('b')).toBeUndefined();
+
+		appendRunsToHistory([run('b', JANUARY)]);
+		expect(getAgentRun('b')?.id).toBe('b');
+	});
+
 	it('does not lose the next run to a line that was cut short', () => {
 		appendRunsToHistory([run('a', JANUARY)]);
 		fs.appendFileSync(historyFile('runs-2027-01.jsonl'), '{"id":"torn","upd');
@@ -219,6 +228,16 @@ describe('importAgentRuns', () => {
 		});
 		expect(importAgentRuns(file)).toEqual({ imported: 0, skipped: 4, invalid: 2 });
 		expect(idsOf(listAgentRuns({ includeHistory: true }))).toEqual(['live', 'lost', 'stored']);
+	});
+
+	// Reads return the recent copy, so an imported one would be counted and hidden.
+	it('skips a run the recent files hold, even when the file has a newer copy', () => {
+		writeAgentRuns([run('live', DECEMBER, { status: 'running' })]);
+
+		const counts = importAgentRuns(source(JSON.stringify(run('live', JANUARY))));
+
+		expect(counts).toEqual({ imported: 0, skipped: 1, invalid: 0 });
+		expect(getAgentRun('live')?.status).toBe('running');
 	});
 
 	it('imports more runs than one batch', () => {

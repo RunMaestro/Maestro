@@ -3,6 +3,7 @@ import { logger } from '../../utils/logger';
 import {
 	appendAgentRunEvent,
 	getAgentRun,
+	getRecentAgentRun,
 	getCampaign,
 	listAgentRuns,
 	listCampaigns,
@@ -107,7 +108,9 @@ export function registerAgentRunHandlers(deps: AgentRunHandlerDependencies): voi
 		try {
 			const saved = appendAgentRunEvent(event);
 			broadcastEventAppended(saved);
-			const run = getAgentRun(saved.runId);
+			// An event changes a run in the live file only, so there is nothing to
+			// announce for one that is in the history, and no reason to scan it.
+			const run = getRecentAgentRun(saved.runId);
 			if (run) broadcastRunUpdated(run);
 			return { success: true, event: saved };
 		} catch (error) {
