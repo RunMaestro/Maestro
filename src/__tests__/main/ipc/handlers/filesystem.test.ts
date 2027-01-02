@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
 
 // Mock the drag-out icon so the handler doesn't reach into Electron's nativeImage.
 vi.mock('../../../../main/utils/file-tree-walk', () => ({
-	walkLocalFileTree: vi.fn(),
+	readLocalFileTree: vi.fn(),
 }));
 
 vi.mock('../../../../main/utils/drag-out-icon', () => ({
@@ -109,7 +109,7 @@ vi.mock('../../../../main/stores', () => ({
 }));
 
 import { registerFilesystemHandlers } from '../../../../main/ipc/handlers/filesystem';
-import { walkLocalFileTree } from '../../../../main/utils/file-tree-walk';
+import { readLocalFileTree } from '../../../../main/utils/file-tree-walk';
 import fs from 'fs/promises';
 import { getSshRemoteById } from '../../../../main/stores';
 import {
@@ -178,8 +178,9 @@ describe('filesystem handlers', () => {
 				truncated: false,
 				filesFound: 1,
 				directoriesScanned: 1,
+				digest: 'def',
 			};
-			vi.mocked(walkLocalFileTree).mockResolvedValue(scan as never);
+			vi.mocked(readLocalFileTree).mockResolvedValue(scan as never);
 
 			const handler = registeredHandlers.get('fs:readDirTree');
 			expect(handler).toBeDefined();
@@ -189,10 +190,11 @@ describe('filesystem handlers', () => {
 				maxEntries: 100,
 				ignorePatterns: ['.git'],
 				honorGitignore: true,
+				knownDigest: 'abc',
 			};
 			const result = await handler!({}, '/test/path', options);
 
-			expect(walkLocalFileTree).toHaveBeenCalledWith('/test/path', options);
+			expect(readLocalFileTree).toHaveBeenCalledWith('/test/path', options);
 			expect(result).toEqual(scan);
 		});
 	});

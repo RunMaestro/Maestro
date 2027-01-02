@@ -1790,6 +1790,8 @@ interface MaestroAPI {
 		 * Walk a LOCAL directory tree in one round-trip. Recursing with `readDir`
 		 * from the renderer costs a round-trip per folder, which is what a large
 		 * tree's load time is actually made of. SSH uses `listTreeRemote`.
+		 * With `knownDigest` (the `digest` of the tree the caller holds), an
+		 * unchanged tree comes back as `unchanged: true` with no `tree`.
 		 */
 		readDirTree: (
 			dirPath: string,
@@ -1799,13 +1801,16 @@ interface MaestroAPI {
 				ignorePatterns?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];
+				knownDigest?: string;
 			}
-		) => Promise<{
-			tree: LocalFileScanNode[];
-			truncated: boolean;
-			filesFound: number;
-			directoriesScanned: number;
-		}>;
+		) => Promise<
+			{
+				digest: string;
+				truncated: boolean;
+				filesFound: number;
+				directoriesScanned: number;
+			} & ({ unchanged?: false; tree: LocalFileScanNode[] } | { unchanged: true })
+		>;
 		readFile: (
 			filePath: string,
 			sshRemoteId?: string,

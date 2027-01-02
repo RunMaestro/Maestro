@@ -203,6 +203,46 @@ describe('useFileTreeManagement', () => {
 			expect(refreshed?.[0]).toBe(existingTree[0]);
 		});
 
+		// Sending the digest is what lets main leave an unchanged tree out of its reply.
+		it('sends the tree it holds with its digest, until something else edits the tree', async () => {
+			const loaded = (): FileNode[] => [{ name: 'a.txt', type: 'file' }];
+			vi.mocked(loadFileTree).mockImplementation(async () => ({
+				...asResult(loaded()),
+				digest: 'abc',
+			}));
+			vi.mocked(compareFileTrees).mockReturnValue({
+				totalChanges: 0,
+				newFiles: 0,
+				newFolders: 0,
+				removedFiles: 0,
+				removedFolders: 0,
+			});
+			const knownArg = () => vi.mocked(loadFileTree).mock.lastCall?.[5]?.known;
+
+			const session = createMockSession({ fileTree: loaded() });
+			const state = createSessionsState([session]);
+			const deps = createDeps(state);
+			const { result } = renderHook(() => useFileTreeManagement(deps));
+			const refresh = () =>
+				act(async () => {
+					await result.current.refreshFileTree(session.id);
+				});
+
+			await refresh();
+			expect(knownArg()).toBeUndefined();
+
+			await refresh();
+			expect(knownArg()).toEqual({ tree: loaded(), digest: 'abc' });
+			expect(knownArg()?.tree).toBe(state.getSessions()[0].fileTree);
+
+			// A rename or delete in the panel installs an edited copy of the tree.
+			deps.sessionsRef.current = [
+				{ ...state.getSessions()[0], fileTree: [{ name: 'renamed.txt', type: 'file' }] },
+			];
+			await refresh();
+			expect(knownArg()).toBeUndefined();
+		});
+
 		it('preserves the existing fileTree reference when a refresh reports no structural changes', async () => {
 			const existingTree: FileNode[] = [
 				{

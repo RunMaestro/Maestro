@@ -282,6 +282,38 @@ describe('fileExplorer utils', () => {
 			);
 		});
 
+		it('returns the digest of a new tree', async () => {
+			vi.mocked(window.maestro.fs.readDirTree).mockResolvedValueOnce(
+				scanResult([{ name: 'a.txt', type: 'file' }], { digest: 'abc' }) as never
+			);
+
+			const result = await loadFileTreeRaw('/project');
+
+			expect(result.digest).toBe('abc');
+		});
+
+		it('sends the known digest and keeps the known tree when nothing changed', async () => {
+			const tree: FileTreeNode[] = [{ name: 'a.txt', type: 'file' }];
+			vi.mocked(window.maestro.fs.readDirTree).mockResolvedValueOnce({
+				unchanged: true,
+				digest: 'abc',
+				truncated: true,
+				filesFound: 1,
+				directoriesScanned: 1,
+			});
+
+			const result = await loadFileTreeRaw('/project', 5, 0, undefined, undefined, {
+				known: { tree, digest: 'abc' },
+			});
+
+			expect(window.maestro.fs.readDirTree).toHaveBeenCalledWith(
+				'/project',
+				expect.objectContaining({ knownDigest: 'abc' })
+			);
+			expect(result.tree).toBe(tree);
+			expect(result).toMatchObject({ truncated: true, filesFound: 1, digest: 'abc' });
+		});
+
 		it('sends an unlimited cap as undefined rather than Infinity', async () => {
 			vi.mocked(window.maestro.fs.readDirTree).mockResolvedValueOnce(scanResult([]));
 

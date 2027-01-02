@@ -408,6 +408,8 @@ export function useFileTreeManagement(
 				 * folder opened past the depth cap keeps its contents across refreshes.
 				 */
 				expandedPaths?: string[];
+				/** The tree already held and its digest. Local scans only. */
+				known?: LocalFileTreeOptions['known'];
 				signal?: AbortSignal;
 				onProgress?: (p: FileTreeProgress) => void;
 				onPhase?: (
@@ -430,13 +432,14 @@ export function useFileTreeManagement(
 					onPhase: extras?.onPhase,
 				});
 			}
+			const known = extras?.known;
 			return loadFileTree(
 				treeRoot,
 				effectiveMaxDepth,
 				0,
 				sshContext,
 				extras?.onProgress,
-				expandedPaths ? { ...localOptions, expandedPaths } : localOptions,
+				expandedPaths || known ? { ...localOptions, expandedPaths, known } : localOptions,
 				maxEntries,
 				extras?.signal
 			);
@@ -446,6 +449,10 @@ export function useFileTreeManagement(
 
 	// The last tree loaded per folder. Weak, so it never keeps a tree alive itself.
 	const lastTreesRef = useRef<Map<string, WeakRef<FileTreeNode[]>>>(new Map());
+
+	// The digest each local tree was loaded with. Trees are never mutated, and an
+	// edited one is a new array with no digest here, so it gets a full reply.
+	const treeDigestsRef = useRef<WeakMap<FileTreeNode[], string>>(new WeakMap());
 
 	/**
 	 * {@link scanFullTree}, with every node that did not change since the agent's
@@ -464,10 +471,12 @@ export function useFileTreeManagement(
 			const previous = session.fileTree?.length
 				? session.fileTree
 				: (lastTreesRef.current.get(treeKey)?.deref() ?? []);
+			const knownDigest = treeDigestsRef.current.get(previous);
 			const onPhase = extras?.onPhase;
 
 			const result = await scanFullTree(treeRoot, sshContext, maxEntries, {
 				...extras,
+				known: knownDigest ? { tree: previous, digest: knownDigest } : undefined,
 				onPhase:
 					onPhase &&
 					((phase, { rest, ...partial }) =>
@@ -478,6 +487,7 @@ export function useFileTreeManagement(
 			});
 			const tree = shareUnchangedNodes(previous, result.tree);
 			lastTreesRef.current.set(treeKey, new WeakRef(tree));
+			if (result.digest) treeDigestsRef.current.set(tree, result.digest);
 			return { ...result, tree };
 		},
 		[scanFullTree]

@@ -57,7 +57,7 @@ import {
 } from '../../utils/remote-fs';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { resolveDirentType } from '../../utils/dirent-utils';
-import { walkLocalFileTree } from '../../utils/file-tree-walk';
+import { readLocalFileTree } from '../../utils/file-tree-walk';
 import { getDragOutIcon } from '../../utils/drag-out-icon';
 import { getSshRemoteById } from '../../stores';
 import { captureException } from '../../utils/sentry';
@@ -378,6 +378,9 @@ export function registerFilesystemHandlers(): void {
 	// turn on a renderer main thread that may be busy rendering a streaming
 	// transcript. Doing the walk here keeps it at the ~100ms of real filesystem
 	// work it always was. SSH trees have their own batched loader.
+	//
+	// A caller that passes the digest of the tree it holds gets no tree back when
+	// nothing changed, so an idle refresh does not copy the whole tree over IPC.
 	ipcMain.handle(
 		'fs:readDirTree',
 		async (
@@ -389,8 +392,9 @@ export function registerFilesystemHandlers(): void {
 				ignorePatterns?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];
+				knownDigest?: string;
 			}
-		) => walkLocalFileTree(dirPath, options)
+		) => readLocalFileTree(dirPath, options)
 	);
 
 	// In-flight cancellable remote reads keyed by renderer-supplied requestId.
