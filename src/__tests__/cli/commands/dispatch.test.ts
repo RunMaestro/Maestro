@@ -45,6 +45,10 @@ vi.mock('../../../cli/services/storage', () => ({
 	readLiveSessions: vi.fn(() => []),
 	readGroups: vi.fn(() => []),
 	readSettings: vi.fn(() => ({})),
+	readSshRemotes: vi.fn(() => []),
+	resolveSshRemoteId: vi.fn((ref: string) => {
+		throw new Error(`SSH remote not found: ${ref}`);
+	}),
 }));
 
 // The consult budget is a file under the Maestro data directory. The real rule
@@ -65,6 +69,7 @@ import {
 	readLiveSessions,
 	readGroups,
 	readSettings,
+	readSshRemotes,
 } from '../../../cli/services/storage';
 import { admitCliConsult } from '../../../cli/services/consult-budget-guard';
 import { CONSULT_BUDGET_EXHAUSTED_CODE } from '../../../shared/consultBudget';
@@ -76,6 +81,34 @@ import {
 	DISPATCH_CALLBACK_TURN_RULE,
 } from '../../../shared/agentDelegation';
 import { HOSTED_TURN_ENV_VAR } from '../../../shared/maestro-lib/agents/lift-pointer';
+
+/** A target not found here is looked up among the linked agents before it is refused. */
+const LINKS_READ = { type: 'federation_command', action: 'agent-links' };
+
+/** Everything the command sends to the desktop, which answers each with a refusal. */
+function recordSent(): unknown[] {
+	const sent: unknown[] = [];
+	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+		action({
+			sendCommand: async (message: unknown) => {
+				sent.push(message);
+				return { success: false };
+			},
+		} as never)
+	);
+	return sent;
+}
+
+const AGENT_LINKS = [
+	{
+		id: 'l1',
+		computer: 'Desk',
+		pairedAs: 'station',
+		allowed: true,
+		status: 'on',
+		agents: [{ id: 'far-agent-1', name: 'Builder', toolType: 'codex' }],
+	},
+];
 
 /** The place in the chain the guard hands the dispatch target by default. */
 const TARGET_CHAIN = { chainId: 'chain-under-test', depth: 1 };
@@ -98,6 +131,7 @@ describe('dispatch command', () => {
 
 	it("refuses a target off the host from a hosted agent's turn, by name", async () => {
 		process.env[HOSTED_TURN_ENV_VAR] = '1';
+		const sent = recordSent();
 		vi.mocked(resolveAgentId).mockImplementation(() => {
 			throw new Error('Agent not found: laptop');
 		});
@@ -106,7 +140,168 @@ describe('dispatch command', () => {
 		expect(local.error).toContain('"laptop" is not an agent on this host');
 		const peer = await runDispatch('laptop-box:agent-1', 'Hello', {});
 		expect(peer).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
-		expect(withMaestroClient).not.toHaveBeenCalled();
+		// Only the peer route looks: this miss has no not-found code, as an ambiguous one has none.
+		expect(sent).toEqual([LINKS_READ]);
+		expect(resolvePeerAgent).not.toHaveBeenCalled();
+		expect(admitCliConsult).not.toHaveBeenCalled();
+	});
+
+	describe("a hosted agent's turn and a peer its host has", () => {
+		beforeEach(() => {
+			process.env[HOSTED_TURN_ENV_VAR] = '1';
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw new Error('Agent not found');
+			});
+			vi.mocked(readSshRemotes).mockReturnValue([{ id: 'r1', name: 'laptop-box' } as never]);
+		});
+		afterEach(() => {
+			vi.mocked(readSshRemotes).mockReturnValue([]);
+		});
+
+		/** The peer's host, answering on a bridge this test reads. */
+		function peerHost() {
+			const sendCommand = vi.fn().mockResolvedValue({ success: true, tabId: 'tab-9' });
+			vi.mocked(resolvePeerAgent).mockResolvedValue({
+				agent: { id: 'agent-1' },
+				peer: 'laptop-box',
+				withBridge: (action: (client: unknown) => Promise<unknown>) => action({ sendCommand }),
+				release: vi.fn(async () => undefined),
+			} as never);
+			return sendCommand;
+		}
+
+		it.each([
+			['the active tab', {}, 'send_command'],
+			['a new tab', { newTab: true }, 'new_ai_tab_with_prompt'],
+			['the queue', { queue: true }, 'enqueue_command'],
+		])('dispatches to %s there, in the chain it spent from', async (_label, options, type) => {
+			const sendCommand = peerHost();
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', options);
+			expect(result).toMatchObject({ success: true, tabId: 'tab-9', peer: 'laptop-box' });
+			expect(admitCliConsult).toHaveBeenCalledTimes(1);
+			// Without the chain the other host would start a fresh budget, and two hosts could hand
+			// work back and forth without end.
+			expect(sendCommand.mock.calls[0][0]).toMatchObject({ type, consultChain: TARGET_CHAIN });
+		});
+
+		it('sends nothing once the budget is spent', async () => {
+			vi.mocked(admitCliConsult).mockReturnValue({
+				allowed: false,
+				message: 'spent',
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			} as never);
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', { newTab: true });
+			expect(result).toMatchObject({ success: false, code: CONSULT_BUDGET_EXHAUSTED_CODE });
+			expect(resolvePeerAgent).not.toHaveBeenCalled();
+		});
+
+		it('still refuses a completion callback, which the peer cannot deliver', async () => {
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', {
+				newTab: true,
+				notifyOnComplete: 'me',
+			});
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(resolvePeerAgent).not.toHaveBeenCalled();
+		});
+
+		it('reports a peer that is down as that, not as off the host', async () => {
+			vi.mocked(resolvePeerAgent).mockRejectedValue(
+				new PeerResolveError('host-down', 'No host is running.', ExitCode.NotRunning, 'laptop-box')
+			);
+			const result = await runDispatch('laptop-box:agent-1', 'Hello', {});
+			expect(result).toMatchObject({ success: false, code: 'PEER_HOST_DOWN', peer: 'laptop-box' });
+		});
+	});
+
+	describe('an agent on a linked computer', () => {
+		/** The desktop here: it lists one live link and carries the call. */
+		function desktop(outcome: Record<string, unknown> = { success: true, tabId: 'far-tab' }) {
+			const sendCommand = vi.fn(async (message: Record<string, unknown>) =>
+				message.action === 'agent-links'
+					? { success: true, agentLinks: AGENT_LINKS }
+					: message.action === 'agent-link-call'
+						? { success: true, linkOutcome: outcome }
+						: { success: false }
+			);
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+			return () => sendCommand.mock.calls.map(([m]) => m).filter((m) => m.call);
+		}
+		beforeEach(() => {
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw Object.assign(new Error('Agent not found'), { code: 'AGENT_NOT_FOUND' });
+			});
+		});
+
+		it.each(['far-agent-1', 'Desk:Builder'])(
+			"takes work from a hosted agent's turn by %s, in the chain it spent from",
+			async (ref) => {
+				process.env[HOSTED_TURN_ENV_VAR] = '1';
+				process.env[CALLER_AGENT_ID_ENV_VAR] = 'me';
+				vi.mocked(getSessionById).mockReturnValue({ id: 'me', name: 'Me' } as never);
+				const calls = desktop();
+				expect(await runDispatch(ref, 'Hello', { newTab: true })).toMatchObject({
+					success: true,
+					agentId: 'far-agent-1',
+					tabId: 'far-tab',
+					peer: 'Desk',
+				});
+				expect(calls()).toMatchObject([
+					{
+						call: {
+							op: 'dispatch',
+							agentId: 'far-agent-1',
+							linkId: 'l1',
+							text: 'Hello',
+							consultChain: TARGET_CHAIN,
+							fromAgentId: 'me',
+							fromAgentName: 'Me',
+						},
+					},
+				]);
+				expect(admitCliConsult).toHaveBeenCalledTimes(1);
+			}
+		);
+
+		it('refuses what cannot cross computers, and a spent budget, before sending anything', async () => {
+			const calls = desktop();
+			for (const options of [
+				{ newTab: true, notifyOnComplete: 'me' },
+				{ tab: 'tab-1' },
+				{ queue: true },
+			]) {
+				expect(await runDispatch('far-agent-1', 'Hello', options)).toMatchObject({
+					success: false,
+					code: 'INVALID_OPTIONS',
+				});
+			}
+			vi.mocked(admitCliConsult).mockReturnValue({
+				allowed: false,
+				message: 'spent',
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			} as never);
+			expect(await runDispatch('far-agent-1', 'Hello', {})).toMatchObject({
+				code: CONSULT_BUDGET_EXHAUSTED_CODE,
+			});
+			expect(calls()).toEqual([]);
+		});
+
+		it('leaves a name that several local agents share to the caller', async () => {
+			const calls = desktop();
+			vi.mocked(resolveAgentId).mockImplementation(() => {
+				throw new Error("Ambiguous agent name 'far-agent-1'.");
+			});
+			expect(await runDispatch('far-agent-1', 'Hello', {})).toMatchObject({ success: false });
+			expect(calls()).toEqual([]);
+		});
+
+		it('keeps the local refusal for an agent no link shares', async () => {
+			desktop();
+			expect(await runDispatch('nobody', 'Hello', {})).toMatchObject({ code: 'AGENT_NOT_FOUND' });
+			process.env[HOSTED_TURN_ENV_VAR] = '1';
+			expect(await runDispatch('nobody', 'Hello', {})).toMatchObject({ code: 'TARGET_OFF_HOST' });
+		});
 	});
 
 	describe('--unless-auto-drive', () => {

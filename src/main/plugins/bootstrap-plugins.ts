@@ -123,6 +123,7 @@ import {
 import { DEMO_MODE } from '../constants';
 
 import { prepareMaestroSystemPromptCli } from '../../cli/services/system-prompt';
+import { getAgentLinkService } from '../federation/agent-links';
 import { localSystemOneAccess } from '../utils/maestro-system-prompt';
 import { noteAutoSessionLaunch, resolveAgentAutoTurn } from '../local-models/auto-turn';
 import {
@@ -1186,6 +1187,7 @@ export async function bootstrapPlugins(
 				readSystemOneAccess: localSystemOneAccess,
 				readAgents: () => sessionsStore.get('sessions', []) as SessionInfo[],
 				readGroups: () => getGroupsStore().get('groups', []),
+				readLinkedAgents: async () => getAgentLinkService()?.roster() ?? [],
 				consultChain,
 			}),
 		issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>

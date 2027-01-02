@@ -215,4 +215,36 @@ describe('RemoteDesktopAccessModal', () => {
 		await act(async () => fireEvent.click(toggle));
 		expect(actions()).toEqual([['set-network-access', { id: 'laptop', allowed: true }]]);
 	});
+
+	it('links agents per computer, in both pairing directions, and says when it waits for the other owner', async () => {
+		const link = { allowed: false, status: 'off' as const, agents: [] };
+		await show(
+			accessState({
+				devices: [{ id: 'laptop', name: 'Laptop', createdAt: Date.now(), purpose: 'federation' }],
+				agentLinks: [
+					{ ...link, id: 'laptop', computer: 'Laptop', pairedAs: 'device' },
+					{
+						...link,
+						id: 'paired:desk',
+						computer: 'Desk',
+						pairedAs: 'station',
+						allowed: true,
+						status: 'waiting',
+					},
+				],
+			})
+		);
+		fireEvent.click(button('Manage access'));
+		const device = screen.getByRole('switch', { name: 'Link agents with Laptop' });
+		const station = screen.getByRole('switch', { name: 'Link agents with Desk' });
+		expect(device).toHaveAttribute('aria-checked', 'false');
+		expect(station).toHaveAttribute('aria-checked', 'true');
+		expect(screen.getByText('Waiting')).toBeInTheDocument();
+		await act(async () => fireEvent.click(device));
+		await act(async () => fireEvent.click(station));
+		expect(actions()).toEqual([
+			['set-agent-link', { id: 'laptop', allowed: true }],
+			['set-agent-link', { id: 'paired:desk', allowed: false }],
+		]);
+	});
 });

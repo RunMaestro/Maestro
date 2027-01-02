@@ -349,7 +349,7 @@ export const RemoteControlModal = memo(function RemoteControlModal({
 					<RemoteControlRow
 						theme={theme}
 						title="Remote Desktop Access"
-						description="Let another Maestro control this computer."
+						description="Let another Maestro control this computer, and link the agents on both."
 						control={
 							<ActionButton
 								theme={theme}

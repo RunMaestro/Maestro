@@ -591,10 +591,13 @@ describe('prepareMaestroSystemPromptCli', () => {
 			it('asks the reader it is handed instead of the desktop (the builder inside the app)', async () => {
 				desktop.reply = null;
 				const readSystemOneAccess = vi.fn(async () => systemOneAccess());
+				const readLinkedAgents = vi.fn(async () => []);
 				const result = await prepareMaestroSystemPromptCli(mockSession({ name: 'A' }), {
 					readSystemOneAccess,
+					readLinkedAgents,
 				});
 				expect(result).toBe(`BASE A\n\n---\n\n${SECTION}`);
+				expect(readLinkedAgents).toHaveBeenCalledTimes(1);
 				expect(readSystemOneAccess).toHaveBeenCalledWith('agent-abc-123');
 				expect(withMaestroClient).not.toHaveBeenCalled();
 			});

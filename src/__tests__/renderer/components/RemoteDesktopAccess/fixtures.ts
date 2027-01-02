@@ -32,6 +32,7 @@ export function accessState(overrides: Partial<RemoteAccessState> = {}): RemoteA
 		advertising: false,
 		requests: [],
 		devices: [],
+		agentLinks: [],
 		interfaces: [
 			{ name: 'Wi-Fi', address: '192.168.50.2' },
 			{ name: 'Public', address: '192.0.2.2' },

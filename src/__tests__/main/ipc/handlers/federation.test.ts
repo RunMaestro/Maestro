@@ -151,6 +151,7 @@ describe('federation IPC handlers', () => {
 			'federation:lastComeHomeReport',
 			'federation:lift',
 			'federation:linkStation',
+			'federation:linkedAgents',
 			'federation:listModels',
 			'federation:listPairedStations',
 			'federation:listProviders',

@@ -258,7 +258,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 		notifyToast({
 			color: 'green',
 			title: 'Paired and linked!',
-			message: `${pairedName} is now connected.`,
+			message: `${pairedName} is now connected. Link the agents on both in Remote Desktop Access > Manage access.`,
 		});
 		void loadPairedStations();
 		void refreshFederationStationLinks();

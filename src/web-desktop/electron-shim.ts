@@ -131,6 +131,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'federation:hostStatus',
 	'federation:autoStatus',
 	'federation:lastComeHomeReport',
+	'federation:linkedAgents',
 	'federation:stations',
 	'federation:listProviders',
 	'federation:listModels',

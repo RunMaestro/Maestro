@@ -427,6 +427,7 @@ function consultWhileHostDown(
 	if (!session || !tabId) return item;
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	return {
 		...item,
@@ -452,6 +453,7 @@ function consultFirstWhileHostDown(
 	if (!session || !tabId) return false;
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	return true;
 }
@@ -502,6 +504,7 @@ function forwardToHost(
 			...(agentNotes ? { agentNotes } : {}),
 			...(item.originHost ? { originHost: item.originHost } : {}),
 			...(item.automated ? { automated: true } : {}),
+			...(item.consultChain ? { consultChain: item.consultChain } : {}),
 			// The entry the message already is: the host writes no second one. On a host of its own
 			// (`entryId`), the id its sender named rides on to the next host.
 			...(item.hostEntryId || item.keptEntryId || item.entryId
@@ -679,6 +682,7 @@ function fireMentionsForHostTurn(
 			if (!current) return;
 			dispatchCrossAgentMentions(mention, item.text ?? '', current, tabId, item.images, {
 				settings: item,
+				consultChain: item.consultChain,
 			});
 			markHandoffSentToHost(
 				sessionId,
@@ -693,6 +697,7 @@ function fireMentionsForHostTurn(
 	}
 	dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 		settings: item,
+		consultChain: item.consultChain,
 	});
 	if (mention.routing === 'handoff') {
 		markHandoffSentToHost(
@@ -1197,7 +1202,7 @@ export function fireHostStartedMentions(
 			session,
 			tabId,
 			waiting.item.images,
-			{ settings: waiting.item }
+			{ settings: waiting.item, consultChain: waiting.item.consultChain }
 		);
 		releaseHostedTabLine(waiting.sessionId, lineTabId, `start:${hostItemId}`);
 	}
@@ -1327,6 +1332,7 @@ export async function sendTakenItemToHost(sessionId: string, item: QueuedItem): 
 		if (mention && tabId) {
 			dispatchCrossAgentMentions(mention, item.text ?? '', session, tabId, item.images, {
 				settings: item,
+				consultChain: item.consultChain,
 			});
 		}
 		return true;

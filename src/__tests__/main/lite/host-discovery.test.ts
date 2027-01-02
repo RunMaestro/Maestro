@@ -25,6 +25,8 @@ import { parseInvitation } from '../../../main/lite/discovery/invitation';
 import { PairingHost } from '../../../main/lite/pairing/host';
 import { PairingClient } from '../../../main/lite/pairing/client';
 import { HostAccess, type HostPairingOptions } from '../../../main/lite/pairing/host-access';
+import { setAgentLinkService } from '../../../main/federation/agent-links';
+import { startAgentLinks } from '../../../main/federation/agent-links-runtime';
 
 import { registerPairingRoutes } from '../../../main/lite/pairing/routes';
 import { hash, token, PAIR_PATH, type PairingTransport } from '../../../main/lite/pairing/protocol';
@@ -900,5 +902,66 @@ describe('network access of a paired computer', () => {
 		await host.setNetworkAccessFromCommand(id, false);
 		expect(await access(host)).toBe(false);
 		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('linking agents with a paired computer', () => {
+	const id = 'B'.repeat(43);
+	const linked = async (host: HostAccess) => (await host.federationDevices())[0].agentLink === true;
+
+	async function withPairing() {
+		const row = {
+			id,
+			name: 'Laptop',
+			instanceId: 'host-id',
+			origin: endpoint,
+			createdAt: 1,
+			purpose: 'federation',
+			verifier: 'a'.repeat(64),
+		};
+		writeFileSync(path.join(mocks.directory, 'lite-paired-devices.json'), JSON.stringify([row]));
+		const host = await local();
+		await host.shell.initialize('host-id', { ...options, parent: () => host.window });
+		const links = startAgentLinks({
+			getWebServer: () => ({ pairedComputers: host.shell }) as never,
+			readSessions: () => [],
+			readGroups: () => [],
+			readEncoreFeatures: () => undefined,
+		});
+		return { ...host, links };
+	}
+	afterEach(() => setAgentLinkService(null));
+
+	it('is off for an existing pairing, and the owner turns it on in the controls', async () => {
+		const { invoke, shell: host } = await withPairing();
+		expect(await linked(host)).toBe(false);
+		const state = await invoke('set-agent-link', { id, allowed: true });
+		expect(state.agentLinks).toEqual([
+			{
+				id,
+				computer: 'Laptop',
+				pairedAs: 'device',
+				allowed: true,
+				status: 'offline',
+				agents: [],
+			},
+		]);
+		expect(dialog.showMessageBox).not.toHaveBeenCalled();
+	});
+
+	it('waits for a person when a command asks, and takes no question to turn off', async () => {
+		const { shell: host, links } = await withPairing();
+		const answer = (response: number) =>
+			vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+		answer(0);
+		await expect(links.setAllowed(id, true, false)).rejects.toThrow('keep it off');
+		expect(await linked(host)).toBe(false);
+		answer(1);
+		await links.setAllowed(id, true, false);
+		expect(await linked(host)).toBe(true);
+		await links.setAllowed(id, false, false);
+		expect(await linked(host)).toBe(false);
+		expect(dialog.showMessageBox).toHaveBeenCalledTimes(2);
+		await expect(links.setAllowed('unknown', true, true)).rejects.toThrow('No such linked');
 	});
 });

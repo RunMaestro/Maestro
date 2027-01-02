@@ -4625,6 +4625,7 @@ flowchart LR
 | `src/main/local-models/pool/pool-connections.ts`       | Connections to members                                               |
 | `src/main/web-server/handlers/messageHandlers/pool.ts` | `pool_offer`, `pool_run`, `pool_cancel`                              |
 | `src/main/power-source.ts`                             | On battery or not, and waiting for a change                          |
+| `src/main/mac-power-monitor.ts`                        | Checks Electron's battery answer against `pmset` on macOS            |
 | `src/main/local-models/battery-hold.ts`                | Whether background work waits for power                              |
 
 Rules the code keeps:

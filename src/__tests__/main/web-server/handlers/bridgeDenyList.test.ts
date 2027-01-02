@@ -301,6 +301,7 @@ describe('remote method inventory', () => {
 			'federation:hostStatus',
 			'federation:lastComeHomeReport',
 			'federation:linkStation',
+			'federation:linkedAgents',
 			'federation:listModels',
 			'federation:listProviders',
 			'federation:peers',

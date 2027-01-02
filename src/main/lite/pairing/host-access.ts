@@ -19,13 +19,14 @@ import { issueInvitation, parseInvitation } from '../discovery/invitation';
 import { httpsOrigin } from '../discovery/types';
 import { tailscaleApplication, tailscaleInstallUrl } from '../discovery/tailscale-command';
 import { GRANT_TTL } from './protocol';
+import { getAgentLinkService } from '../../federation/agent-links';
 import { logger } from '../../utils/logger';
 
 const CLOUDFLARED_INSTALL_URL =
 	'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/';
 
 /** How long a question to the owner stays open. Shorter than the CLI waits for its answer. */
-const NETWORK_ACCESS_CONSENT_MS = FEDERATION_DEVICE_CONSENT_TIMEOUT_MS - 10_000;
+const OWNER_CONSENT_MS = FEDERATION_DEVICE_CONSENT_TIMEOUT_MS - 10_000;
 
 export interface HostTunnelStatus {
 	installed: boolean;
@@ -93,7 +94,7 @@ export class HostAccess {
 	private focusRequestId?: string;
 	private requestQueue: Array<{ host: PairingHost; id: string }> = [];
 	private prompting = false;
-	private askingNetworkAccess = false;
+	private askingOwner = false;
 	private activePrompt?: { host: PairingHost; id: string; abort: AbortController };
 	private readonly incomingRequest = (host: PairingHost, id: string): void => {
 		if (this.activePrompt?.host === host && this.activePrompt.id === id) return;
@@ -216,7 +217,13 @@ export class HostAccess {
 	async setNetworkAccessFromCommand(id: string, allowed: boolean): Promise<PairedDevice> {
 		const device = (await this.federationDevices()).find((entry) => entry.id === id);
 		if (!device) throw new Error('No such paired Federation device.');
-		if (allowed && device.networkAccess !== true) await this.askNetworkAccess(device);
+		if (allowed && device.networkAccess !== true)
+			await this.askOwner({
+				title: 'Network access request',
+				message: `Allow ${device.name} to open web pages through this computer's network?`,
+				detail:
+					"A command on this computer asked for this. Browser tabs on that computer will reach what this computer can reach, including servers that only this computer can reach. If you didn't start this, choose Keep off.",
+			});
 		return this.applyNetworkAccess(id, allowed);
 	}
 	private async applyNetworkAccess(id: string, allowed: boolean): Promise<PairedDevice> {
@@ -226,22 +233,31 @@ export class HostAccess {
 		});
 		return device;
 	}
-	private async askNetworkAccess(device: PairedDevice): Promise<void> {
-		if (this.askingNetworkAccess)
+	/** A paired Federation computer as its permissions stand now, for a check on a live frame. */
+	federationDevice(id: string): PairedDevice | undefined {
+		if (!this.context) return undefined;
+		return this.devices
+			.list(this.context.instanceId)
+			.find((device) => device.id === id && device.purpose === 'federation');
+	}
+	/** Store this computer's side of an agent link. `AgentLinkService.setAllowed()` is the switch. */
+	async setAgentLink(id: string, allowed: boolean): Promise<void> {
+		await this.devices.setAgentLink(id, allowed);
+	}
+	/** Ask the person at this computer to allow what a command asked for. Throws unless they do. */
+	async askOwner(question: { title: string; message: string; detail: string }): Promise<void> {
+		if (this.askingOwner)
 			throw new Error('Another request is already open on this computer. Answer that one first.');
 		const parent = this.context?.options.parent?.() ?? this.parent;
 		if (!parent || parent.isDestroyed())
 			throw new Error('Maestro needs an open window on this computer to ask its owner.');
-		this.askingNetworkAccess = true;
+		this.askingOwner = true;
 		const abort = new AbortController();
-		const expires = setTimeout(() => abort.abort(), NETWORK_ACCESS_CONSENT_MS);
+		const expires = setTimeout(() => abort.abort(), OWNER_CONSENT_MS);
 		try {
 			const answer = await dialog.showMessageBox(parent, {
 				type: 'question',
-				title: 'Network access request',
-				message: `Allow ${device.name} to open web pages through this computer's network?`,
-				detail:
-					"A command on this computer asked for this. Browser tabs on that computer will reach what this computer can reach, including servers that only this computer can reach. If you didn't start this, choose Keep off.",
+				...question,
 				buttons: ['Keep off', 'Allow'],
 				defaultId: 0,
 				cancelId: 0,
@@ -253,7 +269,7 @@ export class HostAccess {
 				throw new Error('The owner of this computer chose to keep it off.');
 		} finally {
 			clearTimeout(expires);
-			this.askingNetworkAccess = false;
+			this.askingOwner = false;
 		}
 	}
 	/** True when user-consented direct Tailscale/LAN access is enabled and momentarily refreshing (e.g. after sleep). */
@@ -624,6 +640,11 @@ export class HostAccess {
 		else if (action === 'set-network-access') {
 			if (typeof payload.allowed !== 'boolean') throw new Error('Say whether to allow it or not.');
 			await this.applyNetworkAccess(payload.id ?? '', payload.allowed);
+		} else if (action === 'set-agent-link') {
+			if (typeof payload.allowed !== 'boolean') throw new Error('Say whether to allow it or not.');
+			const links = getAgentLinkService();
+			if (!links) throw new Error('Agent links are not ready yet. Try again in a moment.');
+			await links.setAllowed(payload.id ?? '', payload.allowed, true);
 		} else if (action === 'stop') this.stopTemporary();
 		else if (['update-check', 'update-download', 'update-install'].includes(action)) {
 			const { connectionUpdateAction } = await import('../../auto-updater');
@@ -661,6 +682,7 @@ export class HostAccess {
 			advertising: this.advertising || this.lan.advertising,
 			requests: activeHost?.localRequests() ?? [],
 			devices: this.devices.list(instanceId),
+			agentLinks: (await getAgentLinkService()?.list()) ?? [],
 			focusRequestId: this.focusRequestId,
 			error: this.error,
 			invitation: this.invitation,

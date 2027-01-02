@@ -34,6 +34,7 @@ import type {
 } from '../../types';
 import type { CodexTransport } from '../../codexTransport';
 import type { QueueSteerResult } from '../../chatSteering';
+import type { ConsultChain } from '../../consultBudget';
 import type { GroupChatSteerResult } from '../../groupChatSteering';
 import type { MessagePin } from '../../messagePins';
 import type { SteeringCommandInput, SteeringCommandResult } from '../../autoRunSteeringCommands';
@@ -48,6 +49,7 @@ import type { GroupChatCreateInput, GroupChatEvent, GroupChatRecord } from '../g
 import type { AgentRunRequest, ShellRunResult } from './agent-run';
 import type { ExplicitHostEndpointSource } from './discovery';
 import type { CrossAgentTranscriptEntry } from '../../crossAgentTypes';
+import type { AgentLinkFrame } from '../../agentLinks';
 import { isCodexCyberAccessProgram, type CodexCyberAccessProgram } from '../../codexCyberAccess';
 
 // ---------------------------------------------------------------------------
@@ -602,6 +604,12 @@ export interface TurnInput {
 	 * A host that does not know the field ignores it, and adds the nudge.
 	 */
 	automated?: boolean;
+	/**
+	 * The place in a consult chain `maestro-cli dispatch` admitted this message at. The host puts it
+	 * in the turn's environment, so what the agent asks and delegates spends from the same budget. A
+	 * host that does not know the field ignores it.
+	 */
+	consultChain?: ConsultChain;
 	/** P2 (CH-8): images as data URLs. */
 	images?: string[];
 	/**
@@ -1243,7 +1251,7 @@ export interface GroupChatsApi {
 
 export interface ConsultAskInput {
 	/** Place already admitted by the calling CLI, forwarded across hosts. */
-	consultChain?: import('../../consultBudget').ConsultChain;
+	consultChain?: ConsultChain;
 	/** The agent to ask. */
 	targetAgentId: string;
 	/** A self-contained question: no transcript is forwarded unless `withContext`. */
@@ -1466,7 +1474,9 @@ export type MaestroEvent =
 	 * Something happened in a group chat. Fold it with `reduceGroupChat`. A `gap`
 	 * follows a connection that could not resume: re-read the chats you hold.
 	 */
-	| { type: 'groupChat'; chatId: string; event: GroupChatEvent };
+	| { type: 'groupChat'; chatId: string; event: GroupChatEvent }
+	/** A paired host's frame of the agent link (`shared/agentLinks.ts`), unread. */
+	| { type: 'agentLink.frame'; frame: Record<string, unknown> };
 
 export type MaestroEventType = MaestroEvent['type'];
 
@@ -1520,6 +1530,15 @@ export interface InferencePoolApi {
 	cancel(jobId: string): Promise<ClientResult<unknown>>;
 }
 
+/**
+ * The agent link with a paired host: the host's frames arrive as `agentLink.frame` events, and may
+ * ask something of this computer. A host that does not know the link ignores what is sent.
+ */
+export interface AgentLinkApi {
+	/** False when the connection is not open. */
+	send(frame: AgentLinkFrame): boolean;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1536,6 +1555,8 @@ export interface MaestroClient {
 	readonly crewMirror?: CrewMirrorApi;
 	/** Served by the WebSocket client: the Maestro Pool on another desktop. */
 	readonly inference?: InferencePoolApi;
+	/** Served by the WebSocket client: linked agents, both ways over one pairing. */
+	readonly agentLink?: AgentLinkApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

@@ -70,6 +70,9 @@ export { resolveClaudeMemoryPath } from './translation/memory';
 // Provider swap: park and restore provider-specific tab and agent state (PS-5)
 export * from './agents/providerSwap';
 
+// Whether a past provider conversation may be resumed for an agent
+export * from './agents/session-resume';
+
 // The agent, group, and tab commands (L1a): pure rules shared with the desktop, the closed-tab
 // archive, and the repository that applies them to the store files
 export * from './agents/rules';
@@ -357,6 +360,12 @@ export * from './refusal/side-step';
 // A turn that failed on something that passes
 export * from './resilience/outage';
 export * from './resilience/retry-engine';
+
+// Which conversation a Quick Chat message belongs in, and reopening it when its tab is closed
+export * from './quick-chat/conversations';
+export * from './quick-chat/follow-up';
+export * from './quick-chat/reopen';
+export * from './quick-chat/route';
 
 // How much model a turn needs
 export * from './routing/route-turn';

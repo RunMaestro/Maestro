@@ -748,7 +748,7 @@ export interface QueuedItem {
 	turnReadOnly?: boolean;
 	turnSaveToHistory?: boolean;
 	// The message arrived over the Federation client protocol: the turn is a hosted agent's and
-	// runs with `MAESTRO_HOSTED_TURN`, so its `ask` and `dispatch` stay on this host.
+	// runs with `MAESTRO_HOSTED_TURN`, so its `ask` and `dispatch` reach only this host and its peers.
 	hostedTurn?: boolean;
 	// Force parallel: dispatches immediately when this tab finishes, skipping cross-tab wait
 	forceParallel?: boolean;

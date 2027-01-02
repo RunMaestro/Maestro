@@ -141,7 +141,8 @@ describe('hostedTurnTargetRefusal', () => {
 	it("names the target and why a hosted agent's turn cannot reach it", () => {
 		const refusal = hostedTurnTargetRefusal('laptop-agent', { [HOSTED_TURN_ENV_VAR]: '1' });
 		expect(refusal).toContain('"laptop-agent" is not an agent on this host');
-		expect(refusal).toContain('only to agents on the same host');
+		expect(refusal).toContain('to agents on the same host');
+		expect(refusal).toContain('Federation peers set up on this host');
 	});
 });
 

@@ -17,6 +17,7 @@
 
 import * as path from 'path';
 import { buildCallerIdentityEnv } from '../../agentDelegation';
+import { buildConsultChainEnv, type ConsultChain } from '../../consultBudget';
 import { hostedTurnEnv } from '../agents/lift-pointer';
 import { resolveTabPermissionMode } from '../../agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
@@ -139,6 +140,8 @@ export interface TurnMessage {
 	agentNotes?: string;
 	/** No person typed it (`TurnInput.automated`): the nudge stays off, as on a desktop dispatch. */
 	automated?: boolean;
+	/** The consult chain it was dispatched in (`TurnInput.consultChain`). Absent: the turn is in none. */
+	consultChain?: ConsultChain;
 }
 
 export interface TurnContext {
@@ -453,6 +456,7 @@ export function assembleTurn(
 		...buildCallerIdentityEnv(agent.id, tab.id),
 		// Only a runtime without a desktop assembles turns here: its agents are hosted agents.
 		...hostedTurnEnv(),
+		...(message.consultChain ? buildConsultChainEnv(message.consultChain) : {}),
 		...(agent.isPianola && context.pianolaEnabled === true && context.maestroCliPath
 			? { MAESTRO_CLI_JS: context.maestroCliPath, MAESTRO_AGENT_ID: agent.id }
 			: {}),

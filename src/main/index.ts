@@ -111,6 +111,7 @@ import type { createCadenzaDelivery } from './cadenza-bridge';
 import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { logger } from './utils/logger';
 import { powerManager } from './power-manager';
+import { createMacPowerMonitor } from './mac-power-monitor';
 import { installPowerSource } from './power-source';
 import {
 	isEncoreFeatureEnabled,
@@ -2168,7 +2169,7 @@ app
 				});
 
 				// Battery or mains, for the hold on background model work and the Maestro Pool.
-				installPowerSource(powerMonitor);
+				installPowerSource(isMacOS() ? createMacPowerMonitor(powerMonitor) : powerMonitor);
 
 				// Presence signals (lock/unlock, suspend/resume, idle time) for the
 				// presence.return / presence.leave triggers. Stays inert until a
@@ -3824,6 +3825,16 @@ app
 		const { hostingSettingOf, settleHostingAfterExternalChange, watchSshRemotes } =
 			require('./federation/hosting-gate') as typeof import('./federation/hosting-gate');
 		const hostingSetting = hostingSettingOf(store);
+		// Linked agents: a paired computer's agents and this one's, once both owners turned it on.
+		type StoredAgent = import('./federation/agent-links-runtime').StoredAgent;
+		const { connectStationAgentLink, startAgentLinks } =
+			require('./federation/agent-links-runtime') as typeof import('./federation/agent-links-runtime');
+		const agentLinks = startAgentLinks({
+			getWebServer: () => webServer,
+			readSessions: () => sessionsStore.get('sessions', []) as StoredAgent[],
+			readGroups: () => groupsStore.get('groups', []),
+			readEncoreFeatures: () => store.get('encoreFeatures'),
+		});
 		let stopFederation: (() => void) | null = null;
 		const ensureFederationStarted = (): void => {
 			if (stopFederation) return;
@@ -3855,6 +3866,7 @@ app
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,
 				readShellEnvVars: () => store.get('shellEnvVars', {}) ?? {},
+				connectAgentLink: (station, send) => connectStationAgentLink(agentLinks, station, send),
 				hosting: hostingSetting,
 			});
 		};
