@@ -976,7 +976,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Live Workbench status indicators & quick controls',
 		description:
-			'Show live model, mode, warm status badge, active path, git branch, PR, tokens, cache reads, cost, and context percentage at a glance',
+			'Show what the native runtime reports: warm status, mode, active PR, and running jobs and subagents',
 		keywords: ['status bar', 'power', 'cost', 'cache', 'tokens', 'context', 'native', 'omp'],
 	},
 	{

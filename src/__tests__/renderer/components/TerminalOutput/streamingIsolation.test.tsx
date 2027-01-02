@@ -32,7 +32,6 @@ import { AITab } from '../../../../renderer/components/TabBar/AITab';
 import { AITabOverlayMenu } from '../../../../renderer/components/TabBar/AITabOverlayMenu';
 import { TabBar } from '../../../../renderer/components/TabBar/TabBar';
 import { MainPanelHeader } from '../../../../renderer/components/MainPanel/MainPanelHeader';
-import { OmpPowerStatusBar } from '../../../../renderer/components/OmpWorkbench/OmpPowerStatusBar';
 import { OmpStudioHeaderIndicators } from '../../../../renderer/components/OmpWorkbench/OmpStudioHeaderIndicators';
 import { hasAnyThinkingSessionForPhone } from '../../../../renderer/components/InputArea/InputArea';
 import { buildThinkingItems } from '../../../../renderer/utils/thinkingItems';
@@ -679,7 +678,7 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 		}
 	});
 
-	it('updates OmpPowerStatusBar and OmpStudioHeaderIndicators live from sessionStore with session-level fallback', () => {
+	it('updates OmpStudioHeaderIndicators live from sessionStore with session-level fallback', () => {
 		useSettingsStore.setState((s) => ({
 			studioUxEnabled: false,
 			encoreFeatures: { ...s.encoreFeatures, ompWorkbench: true },
@@ -707,14 +706,10 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 		});
 		useSessionStore.setState({ sessions: [frozenSession], activeSessionId: frozenSession.id });
 
-		const { container: powerContainer } = render(
-			<OmpPowerStatusBar theme={theme} session={frozenSession} activeTab={tab1} />
-		);
 		const { container: studioContainer } = render(
 			<OmpStudioHeaderIndicators theme={theme} session={frozenSession} activeTab={tab1} />
 		);
 
-		expect(powerContainer.textContent).toContain('$0.05');
 		expect(studioContainer.textContent).toContain('$0.05');
 
 		// Update session-level usageStats (fallback when tab.usageStats is undefined) while props stay frozen.
@@ -739,8 +734,6 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 			}));
 		});
 
-		expect(powerContainer.textContent).toContain('$0.33');
-		expect(powerContainer.textContent).toContain('40%');
 		expect(studioContainer.textContent).toContain('$0.33');
 
 		// Now populate tab-level usageStats (takes precedence over session-level fallback).
@@ -758,8 +751,6 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 			}));
 		});
 
-		expect(powerContainer.textContent).toContain('$0.77');
-		expect(powerContainer.textContent).toContain('60%');
 		expect(studioContainer.textContent).toContain('$0.77');
 	});
 

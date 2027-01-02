@@ -35,7 +35,7 @@ export interface OmpWorkbenchSettings {
 	autoNativeOmp: boolean;
 	/** Skip bulky interactive wrapper prompts, post-turn synopsis turns, and full-model tab naming. */
 	leanInteractiveWrapper: boolean;
-	/** Show the compact high-density power status bar (model, mode, path, git, tokens, cache, cost, context). */
+	/** Show what the native runtime reports: warm state, mode, jobs, subagents, pull request. */
 	powerStatusBar: boolean;
 	/** Allow direct add/edit/toggle/delete/reorder edits on the live AgentTaskListBar. */
 	editableTodos: boolean;
