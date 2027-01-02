@@ -15,7 +15,10 @@
  *   - **Memory is returned.** Encoders are small next to a GGUF (34 MB to a
  *     few hundred), so several may be resident at once, but each is freed after
  *     {@link DEFAULT_ENCODER_IDLE_UNLOAD_MS} without a call. Semantic search is
- *     bursty: an index pass, then nothing for an hour.
+ *     bursty: an index pass, then nothing for an hour. A large graph
+ *     ({@link LARGE_ENCODER_BYTES} and up) leaves after
+ *     {@link LARGE_ENCODER_IDLE_UNLOAD_MS}: its memory counts against the app,
+ *     and it reopens in its worker in about a second.
  *
  * Work on one model is serialized through a keyed queue (a load, the runs that
  * follow it, and an idle unload can never interleave); different models run
@@ -40,6 +43,12 @@ export type EncoderKind = 'embedding' | 'classifier';
 
 /** How long an encoder stays resident after its last call. */
 export const DEFAULT_ENCODER_IDLE_UNLOAD_MS = 5 * 60_000;
+
+/** A model of this size or more counts as large (the DeBERTa classifier is). */
+export const LARGE_ENCODER_BYTES = 500 * 1024 * 1024;
+
+/** How long a large encoder stays resident after its last call. */
+export const LARGE_ENCODER_IDLE_UNLOAD_MS = 60_000;
 
 /** An installed encoder model, located on disk. */
 export interface InstalledEncoder {
@@ -245,6 +254,10 @@ export class OnnxEncoderPool {
 	private scheduleIdleUnload(modelId: string, resident: ResidentEncoder): void {
 		this.clearIdleTimer(resident);
 		if (this.idleUnloadMs <= 0) return;
+		const delay =
+			resident.encoder.entry.bytes >= LARGE_ENCODER_BYTES
+				? Math.min(this.idleUnloadMs, LARGE_ENCODER_IDLE_UNLOAD_MS)
+				: this.idleUnloadMs;
 		const token = resident.useToken;
 		resident.idleTimer = setTimeout(() => {
 			resident.idleTimer = null;
@@ -252,7 +265,7 @@ export class OnnxEncoderPool {
 				if (this.resident.get(modelId) !== resident || resident.useToken !== token) return;
 				await this.dispose(modelId);
 			});
-		}, this.idleUnloadMs);
+		}, delay);
 		// The timer must never be the reason the app stays alive.
 		resident.idleTimer.unref?.();
 	}

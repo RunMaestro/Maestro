@@ -29,7 +29,10 @@ vi.mock('../../../main/local-models/model-store', async (importOriginal) => ({
 }));
 
 import {
+	DEFAULT_ENCODER_IDLE_UNLOAD_MS,
 	encoderFeeds,
+	LARGE_ENCODER_BYTES,
+	LARGE_ENCODER_IDLE_UNLOAD_MS,
 	OnnxEncoderPool,
 	resolveInstalledEncoder,
 	type InstalledEncoder,
@@ -46,12 +49,21 @@ import {
 const installed = { entry: { displayName: 'Fake Encoder' } } as unknown as InstalledEncoder;
 const tokenizer = {} as LocalTokenizer;
 
-function makePool(overrides: { create?: () => Promise<unknown>; idleUnloadMs?: number } = {}) {
+function makePool(
+	overrides: { create?: () => Promise<unknown>; idleUnloadMs?: number; bytes?: number } = {}
+) {
 	const session = { inputNames: [], outputNames: [], run: vi.fn(), release: vi.fn(async () => {}) };
 	const create = vi.fn(overrides.create ?? (async () => session));
+	const model =
+		overrides.bytes === undefined
+			? installed
+			: ({
+					...installed,
+					entry: { ...installed.entry, bytes: overrides.bytes },
+				} as InstalledEncoder);
 	const pool = new OnnxEncoderPool({
 		idleUnloadMs: overrides.idleUnloadMs ?? 0,
-		resolveModel: async () => installed,
+		resolveModel: async () => model,
 		loadRuntime: (async () => ({ InferenceSession: { create }, Tensor: class {} })) as never,
 		loadTokenizer: async () => tokenizer,
 	});
@@ -116,6 +128,43 @@ describe('OnnxEncoderPool', () => {
 		await vi.advanceTimersByTimeAsync(800);
 		await pool.run('m', 'embedding', 'test', async () => {});
 		await vi.advanceTimersByTimeAsync(800);
+		expect(session.release).not.toHaveBeenCalled();
+	});
+
+	it('frees a large model after the short window, not the default one', async () => {
+		vi.useFakeTimers();
+		const { pool, session } = makePool({
+			idleUnloadMs: DEFAULT_ENCODER_IDLE_UNLOAD_MS,
+			bytes: LARGE_ENCODER_BYTES,
+		});
+		await pool.run('m', 'classifier', 'test', async () => {});
+
+		await vi.advanceTimersByTimeAsync(LARGE_ENCODER_IDLE_UNLOAD_MS - 1);
+		expect(session.release).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(session.release).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps a smaller model for the whole default window', async () => {
+		vi.useFakeTimers();
+		const { pool, session } = makePool({
+			idleUnloadMs: DEFAULT_ENCODER_IDLE_UNLOAD_MS,
+			bytes: LARGE_ENCODER_BYTES - 1,
+		});
+		await pool.run('m', 'classifier', 'test', async () => {});
+
+		await vi.advanceTimersByTimeAsync(DEFAULT_ENCODER_IDLE_UNLOAD_MS - 1);
+		expect(session.release).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(session.release).toHaveBeenCalledTimes(1);
+	});
+
+	it('never frees a large model when idle unloading is off', async () => {
+		vi.useFakeTimers();
+		const { pool, session } = makePool({ idleUnloadMs: 0, bytes: LARGE_ENCODER_BYTES });
+		await pool.run('m', 'classifier', 'test', async () => {});
+
+		await vi.advanceTimersByTimeAsync(DEFAULT_ENCODER_IDLE_UNLOAD_MS);
 		expect(session.release).not.toHaveBeenCalled();
 	});
 
