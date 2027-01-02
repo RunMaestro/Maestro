@@ -2422,6 +2422,8 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-turn-setting-pill] {
  * it, headers wrapping to two lines, and nothing gained by the margin. The
  * resize grips are hidden too: there is no edge to drag. Small dialogs (confirm,
  * rename) pass no resize key and keep their natural size.
+ * Floating cards keep their bounded size so their position cannot push a
+ * full-width card's trailing controls off-screen.
  */
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .modal-overlay,
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
@@ -2440,7 +2442,8 @@ html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [
 	:has(> [data-modal-resize-key]) {
 	padding-bottom: 0 !important;
 }
-html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-modal-resize-key] {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-modal-resize-key]:not([data-floating] > *) {
 	width: 100vw !important;
 	width: 100dvw !important;
 	height: calc(
@@ -2452,7 +2455,7 @@ html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-m
 	border-radius: 0 !important;
 }
 html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
-	[data-modal-resize-key] {
+	[data-modal-resize-key]:not([data-floating] > *) {
 	height: calc(var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px)) !important;
 }
 html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-resize-handle] {
