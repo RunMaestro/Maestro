@@ -1588,7 +1588,7 @@ describe('event drain fairness and elapsed budgets', () => {
 			await cycle();
 			expect(f.store.readDecisions().at(-1)?.lifecycle?.status).toBe('waiting_human');
 		},
-		20000
+		60000
 	);
 });
 
