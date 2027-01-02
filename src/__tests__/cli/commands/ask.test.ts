@@ -517,14 +517,13 @@ describe('ask command', () => {
 			message.action === 'agent-links'
 				? {
 						success: true,
-						agentLinks: [
-							{
-								id: 'l1',
-								computer: 'Desk',
-								status: 'on',
-								agents: [{ id: 'far-agent-1', name: 'Builder', toolType: 'codex' }],
-							},
-						],
+						// Paired both ways: the same computer and agent on two links.
+						agentLinks: ['l0', 'l1'].map((id) => ({
+							id,
+							computer: 'Desk',
+							status: 'on',
+							agents: [{ id: 'far-agent-1', name: 'Builder', toolType: 'codex' }],
+						})),
 					}
 				: { success: true, linkOutcome: { success: true, answer: 'Green.' } }
 		);
