@@ -710,10 +710,12 @@ export function applyPeerEvent(
 			const stale = markAllTabsStale(connected.peer);
 			return { peer: stale.peer, push: [...known.push, ...connected.push, ...stale.push] };
 		}
+		// The transport's answer that no host runs there stands until the transport finds one: the
+		// client retries on its own clock, and knows only that an attempt failed or that it gave up.
 		case 'host.reconnecting':
+			if (peer.connection === 'host-down') return { peer, push: [] };
 			return setPeerConnection(peer, 'reconnecting', peer.error);
 		case 'host.lost':
-			// The transport already found that no host runs there: the client only knows it gave up.
 			if (peer.connection === 'host-down' && !event.code) return { peer, push: [] };
 			return setPeerConnection(
 				peer,

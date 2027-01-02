@@ -554,12 +554,20 @@ describe('PeerMirrorService', () => {
 				attempt: 1,
 				retryInMs: 1000,
 			});
-			a.emit({ type: 'host.lost', reason: 'gave up' });
-			expect(h.service.peers()[0]).toMatchObject({
+			const hostDown = {
 				connection: 'host-down',
 				error: 'No maestro-cli host is running on a.',
 				agentCount: 1,
-			});
+			};
+			a.emit({ type: 'host.reconnecting', attempt: 2, delayMs: 100 });
+			expect(h.service.peers()[0]).toMatchObject(hostDown);
+			a.emit({ type: 'host.lost', reason: 'gave up' });
+			expect(h.service.peers()[0]).toMatchObject(hostDown);
+			// Only the transport ends it: a host runs there again, and a failure now is the client's.
+			a.emitLease({ status: 'up', endpoint: ENDPOINT });
+			expect(h.service.peers()[0].connection).toBe('reconnecting');
+			a.emit({ type: 'host.lost', reason: 'refused twice' });
+			expect(h.service.peers()[0].connection).toBe('lost');
 		}
 	);
 
@@ -1791,6 +1799,7 @@ describe('PeerMirrorService', () => {
 				retryInMs: 1000,
 			});
 			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 15_000 });
+			a.emitLease({ status: 'up', endpoint: ENDPOINT });
 		}
 
 		it('waits for a reconnect in progress and sends once the host is back (R3)', async () => {

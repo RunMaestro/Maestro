@@ -1578,6 +1578,11 @@ export class PeerMirrorService {
 					state.error.message
 				)
 			);
+		} else if (state.status === 'up') {
+			// A host runs there again, and the client has yet to attach: what it reports counts again.
+			if (entry.state.connection === 'host-down') {
+				this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
+			}
 		} else if (state.status === 'stopped') {
 			this.commit(
 				entry,
