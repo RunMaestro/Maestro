@@ -24,6 +24,7 @@ import {
 	type CoreSystemPromptInput,
 } from '../../shared/maestroSystemPrompt';
 import { resolvePeerRosterForPrompt } from '../../shared/peerAgents';
+import { getAgentLinkService } from '../federation/agent-links';
 import { groupLedBy } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
@@ -289,7 +290,8 @@ export async function buildMaestroSystemPromptForSession(
 	const peerRoster = resolvePeerRosterForPrompt(
 		record,
 		() => readStoredSessions(record.id),
-		readGroups
+		readGroups,
+		isSsh ? [] : (getAgentLinkService()?.roster() ?? [])
 	);
 	// Only an agent in a group can lead one, and the block that says so renders
 	// only for an agent with peers, so the groups are read only then.

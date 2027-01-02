@@ -43,6 +43,8 @@ import { sanitizeDescriptionCell } from './additionalDirectories';
 import { DISPATCH_CALLBACK_TURN_RULE } from './agentDelegation';
 import { remainingConsultBudget, type ConsultBudgetStatus } from './consultBudget';
 import { resolveGroupLeads, type PeerRosterGroup } from './groupLead';
+import { readLiftedTo } from './maestro-lib/agents/lift-pointer';
+import type { LinkedRosterAgent } from './agentLinks';
 import type { PeerAccess, PeerAgent } from './types';
 
 /**
@@ -483,7 +485,22 @@ export interface PeerRosterInput {
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
+	/** Set on an agent hosted elsewhere: a linked agent can be one this computer already lists. */
+	liftedTo?: unknown;
 }
+
+/**
+ * An agent on a linked computer (`./agentLinks`). No setting of the agent made it a peer: the two
+ * computers' owners did, for every agent at once, so it stays apart from `ResolvedPeer`, whose
+ * source is always a grant or a row of this agent.
+ */
+export interface LinkedPeer extends Omit<ResolvedPeer, 'source' | 'leadOf'> {
+	source: 'link';
+	computer: string;
+}
+
+/** What the Peer Agents block lists. */
+export type RosterPeer = ResolvedPeer | LinkedPeer;
 
 /**
  * The stored grant fields, one per derived source. Code that walks the grants
@@ -797,18 +814,67 @@ export function resolveGrantedPeer(
  * the record of the agent being spawned. `readGroups` runs only for an agent
  * in a group with no stored grant (`inLedGroup`), and `readAgents` only past
  * `hasPeerSource`, so an agent with no peers costs at most a read of the group
- * list per spawn and never a read of every agent.
+ * list per spawn and never a read of every agent. `linked` is what the live
+ * agent links share with this computer (`./agentLinks`); every local agent gets
+ * them, with no configuration of its own.
  */
 export function resolvePeerRosterForPrompt(
 	session: PeerRosterSubject,
 	readAgents: () => readonly PeerRosterInput[],
-	readGroups: () => readonly PeerRosterGroup[]
-): ResolvedPeer[] | undefined {
+	readGroups: () => readonly PeerRosterGroup[],
+	linked: readonly LinkedRosterAgent[] = []
+): RosterPeer[] | undefined {
 	const stored = hasPeerGrant(session);
-	if (!stored && !session.groupId) return undefined;
-	const groups = readGroups();
-	if (!stored && !inLedGroup(session, groups)) return undefined;
-	return resolvePeerRoster(session, readAgents(), groups);
+	const groups = stored || session.groupId ? readGroups() : [];
+	const local = stored || inLedGroup(session, groups);
+	if (!local && linked.length === 0) return undefined;
+	const agents = readAgents();
+	const roster = local ? resolvePeerRoster(session, agents, groups) : [];
+	return [...roster, ...resolveLinkedPeers(session, agents, roster, linked)];
+}
+
+/**
+ * The linked agents to list after an agent's own roster, each with both accesses. One that this
+ * computer also shows as a hosted agent is listed once: the local row wins when the agent may
+ * already reach it, and an explicit row with no access keeps it out, as it does for any peer.
+ */
+function resolveLinkedPeers(
+	session: PeerRosterSubject,
+	agents: readonly PeerRosterInput[],
+	roster: readonly ResolvedPeer[],
+	linked: readonly LinkedRosterAgent[]
+): LinkedPeer[] {
+	if (linked.length === 0) return [];
+	const settled = new Set([session.id, ...agents.map((agent) => agent.id)]);
+	const decided = new Set([
+		...roster.map((peer) => peer.sessionId),
+		...(session.peerAgents ?? []).map((row) => row.sessionId),
+	]);
+	for (const agent of agents) {
+		const hosted = decided.has(agent.id) ? readLiftedTo(agent.liftedTo) : undefined;
+		if (hosted) settled.add(hosted.agentId);
+	}
+	// One id on two computers (paired both ways under two names, or a copied profile) is refused as
+	// ambiguous, so it is listed the way it can be reached. A computer name with more than plain
+	// characters is not put where an agent would paste it into a shell.
+	const idCount = new Map<string, number>();
+	for (const { id } of linked) idCount.set(id, (idCount.get(id) ?? 0) + 1);
+	const address = ({ id, computer }: LinkedRosterAgent) =>
+		idCount.get(id)! > 1 && /^[\w][\w .-]*$/.test(computer) ? `${computer}:${id}` : id;
+	return linked
+		.filter((agent) => !settled.has(agent.id))
+		.map(
+			(agent): LinkedPeer => ({
+				sessionId: address(agent),
+				name: agent.name,
+				read: true,
+				write: true,
+				...(agent.peerDescription ? { peerDescription: agent.peerDescription } : {}),
+				source: 'link',
+				computer: agent.computer,
+			})
+		)
+		.sort((a, b) => a.computer.localeCompare(b.computer) || a.name.localeCompare(b.name));
 }
 
 /** One stored explicit row, with the live name of the agent it points at. */
@@ -961,7 +1027,7 @@ function consultBudgetLine(budget: ConsultBudgetStatus | undefined): string | un
  * command. The budget line renders only when `options.budget` is known.
  */
 export function formatPeerAgentsForPrompt(
-	peers: readonly ResolvedPeer[],
+	peers: readonly RosterPeer[],
 	options: PeerPromptOptions = {}
 ): string {
 	const reachable = peers.filter(hasAnyPeerAccess);
@@ -975,7 +1041,12 @@ export function formatPeerAgentsForPrompt(
 
 	const rows = reachable
 		.map((p) => {
-			const name = p.leadOf ? `${p.name} (lead of ${p.leadOf})` : p.name;
+			const name =
+				p.source === 'link'
+					? `${p.name} (on ${p.computer})`
+					: p.leadOf
+						? `${p.name} (lead of ${p.leadOf})`
+						: p.name;
 			const cells = [sanitizeDescriptionCell(name), `\`${p.sessionId}\``, peerAccessLabel(p)];
 			if (hasSpecialties) cells.push(sanitizeDescriptionCell(p.peerDescription ?? ''));
 			if (hasNotes) cells.push(sanitizeDescriptionCell(p.description ?? ''));
@@ -993,7 +1064,8 @@ export function formatPeerAgentsForPrompt(
 	const self = options.agentId?.trim() || '<your-agent-id>';
 	const budgetLine = consultBudgetLine(options.budget);
 	const leadsGroup = options.leadsGroup?.trim();
-	const hasLeads = reachable.some((p) => p.leadOf);
+	const hasLeads = reachable.some((p) => p.source !== 'link' && p.leadOf);
+	const hasLinked = reachable.some((p) => p.source === 'link');
 
 	const howTo = [
 		// `--from` is left off on purpose: `ask` defaults it to the agent the
@@ -1008,6 +1080,11 @@ export function formatPeerAgentsForPrompt(
 		...(canDelegate
 			? [
 					`- **Delegate** (access includes \`Delegate\`): \`${cli} dispatch <agent-id> "<task>" --new-tab --notify-on-complete ${self}\` hands the work to a new tab of the peer and wakes you with a turn when it finishes. Use it when you are handing off work rather than asking a question. ${DISPATCH_CALLBACK_TURN_RULE}`,
+				]
+			: []),
+		...(hasLinked
+			? [
+					`- **A peer "on" a computer** runs on another Maestro linked with this one. Consult it with the same command. Delegate to it without \`--notify-on-complete\`, which cannot cross computers: \`${cli} dispatch <agent-id> "<task>" --new-tab\`. To hear back, end the task by asking it to send you the result with \`dispatch ${self}\`. It cannot read files on this computer.`,
 				]
 			: []),
 		...(budgetLine ? [budgetLine] : []),

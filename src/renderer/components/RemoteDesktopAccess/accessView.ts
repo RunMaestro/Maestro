@@ -266,6 +266,7 @@ export function describeRequest(request: LocalPairingRequest): RequestCopy {
 						title: `${name} is linked as a Federation station`,
 						lines: [
 							`Continue on ${name}. Next time it can reconnect as a Federation station without a code.`,
+							'To let the agents on both computers work with each other, turn on Link agents in Manage access here and there.',
 						],
 					}
 				: {

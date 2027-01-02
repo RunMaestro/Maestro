@@ -472,6 +472,8 @@ describe('peer:agent targets', () => {
 					type: 'cross_agent_ask',
 					sessionId: AGENT_ID,
 					question: 'Which branch?',
+					// The chain the host's own consults are counted in; a person's question is its root.
+					consultChain: { chainId: expect.any(String), depth: 0 },
 					withContext: false,
 					timeoutMs: 30_000,
 				},

@@ -1102,7 +1102,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					// was admitted to, so its own consults spend the same budget.
 					...(item.consultChain ? { consultChain: item.consultChain } : {}),
 					...(item.refusalChain ? { refusalChain: item.refusalChain } : {}),
-					// A conductor's message to a hosted agent: its consults stay on this host.
+					// A conductor's message to a hosted agent: its consults reach this host and its peers.
 					...(item.hostedTurn ? { hostedTurn: true } : {}),
 					codexTransport: session.codexTransport,
 				});

@@ -317,7 +317,7 @@ export async function sendToMirroredTab(
 	held?: boolean,
 	agentText: Pick<
 		TurnInput,
-		'agentContext' | 'agentNotes' | 'entryId' | 'originHost' | 'automated'
+		'agentContext' | 'agentNotes' | 'entryId' | 'originHost' | 'automated' | 'consultChain'
 	> = {},
 	/**
 	 * Takes a refusal that sent nothing because the peer is not connected
@@ -344,6 +344,7 @@ export async function sendToMirroredTab(
 		...(agentText.entryId ? { entryId: agentText.entryId } : {}),
 		...(agentText.originHost ? { originHost: agentText.originHost } : {}),
 		...(agentText.automated ? { automated: true } : {}),
+		...(agentText.consultChain ? { consultChain: agentText.consultChain } : {}),
 	};
 	const answer = await callMirroredAgentAction(peerId, agentId, action);
 	if (onHostUnavailable && answer && !answer.ok && isHostUnavailableAnswer(answer)) {

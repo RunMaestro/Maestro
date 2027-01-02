@@ -75,17 +75,17 @@ export const TARGET_OFF_HOST_CODE = 'TARGET_OFF_HOST';
 
 /**
  * Why a consult or delegation from a hosted agent's turn cannot reach `target`, or undefined when
- * the caller is not a hosted turn. Ask it only for a target the host does not hold (an id it
- * cannot resolve, or a `peer:agent` route): the turn runs on the host, with the host's
- * `maestro-cli`, so an agent on a conductor's machine is out of its reach until hosts can call
- * back.
+ * the caller is not a hosted turn. Ask it only for a target the host cannot reach: an id it cannot
+ * resolve, or a `peer:agent` route to a peer it does not have (`hostedTurnPeerRefusal()`). The turn
+ * runs on the host, with the host's `maestro-cli`, so what counts is the host's agents and peers,
+ * never those of the conductor that sent the turn.
  */
 export function hostedTurnTargetRefusal(
 	target: string,
 	env: Readonly<Record<string, string | undefined>>
 ): string | undefined {
 	if (env[HOSTED_TURN_ENV_VAR] !== '1') return undefined;
-	return `"${target}" is not an agent on this host. This agent runs on a Federation host, so it can consult and delegate only to agents on the same host; an agent on a conductor's machine cannot be reached from here.`;
+	return `"${target}" is not an agent on this host. This agent runs on a Federation host, so it can consult and delegate to agents on the same host, and as peer:agent to agents on the Federation peers set up on this host. List them with: maestro-cli list agents --all-peers`;
 }
 
 /**

@@ -178,6 +178,8 @@ The roster is rendered into the agent's system prompt as a `## Peer Agents` sect
 
 The **Specialty** column appears only when at least one peer has a [specialty](#how-peers-see-this-agent), and the **Notes** column only when at least one row has a note. An agent with no reachable peer gets no `## Peer Agents` section at all.
 
+On a computer with [linked agents](./federation#link-the-agents-on-two-computers), the table also lists every agent of the linked computer, with that computer's name. They come from the link, not from this agent's Peers tab.
+
 Below the table the prompt teaches only the commands the roster allows, so an agent whose peers are all consult only is never shown the delegate command. It also tells the agent to decide for itself, from the notes and what it knows of each peer's scope, whether a peer is the right one to reach, and to tell you which peer it reached and why.
 
 The access column is a hard rule, like a directory permission. An agent cannot expand its own access merely to complete a task. When you ask it to configure collaboration, it can apply the access and direction you authorize.

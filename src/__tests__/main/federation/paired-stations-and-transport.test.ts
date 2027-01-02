@@ -705,6 +705,35 @@ describe('PairedStationsStore and acquirePairedTransportLease', () => {
 			credential: SAMPLE_CREDENTIAL,
 		});
 	});
+
+	it('links agents only on a yes: off for a stored station, off at once, and off after a new pairing', async () => {
+		const dir = makeTempDir();
+		const store = createPairedStationsStore({ userDataDir: dir });
+		const station: PairedStationConfig = {
+			stationId: createPairedStationId(),
+			displayName: 'Desk',
+			instanceId: 'inst-desk',
+			transport: { kind: 'lan', origin: 'http://192.168.1.2:4123' },
+			enabled: true,
+			createdAt: 1,
+		};
+		await store.upsert(station);
+		const linked = (from = store) => from.get(station.stationId)?.agentLink === true;
+		expect(linked()).toBe(false);
+
+		await store.setAgentLink(station.stationId, true);
+		expect(linked(createPairedStationsStore({ userDataDir: dir }))).toBe(true);
+		const turningOff = store.setAgentLink(station.stationId, false);
+		expect(linked()).toBe(false);
+		await turningOff;
+		expect(linked(createPairedStationsStore({ userDataDir: dir }))).toBe(false);
+
+		// Pairing again is a new consent to control, never one to link agents.
+		await store.setAgentLink(station.stationId, true);
+		await store.upsert(station);
+		expect(linked()).toBe(false);
+		expect(await store.setAgentLink('paired:gone', true)).toBeUndefined();
+	});
 });
 
 describe('PeerMirrorService mixed SSH + paired stations, watermarks, anti-loop, and createAgent', () => {
@@ -1115,5 +1144,62 @@ describe('PeerMirrorService mixed SSH + paired stations, watermarks, anti-loop, 
 		await settle();
 		expect(acquirePairedTransport).toHaveBeenCalledTimes(2);
 		expect(service.snapshot().peers[0].connection).toBe('connected');
+	});
+
+	it('keeps an agent link open exactly as long as the connection to a paired station', async () => {
+		const station: PairedStationConfig = {
+			stationId: 'paired:desk',
+			displayName: 'Desk',
+			instanceId: 'inst-desk',
+			transport: { kind: 'lan', origin: 'http://192.168.1.2:4123' },
+			enabled: true,
+			createdAt: 1,
+		};
+		const fake = makeFakeClient();
+		const sendFrame = vi.fn(() => true);
+		Object.assign(fake.client, { agentLink: { send: sendFrame } });
+		const receive = vi.fn();
+		const close = vi.fn();
+		const connectAgentLink = vi.fn((_station: PairedStationConfig, send) => {
+			send({ type: 'agent_link_state', on: false });
+			return { receive, close };
+		});
+		const service = new PeerMirrorService({
+			readRemotes: () => [],
+			readPairedStations: () => [station],
+			acquireForward: vi.fn() as never,
+			acquirePairedTransport: () =>
+				makePairedLease(station.stationId, {
+					kind: 'paired',
+					wsUrl: 'ws://192.168.1.2:4123/.well-known/maestro/connect/ws',
+					credential: SAMPLE_CREDENTIAL,
+				}),
+			createClient: () => fake.client,
+			push: vi.fn(),
+			reset: vi.fn(),
+			connectAgentLink,
+		});
+		service.start();
+		await vi.waitFor(() => expect(connectAgentLink).toHaveBeenCalledTimes(1), { interval: 5 });
+		expect(sendFrame).toHaveBeenCalledWith({ type: 'agent_link_state', on: false });
+
+		const frame = { type: 'agent_link_state', on: true, agents: [] };
+		fake.emit({ type: 'agentLink.frame', frame });
+		expect(receive).toHaveBeenCalledExactlyOnceWith(frame);
+
+		fake.emit({ type: 'host.lost', reason: 'gone' });
+		expect(close).toHaveBeenCalledTimes(1);
+		fake.emit({ type: 'agentLink.frame', frame });
+		expect(receive).toHaveBeenCalledTimes(1);
+
+		// The client came back by itself: a new link, which says this side's state again.
+		fake.emit({
+			type: 'host.connected',
+			host: { kind: 'desktop', label: 'desktop' } as never,
+			resumed: true,
+		});
+		expect(connectAgentLink).toHaveBeenCalledTimes(2);
+		await service.stop();
+		expect(close).toHaveBeenCalledTimes(2);
 	});
 });

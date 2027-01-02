@@ -277,6 +277,32 @@ The switch covers browser tabs. A paired computer can still run agents on the ho
 
 **Link-local and cloud metadata addresses** (`169.254.0.0/16`, `fe80::/10`, and the metadata services of the large cloud providers) never open through a paired host, also when a name resolves to one. On a cloud machine they hand out its credentials.
 
+### Link the agents on two computers
+
+When two computers are paired, you can let **every** agent on one consult and delegate to **every** agent on the other, in both directions, instead of adding peers one at a time. It is off until you turn it on, and a pairing from an earlier version stays off.
+
+1. On each computer, open **Remote Desktop Access > Manage access**.
+2. Find the other computer. A computer that connects to this one is under **Paired devices**. A computer that this one connects to is under **Computers this one connects to**.
+3. Turn on **Link agents**. Until the other owner does the same, the row says **Waiting** and nothing is shared, not even agent names.
+
+While it is on:
+
+- **Every agent is included**, and so is one you add later. Each agent sees the others in its [Peer Agents](./agent-delegation#what-the-agent-sees) list, with the name of their computer.
+- **Ask for one by ID or by computer:** `maestro-cli ask <agent-id> "..."` or `maestro-cli dispatch "Desk:Builder" "..."`. A dispatch opens a new background tab on the other computer.
+- **The [consultation budget](./agent-delegation) still applies.** A chain that crosses computers keeps its count on each of them, so two agents cannot hand work back and forth without end.
+- **Either owner can turn it off at any time.** It stops at once in both directions, and an answer still on its way is not delivered. Peers you set by hand stay as they are.
+
+> [!WARNING]
+> An agent acts with the permissions it has on its own computer. Turn this on only for a computer you trust to start work on yours. An agent there can also pass on a request from any agent it is allowed to reach.
+
+```bash
+maestro-cli federation links                            # the computers, the state, and the agents each shares
+maestro-cli federation link-agents <computer-id> on     # this computer's side; asks the person here first
+maestro-cli federation link-agents <computer-id> off    # stop it now
+```
+
+**Limits:** it needs paired computers, both running a Maestro with this setting, and a live connection between them: a station that you only reach over SSH is not included. It works for `ask` and `dispatch` from an agent or a script, not for an `@mention`. An agent that runs on an SSH remote can be asked, but it cannot start a call over the link itself. `--notify-on-complete`, `--tab`, `--queue`, and `--with-context` do not cross computers. An agent that is itself hosted on a third computer is not shared. A row with no access for a [hosted agent](#settings-of-a-hosted-agent) in the **Peers** tab keeps that agent out of the list.
+
 ### Shell commands on a hosted agent
 
 [Command mode](./general-usage#command-mode-) and the **Run** button of a code block run on the agent's host, in the agent's folder there, with the environment variables of the SSH remote and of **Settings > Environment**, as they did over SSH. So does `maestro-cli dispatch --shell`.
@@ -354,8 +380,9 @@ Change the shared settings with the agent's own **Edit Agent**, as for any agent
 - **Yours only:** a tab's model, effort, Codex Daybreak switch, read-only, and save to History, set with the chips in the hosted agent's composer. They go with each message you send from that tab and are never saved on the host, so another conductor on the same tab keeps theirs. `maestro-cli send <peer:agent>` takes the same choices with `--model`, `--effort`, `--cyber-access-program`, `--read-only`, and `--no-history`. Thinking display and Enter to send also stay with you. So does [Auto Drive](./general-usage#auto-drive): your Maestro reads the reply when a turn ends on the host and answers for you.
 - **Additional Directories** are paths on the host. One that does not exist there is left out when a turn starts, and stays in the setting.
 - **Never sent:** the Left Bar group, the SSH settings, the maestro-p binary path, and what belongs to this machine's Maestro: the Local Models gateway and model source, the Maestro token proxy and its background requests, the System One switch, provider options shared by every agent of a provider, and the voice wake phrase. A secret env var syncs only when the host already holds it (you sent it with `--with-env`). A host env var you never set on this agent is never changed or copied back.
-- **Peer rows name agents by id, and ids differ per machine.** A row for another agent you lifted to the same host is sent with that agent's id on the host, and a row for an agent the host already holds is sent as is. A row for an agent anywhere else (this laptop, another host) is not sent: the host's turns cannot reach it. It stays on this machine, and the Peers tab marks it **Not honored by** _host name_. Lift that agent to the same host and the row is sent on the next sync. In Edit Agent of a mirrored agent, the Peers picker lists the host's agents.
-- **A hosted agent consults and delegates on its host.** Its turns run there, with the host's `maestro-cli`, so `ask` and `dispatch` from such a turn reach only agents on the same host. A target on a conductor's machine is refused by name (`TARGET_OFF_HOST`), whether the host is `maestro-cli host` or a full Maestro desktop.
+- **Peer rows name agents by id, and ids differ per machine.** A row for another agent you lifted to the same host is sent with that agent's id on the host, and a row for an agent the host already holds is sent as is. A row for an agent anywhere else (this laptop, another host) is not sent: the host holds no agent by that id. It stays on this machine, and the Peers tab marks it **Not honored by** _host name_. Lift that agent to the same host and the row is sent on the next sync. In Edit Agent of a mirrored agent, the Peers picker lists the host's agents.
+- **A hosted agent consults and delegates from its host.** Its turns run there, with the host's `maestro-cli`, so `ask` and `dispatch` from such a turn reach the agents on that host, and `peer:agent` on any Federation peer set up on that host. Your own machine is one of them only when the host has an SSH remote for it and a Maestro host runs on it. A target the host cannot reach is refused by name (`TARGET_OFF_HOST`), and a peer that is set up but down is reported as that. This is the same whether the host is `maestro-cli host` or a full Maestro desktop.
+- **Consults and dispatches between machines share one budget chain.** Each machine counts the chain against its own [consultation budget](./agent-delegation#the-consultation-budget), so two hosts that hand work back and forth stop at that limit. Every machine in the loop needs a version that carries the chain. A dispatch to a peer still cannot take `--notify-on-complete`: a callback wakes only an agent on the machine that sent it.
 - **Env vars when the host is a Maestro desktop:** the host tells this machine the names of its secret env vars, never their values, so a secret one is neither compared nor sent. Change it on the host, or from the CLI with `maestro-cli update-agent <peer:agent> --env`, which replaces all of the agent's env vars with the ones you list. When you change another env var here, the host keeps its secret ones. A desktop host on an older version reports no env vars at all: your env changes wait until it is updated.
 - **When the peer is down:** your change waits, marked pending, and goes out when the peer reconnects.
 - **When the host changed the same setting since:** nothing moves until you choose. A toast names the settings; click it, or open **Review Federation Settings Conflicts** from the command palette. For each setting, take the host's value, keep yours, or, for the nudge message, new session message, and custom arguments, ask the agent to **Merge** the two. A merge is a proposal you can edit, and it is used only when you click **Use this**. From the CLI: `maestro-cli federation conflicts`, then `maestro-cli federation resolve <agent> <field> --take host|local` or `--value <merged text>`.

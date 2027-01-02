@@ -1,3 +1,5 @@
+import { AGENT_LINK_ERROR_CODE } from '../../shared/agentLinks';
+import { callLinkedAgent, isAgentNotFound, resolveLinkedAgent } from '../services/linked-agents';
 import { generateUUID } from '../../shared/uuid';
 import * as os from 'os';
 import { isPianolaScopeId } from '../../shared/pianola/pianola-scope';
@@ -50,6 +52,8 @@ import {
 	peerErrorCode,
 	resolvePeerAgent,
 	liftedPeerTarget,
+	hostedTurnPeerRefusal,
+	isKnownPeer,
 	routeAgentTarget,
 	type PeerTarget,
 } from '../services/peer-resolver';
@@ -612,8 +616,11 @@ export async function runDispatch(
 
 	const route = routeAgentTarget(agentIdArg);
 	if (route.kind === 'peer') {
-		// A hosted agent's turn cannot reach back to a conductor's machine.
-		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
+		if (!isKnownPeer(route.target)) {
+			const linked = await runLinkedDispatch(agentIdArg, message, typedOptions);
+			if (linked) return linked;
+		}
+		const offHost = hostedTurnPeerRefusal(agentIdArg, route.target, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
 		if (options.unlessAutoDrive) {
 			return {
@@ -630,6 +637,10 @@ export async function runDispatch(
 	try {
 		agentId = await resolveDesktopAgentId(agentIdArg);
 	} catch (error) {
+		if (isAgentNotFound(error)) {
+			const linked = await runLinkedDispatch(agentIdArg, message, typedOptions);
+			if (linked) return linked;
+		}
 		const offHost = hostedTurnTargetRefusal(agentIdArg, process.env);
 		if (offHost) return { success: false, error: offHost, code: TARGET_OFF_HOST_CODE };
 		const msg = error instanceof Error ? error.message : 'Unknown error';
@@ -1151,13 +1162,16 @@ async function runPeerDispatch(
 		};
 	}
 
-	// A peer dispatch spends from this machine's chain like a local one. The chain id is not
-	// forwarded: the host keeps its own budget ledger.
+	// A peer dispatch spends from this machine's chain like a local one, and the chain travels with
+	// the prompt. The host counts it in its own ledger, so work handed back and forth between two
+	// hosts stays in one chain and stops at the budget of each.
+	let chain: { consultChain?: ConsultChain } = {};
 	if (!options.skipConsultBudget) {
 		const admission = admitCliConsult();
 		if (!admission.allowed) {
 			return { success: false, error: admission.message, code: admission.code, peer: target.peer };
 		}
+		chain = { consultChain: admission.chain };
 	}
 
 	let resolved;
@@ -1171,7 +1185,7 @@ async function runPeerDispatch(
 	const background = resolveBackgroundFlag(options, 'dispatch-new-tab');
 	// The host stamps the turn's History entry with this machine, so the shared History names
 	// whose work it was. A desktop ignores the field.
-	const origin = { originHost: os.hostname() };
+	const origin = { originHost: os.hostname(), ...chain };
 	try {
 		const response = queue
 			? await runQueueDispatch(withBridge, agent.id, message, options, background, {}, {}, origin)
@@ -1194,6 +1208,74 @@ async function runPeerDispatch(
  * Print the dispatch receipt and exit with the CLI error code on failure. Preserve admission
  * and unknown outcomes in JSON so callers can reconcile without resending.
  */
+/** What a linked agent's computer cannot honor: its tabs, queue and settings are not known here. */
+const LOCAL_TARGET_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
+	['tab', '--tab'],
+	['focus', '--focus'],
+	['force', '--force'],
+	['queue', '--queue'],
+	['wait', '--wait'],
+	['held', '--held'],
+	['routing', '--routing'],
+	['dispatchId', '--dispatch-id'],
+	['ifLastMessage', '--if-last-message'],
+	['unlessAutoDrive', '--unless-auto-drive'],
+	['notifyOnComplete', '--notify-on-complete'],
+	['callbackTab', '--callback-tab'],
+	['callbackPrompt', '--callback-prompt'],
+	['callbackTimeout', '--callback-timeout'],
+];
+
+/**
+ * Dispatch to an agent on a linked computer (`src/shared/agentLinks.ts`): always a new background
+ * tab there. Undefined when no live link shares such an agent, so the caller reports its own miss.
+ * Takes the options as typed: the Auto Run defaults add a callback, which cannot cross computers.
+ */
+async function runLinkedDispatch(
+	ref: string,
+	message: string,
+	options: DispatchOptions
+): Promise<DispatchResponse | undefined> {
+	const target = await resolveLinkedAgent(ref);
+	if (!target) return undefined;
+	if (typeof target === 'string') {
+		return { success: false, error: target, code: AGENT_LINK_ERROR_CODE };
+	}
+	const where = { agentId: target.id, peer: target.computer };
+	const conflict = LOCAL_TARGET_FLAGS.find(([key]) => options[key] !== undefined);
+	if (conflict) {
+		return {
+			success: false,
+			error: `${conflict[1]} cannot reach across to the linked computer "${target.computer}": the prompt opens a new background tab there. Dispatch without it.`,
+			code: 'INVALID_OPTIONS',
+			...where,
+		};
+	}
+	const admission = admitCliConsult();
+	if (!admission.allowed) {
+		return { success: false, error: admission.message, code: admission.code, ...where };
+	}
+	try {
+		const { success, tabId, error, unknown } = await callLinkedAgent(target, {
+			op: 'dispatch',
+			text: message,
+			consultChain: admission.chain,
+			...(options.visible ? { visible: true } : {}),
+		});
+		return {
+			success,
+			...where,
+			...(tabId ? { sessionId: tabId, tabId } : {}),
+			...(success ? {} : { error: error ?? 'It was not delivered', code: AGENT_LINK_ERROR_CODE }),
+			...(unknown ? { unknown: true } : {}),
+			// Auto Run hears back by callback, which cannot cross computers: say it will not wait.
+			...(success && readCallerAutoRunId(process.env) ? { autoRunTracked: false } : {}),
+		};
+	} catch (error) {
+		return { ...mapDispatchError(error, target.id), ...where };
+	}
+}
+
 /**
  * Flags that only mean something for a turn. A shell command starts no turn, so
  * there is no busy tab to wait for or bypass and no turn end to call back on.

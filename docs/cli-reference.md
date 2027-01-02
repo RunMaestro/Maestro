@@ -4357,6 +4357,30 @@ Let a paired computer's browser tabs open pages through this computer's network,
 maestro-cli federation network-access <device-id> off
 ```
 
+## `maestro-cli federation links`
+
+List the computers linked with this one, whether agents on both may reach each other, and the agents each shares
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation links --json
+```
+
+## `maestro-cli federation link-agents <computer-id> <on|off>`
+
+Let every agent here and every agent on a linked computer consult and delegate to each other, or stop it. Both computers must turn it on. On asks the person at this computer first
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli federation link-agents <computer-id> off
+```
+
 ## `maestro-cli federation agents`
 
 List every agent the mirrored hosts run, and which ones the Left Bar shows

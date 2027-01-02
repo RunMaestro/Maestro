@@ -178,6 +178,7 @@ import type {
 	GroupChatSteerRequest,
 } from './types';
 import { parseGroupChatSteerResult, type GroupChatSteerResult } from '../../groupChatSteering';
+import { isAgentLinkFrame, type AgentLinkFrame } from '../../agentLinks';
 import {
 	normalizeOriginHost,
 	normalizeTurnOverrides,
@@ -737,6 +738,10 @@ class WsMaestroClient implements MaestroClient {
 			this.send('inference.run', { type: POOL_RUN_REQUEST, job }, POOL_RUN_RESULT, options),
 		cancel: (jobId: string) =>
 			this.send('inference.cancel', { type: POOL_CANCEL_REQUEST, jobId }, POOL_CANCEL_RESULT),
+	};
+
+	readonly agentLink = {
+		send: (frame: AgentLinkFrame) => this.conn?.send({ ...frame }) ?? false,
 	};
 
 	readonly settings = {
@@ -1353,6 +1358,10 @@ class WsMaestroClient implements MaestroClient {
 	}
 
 	private handleFrame(frame: Reply): void {
+		if (isAgentLinkFrame(frame)) {
+			this.emit({ type: 'agentLink.frame', frame });
+			return;
+		}
 		switch (frame.type) {
 			case 'bridge.event':
 				this.handleBridgeEvent(
@@ -2509,6 +2518,7 @@ class WsMaestroClient implements MaestroClient {
 		message.hostedTurn = true;
 		if (input.held === true) message.held = true;
 		if (input.automated === true) message.automated = true;
+		if (input.consultChain) message.consultChain = input.consultChain;
 		if (input.agentContext || input.agentNotes) {
 			// A host too old to take the two fields would drop them, and the turn would answer
 			// without a consult's replies. It gets them in the message instead, as an SSH turn's

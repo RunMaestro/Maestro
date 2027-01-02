@@ -16,6 +16,11 @@
 // A headless host (`maestro-cli host`) mirrors no peers, so it does not serve this message.
 
 import {
+	AGENT_LINK_STATUS_TEXT,
+	type AgentLinkStatus,
+	type AgentLinkSummary,
+} from '../../shared/agentLinks';
+import {
 	FEDERATION_COMMAND,
 	FEDERATION_COMMAND_RESULT,
 	FEDERATION_DEVICE_CONSENT_TIMEOUT_MS,
@@ -86,6 +91,7 @@ type FederationCommandExtra = Partial<
 		| 'refresh'
 		| 'deviceId'
 		| 'allowed'
+		| 'linkId'
 	>
 >;
 
@@ -572,13 +578,7 @@ export async function federationNetworkAccess(
 	value: string,
 	options: FederationOptions
 ): Promise<void> {
-	if (value !== 'on' && value !== 'off') {
-		failCommand('Say on or off', options.json);
-	}
-	const allowed = value === 'on';
-	if (allowed && !options.json) {
-		console.log('Waiting for an answer in the Maestro window on this computer...');
-	}
+	const allowed = readOnOff(value, options);
 	const reply = await request(
 		'device-network-access',
 		options,
@@ -596,6 +596,74 @@ export async function federationNetworkAccess(
 	console.log(
 		formatSuccess(`Network access for ${device.name} is ${device.networkAccess ? 'on' : 'off'}`)
 	);
+}
+
+const AGENT_LINK_STATUS_COLOR = {
+	off: 'yellow',
+	offline: 'yellow',
+	waiting: 'yellow',
+	on: 'green',
+} as const satisfies Record<AgentLinkStatus, string>;
+
+/** Format the linked computers, and the agents each shares, for human-readable output. */
+export function formatAgentLinks(links: readonly AgentLinkSummary[]): string {
+	if (links.length === 0) return 'No linked computers. Pair one in Remote Desktop Access first.';
+	return links
+		.flatMap((link) => [
+			`${colorize('cyan', link.computer)} (${link.id})  agent link ${colorize(AGENT_LINK_STATUS_COLOR[link.status], link.status)}`,
+			`  ${AGENT_LINK_STATUS_TEXT[link.status]}`,
+			...link.agents.map(
+				(agent) => `    ${agent.name}  ${agent.id}${agent.groupHidden ? '  (hidden group)' : ''}`
+			),
+		])
+		.join('\n');
+}
+
+/** `maestro-cli federation links` */
+export async function federationLinks(options: FederationOptions): Promise<void> {
+	const reply = await request('agent-links', options);
+	if (!reply.success) failCommand(reply.error || 'Could not list the agent links', options.json);
+	const links = reply.agentLinks ?? [];
+	console.log(
+		options.json ? JSON.stringify({ success: true, links }, null, 2) : formatAgentLinks(links)
+	);
+}
+
+/** `maestro-cli federation link-agents <computer-id> <on|off>` */
+export async function federationLinkAgents(
+	linkId: string,
+	value: string,
+	options: FederationOptions
+): Promise<void> {
+	const allowed = readOnOff(value, options);
+	const reply = await request(
+		'agent-link-set',
+		options,
+		{ linkId, allowed },
+		FEDERATION_DEVICE_CONSENT_TIMEOUT_MS
+	);
+	const link = reply.agentLinks?.[0];
+	if (!reply.success || !link) {
+		failCommand(reply.error || `Could not change the agent link of ${linkId}`, options.json);
+	}
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, link }, null, 2));
+		return;
+	}
+	console.log(formatSuccess(`Agent link with ${link.computer}: ${link.status}`));
+	console.log(`  ${AGENT_LINK_STATUS_TEXT[link.status]}`);
+}
+
+/** Read `on` or `off`. On waits for the person at this computer, so say that the wait is for them. */
+function readOnOff(value: string, options: FederationOptions): boolean {
+	if (value !== 'on' && value !== 'off') {
+		failCommand('Say on or off', options.json);
+	}
+	const allowed = value === 'on';
+	if (allowed && !options.json) {
+		console.log('Waiting for an answer in the Maestro window on this computer...');
+	}
+	return allowed;
 }
 
 /** Format a discovery + pairing state snapshot for human-readable output. */

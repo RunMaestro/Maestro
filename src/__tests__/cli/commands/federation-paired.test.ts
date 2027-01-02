@@ -19,6 +19,8 @@ import {
 	federationModels,
 	federationPairCancel,
 	federationDevices,
+	federationLinkAgents,
+	federationLinks,
 	federationNetworkAccess,
 	federationPaired,
 	federationPairImport,
@@ -462,6 +464,42 @@ describe('federation paired, pairing, providers, models, and create-agent --stat
 			mockDesktop({ success: false, error: 'The owner of this computer chose to keep it off.' });
 			await expect(federationNetworkAccess('laptop-id', 'on', {})).rejects.toThrow('__exit__1');
 			expect(printedErrors()).toContain('keep it off');
+		});
+	});
+
+	describe('federation links & link-agents', () => {
+		const link = {
+			id: 'paired:station-1',
+			computer: 'Mac Studio',
+			pairedAs: 'station' as const,
+			allowed: true,
+			status: 'on' as const,
+			agents: [{ id: 'far-1', name: 'Builder', toolType: 'codex' }],
+		};
+
+		it('lists each linked computer with its state and the agents it shares', async () => {
+			const sent = mockDesktop({ success: true, agentLinks: [link] });
+			await federationLinks({});
+			expect(sent[0].payload).toEqual({ type: 'federation_command', action: 'agent-links' });
+			for (const word of ['Mac Studio', 'paired:station-1', 'far-1', 'Builder'])
+				expect(printed()).toContain(word);
+			await federationLinks({ json: true });
+			expect(lastJson()).toEqual({ success: true, links: [link] });
+		});
+
+		it('sets this side, waits long enough for the owner, and says when the other side is off', async () => {
+			const sent = mockDesktop({
+				success: true,
+				agentLinks: [{ ...link, status: 'waiting', agents: [] }],
+			});
+			await federationLinkAgents(link.id, 'on', {});
+			expect(sent[0]).toMatchObject({
+				payload: { action: 'agent-link-set', linkId: link.id, allowed: true },
+				timeoutMs: 130_000,
+			});
+			expect(printed()).toContain('Agent link with Mac Studio: waiting');
+			await expect(federationLinkAgents(link.id, 'yes', {})).rejects.toThrow('__exit__1');
+			expect(sent).toHaveLength(1);
 		});
 	});
 });

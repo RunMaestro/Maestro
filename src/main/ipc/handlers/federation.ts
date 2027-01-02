@@ -20,6 +20,8 @@
  * `markDesktopOnlyChannel` and sender-verified).
  */
 
+import type { LinkedRosterAgent } from '../../../shared/agentLinks';
+import { getAgentLinkService } from '../../federation/agent-links';
 import * as os from 'os';
 import { app, ipcMain } from 'electron';
 import type { DesktopHostStatusAnswer } from '../../federation/host-status';
@@ -936,6 +938,14 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 	// -------------------------------------------------------------------------
 	const resolveStationsStore = async (): Promise<FederationStationsStore> =>
 		deps.stationsStore ?? (await loadFederation()).getFederationStationsStore();
+
+	ipcMain.handle(
+		'federation:linkedAgents',
+		withIpcErrorLogging(
+			opts('linkedAgents'),
+			async (): Promise<LinkedRosterAgent[]> => getAgentLinkService()?.roster() ?? []
+		)
+	);
 
 	const resolvePairedStationsStore = async (): Promise<PairedStationsStore> =>
 		deps.pairedStationsStore ?? (await loadFederation()).getPairedStationsStore();

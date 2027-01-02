@@ -1399,6 +1399,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						const live = selectSessionById(sessionId)(useSessionStore.getState()) ?? targetSession;
 						let refusal: string | undefined;
 						const receipt = await sendHostedTurn(live, hostTabId, prompt, [], {
+							...(consultChain ? { consultChain } : {}),
 							onRefused: (message) => {
 								refusal = message;
 							},
@@ -2285,6 +2286,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 										tab: targetTab,
 										text: command,
 										images,
+										consultChain,
 										mentionRouting,
 									}),
 									turnOverrides
@@ -2325,6 +2327,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
 							...(originHost ? { originHost } : {}),
 							...(automated ? { automated: true } : {}),
+							...(consultChain ? { consultChain } : {}),
 						});
 						if (!receipt) {
 							reply({
@@ -2401,6 +2404,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 										tab: targetTab,
 										text: command,
 										images,
+										consultChain,
 										mentionRouting,
 										slashCommand: isUserSlashCommand,
 									}),

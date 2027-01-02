@@ -342,6 +342,9 @@ export interface CliActivity {
 // WebSocket Client Types
 // =============================================================================
 
+/** A paired device acts as the user with this prefix and its device ID. */
+export const PAIRED_DEVICE_USER_PREFIX = 'paired-device:';
+
 /**
  * Web client connection info.
  */

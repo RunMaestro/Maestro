@@ -1,5 +1,6 @@
 import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
+import { parseConsultChain } from '../../consultBudget';
 import { resolveCommandTurnSettings } from '../../customCommandLevels';
 import { parseRunOnTarget } from '../../local-models/run-on';
 import { withTurnOverrideSettings, withWireTurnSettings } from '../../queuedTurnSettings';
@@ -868,6 +869,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			...(item.agentContext ? { agentContext: item.agentContext } : {}),
 			...(agentNotes ? { agentNotes } : {}),
 			...(item.automated ? { automated: true } : {}),
+			...(item.consultChain ? { consultChain: item.consultChain } : {}),
 		};
 		const assembled = assembleTurn(agent, tab, message, {
 			...loaded.context,
@@ -1565,6 +1567,8 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 		// Queue Held: queued paused, even on an idle tab, until someone resumes it.
 		if (input.held === true) item.paused = true;
 		if (input.automated === true) item.automated = true;
+		const consultChain = parseConsultChain(input.consultChain);
+		if (consultChain) item.consultChain = consultChain;
 		const originHost = normalizeOriginHost(input.originHost);
 		if (originHost) item.originHost = originHost;
 		if (overrides) item.overrides = overrides;
@@ -1666,6 +1670,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 				// The upper message is the turn that runs first: it keeps its own settings and hold.
 				const mergedIntoId =
 					queues.get(agentId)?.merge(itemId, (upper, lower) => {
+						const consultChain = upper.consultChain ?? lower.consultChain;
 						const images = joinMergedQueueImages(upper.images, lower.images);
 						const {
 							images: _upperImages,
@@ -1676,6 +1681,7 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 							...rest,
 							text: joinMergedQueueText(upper.text, lower.text),
 							...(upper.automated || lower.automated ? { automated: true as const } : {}),
+							...(consultChain ? { consultChain } : {}),
 							...(images
 								? { images, imageBytes: (upper.imageBytes ?? 0) + (lower.imageBytes ?? 0) }
 								: {}),

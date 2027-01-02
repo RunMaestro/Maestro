@@ -248,6 +248,67 @@ describe('hasPeerGrant', () => {
 	});
 });
 
+describe('linked agents in the prompt roster', () => {
+	const linked = (id: string, name = id) => ({
+		id,
+		name,
+		toolType: 'codex',
+		computer: 'Desk',
+		linkId: 'link',
+	});
+	const resolve = (me: PeerRosterInput, fleet: PeerRosterInput[], ids: string[]) =>
+		resolvePeerRosterForPrompt(
+			me,
+			() => [me, ...fleet],
+			() => [],
+			ids.map((id) => linked(id))
+		);
+
+	it('gives them to an agent with no peer setting, after its own peers', () => {
+		const roster = resolve(agent('me', 'Me', { allPeerAccess: R }), [agent('a', 'Zed')], ['far']);
+		expect(roster).toMatchObject([
+			{ sessionId: 'a', read: true, write: false, source: 'all' },
+			{ sessionId: 'far', read: true, write: true, source: 'link', computer: 'Desk' },
+		]);
+		expect(resolve(agent('me', 'Me'), [], ['far'])).toHaveLength(1);
+		// Off again: the agent's own settings are all that is left.
+		expect(resolve(agent('me', 'Me'), [], [])).toBeUndefined();
+	});
+
+	it('lists an agent once when it is also hosted here, and honors a row that excludes it', () => {
+		const hosted = agent('row', 'Far', { liftedTo: { peer: 'desk', agentId: 'far', at: 1 } });
+		const ids = (me: PeerRosterInput) => resolve(me, [hosted], ['far'])?.map((p) => p.sessionId);
+		expect(ids(agent('me', 'Me', { allPeerAccess: RW }))).toEqual(['row']);
+		expect(ids(agent('me', 'Me', { peerAgents: [{ sessionId: 'row', ...NONE }] }))).toEqual([]);
+		expect(ids(agent('me', 'Me'))).toEqual(['far']);
+		// An agent is never its own peer, whichever side lists it.
+		expect(resolve(agent('far', 'Me'), [], ['far'])).toEqual([]);
+	});
+
+	it('lists an id that two computers share by computer, which is how it can be reached', () => {
+		const shared = ['Desk', 'Desk.local', '$(x)'].map((computer) => ({
+			...linked('far'),
+			computer,
+		}));
+		const roster = resolvePeerRosterForPrompt(
+			agent('me', 'Me'),
+			() => [],
+			() => [],
+			shared
+		);
+		expect(roster?.map((p) => p.sessionId).sort()).toEqual(['Desk.local:far', 'Desk:far', 'far']);
+	});
+
+	it('says where the agent runs, and how to delegate without a callback that cannot cross', () => {
+		const block = formatPeerAgentsForPrompt(resolve(agent('me', 'Me'), [], ['far'])!, {
+			agentId: 'me',
+		});
+		expect(block).toContain('| far (on Desk) | `far` | Consult + Delegate |');
+		expect(block).toContain('without `--notify-on-complete`');
+		expect(formatPeerAgentsForPrompt([peer('a', 'A', RW)])).not.toContain('cannot cross');
+	});
+});
+
 describe('resolvePeerRosterForPrompt', () => {
 	const fleet = [
 		agent('me', 'Me', { groupId: 'g1' }),

@@ -1317,6 +1317,8 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'federation paired': ['maestro-cli federation paired --json'],
 	'federation devices': ['maestro-cli federation devices --json'],
 	'federation network-access': ['maestro-cli federation network-access <device-id> off'],
+	'federation links': ['maestro-cli federation links --json'],
+	'federation link-agents': ['maestro-cli federation link-agents <computer-id> off'],
 	'federation unpair': ['maestro-cli federation unpair <station-id>'],
 	'federation providers': ['maestro-cli federation providers <peer>'],
 	'federation models': ['maestro-cli federation models <peer> claude-code'],
