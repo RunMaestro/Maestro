@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'path';
-import { walkLocalFileTree } from '../../../main/utils/file-tree-walk';
+import { readLocalFileTree, walkLocalFileTree } from '../../../main/utils/file-tree-walk';
 import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 
 vi.mock('fs/promises', () => ({
@@ -433,5 +433,119 @@ describe('walkLocalFileTree', () => {
 			expect(maestro?.children?.find((n) => n.name === 'zz-nested')?.children).toEqual([]);
 			expect(result.truncated).toBe(true);
 		});
+	});
+});
+
+describe('readLocalFileTree', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+	});
+
+	const baseTree = (): Record<string, FakeEntry[]> => ({
+		'/project': [
+			{ name: 'src', kind: 'dir' },
+			{ name: 'a.txt', kind: 'file' },
+		],
+		'/project/src': [{ name: 'b.ts', kind: 'file' }],
+	});
+
+	/** Digest of a directory map, read with the given options. */
+	const digestOf = async (dirs: Record<string, FakeEntry[]>, options = {}) => {
+		mockTree(dirs);
+		return (await readLocalFileTree('/project', { maxDepth: 5, ...options })).digest;
+	};
+
+	it('returns the walked tree and its digest when the caller holds none', async () => {
+		mockTree(baseTree());
+
+		const reply = await readLocalFileTree('/project', { maxDepth: 5 });
+
+		expect(reply).toEqual({
+			...(await walkLocalFileTree('/project', { maxDepth: 5 })),
+			digest: expect.any(String),
+		});
+	});
+
+	it('leaves the tree out when the caller already holds it', async () => {
+		const digest = await digestOf(baseTree());
+
+		const reply = await readLocalFileTree('/project', { maxDepth: 5, knownDigest: digest });
+
+		expect(reply).toEqual({
+			unchanged: true,
+			digest,
+			truncated: false,
+			filesFound: 2,
+			directoriesScanned: 2,
+		});
+	});
+
+	it('ignores the order readdir lists entries in', async () => {
+		const reversed = baseTree();
+		reversed['/project'].reverse();
+
+		expect(await digestOf(reversed)).toBe(await digestOf(baseTree()));
+	});
+
+	it('sends the new tree when an entry is added, removed, renamed or changes type', async () => {
+		const knownDigest = await digestOf(baseTree());
+		const edits: Array<(dirs: Record<string, FakeEntry[]>) => void> = [
+			(dirs) => dirs['/project/src'].push({ name: 'c.ts', kind: 'file' }),
+			(dirs) => dirs['/project/src'].pop(),
+			(dirs) => (dirs['/project/src'][0].name = 'renamed.ts'),
+			(dirs) => (dirs['/project'][1].kind = 'dir'),
+		];
+
+		for (const edit of edits) {
+			const dirs = baseTree();
+			edit(dirs);
+			mockTree(dirs);
+			const reply = await readLocalFileTree('/project', { maxDepth: 5, knownDigest });
+			expect(reply.unchanged).toBeUndefined();
+			expect(reply).toHaveProperty('tree');
+			expect(reply.digest).not.toBe(knownDigest);
+		}
+	});
+
+	it('tells a file inside a folder from the same file beside it', async () => {
+		const inside = await digestOf({
+			'/project': [{ name: 'src', kind: 'dir' }],
+			'/project/src': [{ name: 'z.ts', kind: 'file' }],
+		});
+		const beside = await digestOf({
+			'/project': [
+				{ name: 'src', kind: 'dir' },
+				{ name: 'z.ts', kind: 'file' },
+			],
+			'/project/src': [],
+		});
+
+		expect(inside).not.toBe(beside);
+	});
+
+	it('sends the new tree when the scan options change what is listed', async () => {
+		const knownDigest = await digestOf(baseTree(), { maxDepth: 1 });
+
+		for (const options of [
+			{ maxDepth: 1, expandedPaths: ['src'] },
+			{ maxDepth: 1, ignorePatterns: ['a.txt'] },
+			{ maxDepth: 5 },
+		]) {
+			const reply = await readLocalFileTree('/project', { ...options, knownDigest });
+			expect(reply).toHaveProperty('tree');
+		}
+	});
+
+	it('reports truncation for an unchanged tree', async () => {
+		const dirs: Record<string, FakeEntry[]> = { '/project': [{ name: 'a.txt', kind: 'file' }] };
+		const knownDigest = await digestOf(dirs, { maxEntries: 1 });
+
+		// The cap now drops this file, so the tree is the same but is no longer complete.
+		dirs['/project'].push({ name: 'b.txt', kind: 'file' });
+		mockTree(dirs);
+		const reply = await readLocalFileTree('/project', { maxDepth: 5, maxEntries: 1, knownDigest });
+
+		expect(reply).toMatchObject({ unchanged: true, truncated: true });
 	});
 });

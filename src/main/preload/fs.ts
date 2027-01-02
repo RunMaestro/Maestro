@@ -54,17 +54,21 @@ export interface LocalTreeScanOptions {
 	honorGitignore?: boolean;
 	/** Expanded folders (root-relative, `/`-joined) that are read past `maxDepth`. */
 	expandedPaths?: string[];
+	/** `digest` of the tree the caller already holds, from an earlier result. */
+	knownDigest?: string;
 }
 
 /**
- * Result of a single-round-trip local tree walk.
+ * Result of a single-round-trip local tree walk. `unchanged` means the tree still
+ * matches `knownDigest`, so it is left out and the caller keeps its own.
  */
-export interface LocalTreeScanResult {
-	tree: LocalTreeScanNode[];
+export type LocalTreeScanResult = {
+	/** Identifies the tree. Pass it back as `knownDigest` on the next scan. */
+	digest: string;
 	truncated: boolean;
 	filesFound: number;
 	directoriesScanned: number;
-}
+} & ({ unchanged?: false; tree: LocalTreeScanNode[] } | { unchanged: true });
 
 /** A node in a {@link LocalTreeScanResult}. */
 export interface LocalTreeScanNode {

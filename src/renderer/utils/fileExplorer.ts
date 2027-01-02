@@ -191,6 +191,8 @@ export interface FileTreeLoadResult {
 	truncated: boolean;
 	/** Total file entries observed during the scan (may exceed maxEntries by the last batch). */
 	filesFound: number;
+	/** Identifies `tree` for {@link LocalFileTreeOptions.known}. Local scans only. */
+	digest?: string;
 }
 
 /** Files that should always appear in the file tree regardless of ignore patterns */
@@ -207,6 +209,11 @@ export interface LocalFileTreeOptions {
 	 * so a folder the depth cap cut off shows its contents once it is opened.
 	 */
 	expandedPaths?: string[];
+	/**
+	 * A tree the caller already holds and the digest it was loaded with. When the
+	 * folder still matches, that same tree is returned and none is sent over IPC.
+	 */
+	known?: { tree: FileTreeNode[]; digest: string };
 }
 
 /** Find the node at a `/`-joined path relative to the tree root. */
@@ -306,12 +313,14 @@ export async function loadFileTree(
 	// a walk worth ~100ms of disk work stretched into minutes of spinner.
 	if (!isRemote) {
 		if (signal?.aborted) throw new FileTreeAbortError();
+		const known = localOptions?.known;
 		const result = await window.maestro.fs.readDirTree(dirPath, {
 			maxDepth,
 			maxEntries: Number.isFinite(maxEntries) ? maxEntries : undefined,
 			ignorePatterns: localOptions?.ignorePatterns,
 			honorGitignore: localOptions?.honorGitignore,
 			expandedPaths: localOptions?.expandedPaths,
+			knownDigest: known?.digest,
 		});
 		if (signal?.aborted) throw new FileTreeAbortError();
 		onProgress?.({
@@ -319,7 +328,10 @@ export async function loadFileTree(
 			filesFound: result.filesFound,
 			currentDirectory: dirPath,
 		});
-		return { tree: result.tree, truncated: result.truncated, filesFound: result.filesFound };
+		const { truncated, filesFound, digest } = result;
+		if (!result.unchanged) return { tree: result.tree, truncated, filesFound, digest };
+		if (!known) throw new Error('File tree reported as unchanged, but no known tree was sent');
+		return { tree: known.tree, truncated, filesFound, digest };
 	}
 
 	// Build effective ignore patterns

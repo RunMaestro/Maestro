@@ -21,6 +21,7 @@
  * ceiling so a runaway `.maestro` cannot flood the renderer (issue #2208).
  */
 
+import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import {
@@ -76,6 +77,17 @@ export interface LocalTreeScanResult {
 	/** Total directories read. */
 	directoriesScanned: number;
 }
+
+/** Options accepted by {@link readLocalFileTree}. */
+export interface ReadLocalFileTreeOptions extends WalkLocalFileTreeOptions {
+	/** Digest of the tree the caller already holds, from an earlier reply. */
+	knownDigest?: string;
+}
+
+/** Reply of {@link readLocalFileTree}. `tree` is absent when `unchanged` is true. */
+export type LocalTreeReply =
+	| (LocalTreeScanResult & { unchanged?: false; digest: string })
+	| (Omit<LocalTreeScanResult, 'tree'> & { unchanged: true; digest: string });
 
 interface WalkState {
 	ignorePatterns: string[];
@@ -139,6 +151,58 @@ export async function walkLocalFileTree(
 		filesFound: state.filesFound,
 		directoriesScanned: state.directoriesScanned,
 	};
+}
+
+/**
+ * {@link walkLocalFileTree} for a caller in another process: when the walked tree
+ * is the one the caller says it holds (`knownDigest`), the reply leaves it out.
+ *
+ * Copying the tree across IPC costs far more than hashing it. A 120,000-entry
+ * tree takes ~15ms to serialize here and ~25ms or more to rebuild in the
+ * renderer, on its main thread, against ~4ms to hash. The periodic refresh
+ * almost always finds nothing new.
+ */
+export async function readLocalFileTree(
+	rootPath: string,
+	options: ReadLocalFileTreeOptions
+): Promise<LocalTreeReply> {
+	const { knownDigest, ...walkOptions } = options;
+	const { tree, ...scan } = await walkLocalFileTree(rootPath, walkOptions);
+	const digest = digestLocalFileTree(tree);
+	if (digest === knownDigest) return { ...scan, unchanged: true, digest };
+	return { ...scan, tree, digest };
+}
+
+/** Characters buffered between hash updates, since one native call per node is slow. */
+const DIGEST_CHUNK_CHARS = 64 * 1024;
+
+/**
+ * Hash every name, type and nesting level of a tree, in order.
+ *
+ * It reads the finished tree and not the scan options, so ignore patterns, the
+ * depth and entry caps and the expanded folders are covered by what they changed.
+ * A name cannot contain NUL, so NUL ends each name, and a lone NUL ends a folder.
+ */
+function digestLocalFileTree(tree: LocalTreeNode[]): string {
+	const hash = createHash('sha256');
+	let buffer = '';
+	const visit = (nodes: LocalTreeNode[]): void => {
+		for (const node of nodes) {
+			if (node.type === 'folder') {
+				buffer += `D${node.name}\0`;
+				visit(node.children ?? []);
+				buffer += '\0';
+			} else {
+				buffer += `F${node.name}\0`;
+			}
+			if (buffer.length >= DIGEST_CHUNK_CHARS) {
+				hash.update(buffer);
+				buffer = '';
+			}
+		}
+	};
+	visit(tree);
+	return hash.update(buffer).digest('hex');
 }
 
 /**
