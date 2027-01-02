@@ -10,7 +10,6 @@ import {
 	validateAgentRunStrict,
 	validateAgentRunEventStrict,
 	validateAgentRunEvents,
-	validateAgentRunFile,
 	type AgentRun,
 	type AgentRunEvent,
 	type AgentRunStatus,
@@ -18,7 +17,6 @@ import {
 import {
 	validateCampaign,
 	validateCampaignStrict,
-	validateCampaignFile,
 	type Campaign,
 	type CampaignStatus,
 } from '../../shared/campaign';
@@ -48,15 +46,19 @@ const CAMPAIGNS_FILE = 'maestro-campaigns.json';
 // Evicted runs are moved to AGENT_RUNS_ARCHIVE_FILE, not deleted, and
 // readAgentRuns() merges the archive back in - so nothing disappears from the
 // dashboard, the hot write path just stops paying for the history.
-const AGENT_RUNS_MAX_TERMINAL = 2000;
+//
+// The cap is the size of every write: at 2,000 runs the live file was 10MB, and
+// one turn (spawn, session id, exit) wrote it three times.
+const AGENT_RUNS_MAX_TERMINAL = 500;
 // How far past the cap the live file may grow before it is trimmed back to it.
 // Every eviction re-reads and rewrites the whole archive, so evicting one run
 // at a time made a full store pay for that on each run that finished.
 const AGENT_RUNS_EVICTION_SLACK = 200;
 // The archive is bounded too, or it would simply become the unbounded file we
-// just fixed. Together these retain ~2x the live cap before the oldest runs
-// are finally dropped.
-const AGENT_RUNS_ARCHIVE_MAX = 2000;
+// just fixed. It holds most of the history because it is rewritten only once per
+// AGENT_RUNS_EVICTION_SLACK finished runs. Together the two files retain 4,000
+// finished runs before the oldest are finally dropped.
+const AGENT_RUNS_ARCHIVE_MAX = 3500;
 
 // Rotation bounds for the events JSONL. When either threshold is exceeded the
 // current log is archived to AGENT_RUN_EVENTS_ARCHIVE_FILE and a fresh file is
@@ -126,11 +128,108 @@ function readFileSignature(filePath: string): FileSignature {
 	return { ino: stats.ino, size: stats.size, mtimeNs: stats.mtimeNs };
 }
 
+/** The signature of a file, or undefined when there is no such file. */
+function readSignatureIfPresent(filePath: string): FileSignature | undefined {
+	try {
+		return readFileSignature(filePath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+		throw error;
+	}
+}
+
 function sameSignature(left: FileSignature, right: FileSignature): boolean {
 	return left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs;
 }
 
 const jsonDocumentCache = new Map<string, { signature: FileSignature; value: unknown }>();
+
+// --- Writes of other processes ----------------------------------------------
+//
+// The desktop app announces each of its own writes as it makes it, and watches
+// the files for the writes of maestro-cli. The OS reports both the same way, so
+// the store is what tells them apart: it knows the signature each of its own
+// writes left behind.
+//
+// Comparing signatures only when the watcher fires is not enough. The app may
+// write on top of a CLI write before then, and the file would look like the
+// app's own. But every write here reads the file first, under the lock, so the
+// read path sees each foreign version and notes it.
+
+/** What other processes wrote since the last {@link ForeignWriteTracker.take}. */
+export interface ForeignWrites {
+	runsChanged: boolean;
+	events: AgentRunEvent[];
+}
+
+export interface ForeignWriteTracker {
+	/** The foreign writes not taken yet. Costs two stats when there are none. */
+	take: () => ForeignWrites;
+}
+
+interface ForeignWriteState {
+	/** The live runs file as this process last knew it; undefined when absent. */
+	runsSignature: FileSignature | undefined;
+	/** The events log as this process last knew it, its own appends included. */
+	knownEvents: AgentRunEvent[];
+	pending: ForeignWrites;
+}
+
+/** Undefined until someone tracks, so a CLI process keeps no such record. */
+let foreignWrites: ForeignWriteState | undefined;
+
+/** Note the live runs file as just seen on disk. */
+function noteRunsFileSeen(signature: FileSignature | undefined): void {
+	if (!foreignWrites) return;
+	const known = foreignWrites.runsSignature;
+	const unchanged = known && signature ? sameSignature(known, signature) : known === signature;
+	if (unchanged) return;
+	foreignWrites.runsSignature = signature;
+	foreignWrites.pending.runsChanged = true;
+}
+
+/** Note the events log as just parsed from disk. */
+function noteEventsSeen(events: AgentRunEvent[]): void {
+	if (!foreignWrites) return;
+	const knownIds = new Set(foreignWrites.knownEvents.map((event) => event.id));
+	foreignWrites.knownEvents = events;
+	for (const event of events) {
+		if (knownIds.has(event.id)) continue;
+		knownIds.add(event.id);
+		foreignWrites.pending.events.push(event);
+	}
+}
+
+/**
+ * Start telling the writes of other processes apart from this one's. What is on
+ * disk now is the baseline. One tracker at a time: a new one replaces the last.
+ * Never throws: a file that cannot be read yet leaves an empty baseline, so its
+ * content is reported once it can be read, and not lost.
+ */
+export function trackForeignWrites(): ForeignWriteTracker {
+	const state: ForeignWriteState = {
+		runsSignature: undefined,
+		knownEvents: [],
+		pending: { runsChanged: false, events: [] },
+	};
+	foreignWrites = undefined;
+	try {
+		state.runsSignature = readSignatureIfPresent(getStorePath(AGENT_RUNS_FILE));
+		state.knownEvents = readEventLog()?.events ?? [];
+	} catch {
+		// See above: take() reads again, and its caller gets the error.
+	}
+	foreignWrites = state;
+	return {
+		take: () => {
+			noteRunsFileSeen(readSignatureIfPresent(getStorePath(AGENT_RUNS_FILE)));
+			readEventLog();
+			const taken = state.pending;
+			state.pending = { runsChanged: false, events: [] };
+			return taken;
+		},
+	};
+}
 
 /**
  * Runs entries known to be exactly what JSON.parse would produce for their
@@ -193,6 +292,7 @@ function readJsonFile(filename: string): unknown {
 	const value = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
 	rememberNormalizedRunEntries(value);
 	jsonDocumentCache.set(filePath, { signature, value });
+	if (filename === AGENT_RUNS_FILE) noteRunsFileSeen(signature);
 	return value;
 }
 
@@ -213,7 +313,9 @@ function atomicWriteJson(filename: string, value: unknown): void {
 	if (cached) {
 		// Every writer holds the store lock, so nothing else can replace the file
 		// between the rename and this stat.
-		jsonDocumentCache.set(filePath, { signature: readFileSignature(filePath), value });
+		const signature = readFileSignature(filePath);
+		jsonDocumentCache.set(filePath, { signature, value });
+		if (foreignWrites && filename === AGENT_RUNS_FILE) foreignWrites.runsSignature = signature;
 	}
 }
 
@@ -294,22 +396,27 @@ function readSnapshotForWrite<T>(
 	return { entries: rawEntries, validatedEntries };
 }
 
+/** The valid entries of a snapshot; invalid ones are left out. */
 function readSnapshot<T>(
 	filename: string,
-	readWrapped: (raw: unknown) => T[],
+	wrappedKey: string,
 	validateEntry: (raw: unknown) => T | null
 ): T[] {
-	const parsed = readJsonValue(filename);
-	if (parsed === undefined) {
-		return [];
-	}
-	if (Array.isArray(parsed)) {
-		return parsed.flatMap((entry) => {
-			const validated = validateEntry(entry);
-			return validated ? [validated] : [];
-		});
-	}
-	return readWrapped(parsed);
+	return readRawEntries(filename, wrappedKey).flatMap((entry) => {
+		const validated = validateMemoized(validateEntry, entry);
+		return validated ? [validated] : [];
+	});
+}
+
+// The runs these return are SHARED with later reads, like everything cached
+// above: copy a run to change it.
+
+function readLiveRuns(): AgentRun[] {
+	return readSnapshot(AGENT_RUNS_FILE, 'runs', validateAgentRun);
+}
+
+function readArchivedRuns(): AgentRun[] {
+	return readSnapshot(AGENT_RUNS_ARCHIVE_FILE, 'runs', validateAgentRun);
 }
 
 function assertAgentRun(run: AgentRun): AgentRun {
@@ -440,15 +547,15 @@ function partitionRunsForRetention(entries: unknown[]): { kept: unknown[]; archi
 
 /** Raw entries currently in the runs archive, or [] when there is no archive. */
 function readRunsArchiveEntries(): unknown[] {
-	return readRawRunsEntries(AGENT_RUNS_ARCHIVE_FILE);
+	return readRawEntries(AGENT_RUNS_ARCHIVE_FILE, 'runs');
 }
 
-/** Raw entries of a runs file, or [] when it is absent or not JSON. */
-function readRawRunsEntries(filename: string): unknown[] {
+/** Raw entries of a store file, or [] when it is absent or not JSON. */
+function readRawEntries(filename: string, wrappedKey: string): unknown[] {
 	const parsed = readJsonValue(filename);
-	if (parsed === undefined) return [];
 	if (Array.isArray(parsed)) return parsed;
-	return isRecord(parsed) && Array.isArray(parsed.runs) ? parsed.runs : [];
+	const wrapped = isRecord(parsed) ? parsed[wrappedKey] : undefined;
+	return Array.isArray(wrapped) ? wrapped : [];
 }
 
 /** Raw run id, or undefined when the entry is malformed. */
@@ -513,7 +620,7 @@ export interface AgentRunLedgerCompaction {
 
 /** Bound the live file's entries; returns how many were rewritten. */
 function compactLiveRuns(): number {
-	const live = readRawRunsEntries(AGENT_RUNS_FILE);
+	const live = readRawEntries(AGENT_RUNS_FILE, 'runs');
 	const oversized = live.filter((entry) => boundAgentRunEntry(entry) !== entry).length;
 	if (oversized > 0) writeRunsSnapshot(live);
 	return oversized;
@@ -571,16 +678,8 @@ export function compactAgentRunLedger(): AgentRunLedgerCompaction {
  * The write path reads the live file only, so the merge is never on a hot path.
  */
 export function readAgentRuns(): AgentRun[] {
-	const live = readSnapshot(
-		AGENT_RUNS_FILE,
-		(raw) => validateAgentRunFile(raw).runs,
-		validateAgentRun
-	);
-	const archived = readSnapshot(
-		AGENT_RUNS_ARCHIVE_FILE,
-		(raw) => validateAgentRunFile(raw).runs,
-		validateAgentRun
-	);
+	const live = readLiveRuns();
+	const archived = readArchivedRuns();
 	if (archived.length === 0) return live;
 
 	// The live file wins on id collision: an archived run that was later
@@ -602,11 +701,7 @@ export function upsertAgentRun(
 				existingIndex === -1 ? undefined : snapshot.validatedEntries[existingIndex];
 			const existingArchived =
 				existingLive === undefined
-					? readSnapshot(
-							AGENT_RUNS_ARCHIVE_FILE,
-							(raw) => validateAgentRunFile(raw).runs,
-							validateAgentRun
-						).find((entry) => entry.id === validated.id)
+					? readArchivedRuns().find((entry) => entry.id === validated.id)
 					: undefined;
 			if (
 				isPianolaManagedRun(validated) ||
@@ -653,11 +748,7 @@ export function updateAgentRun(
 			writeRunsSnapshot(nextRuns);
 			return updated;
 		}
-		const archived = readSnapshot(
-			AGENT_RUNS_ARCHIVE_FILE,
-			(raw) => validateAgentRunFile(raw).runs,
-			validateAgentRun
-		).find((entry) => entry.id === runId);
+		const archived = readArchivedRuns().find((entry) => entry.id === runId);
 		if (!archived) return undefined;
 		const updated = assertAgentRun(updater(archived));
 		writeRunsSnapshot([...snapshot.entries, updated]);
@@ -666,7 +757,10 @@ export function updateAgentRun(
 }
 
 export function getAgentRun(runId: string): AgentRun | undefined {
-	return readAgentRuns().find((run) => run.id === runId);
+	// The live file wins, as in readAgentRuns, and mostly has the run: the
+	// archive is read only when it does not.
+	const isWanted = (run: AgentRun): boolean => run.id === runId;
+	return readLiveRuns().find(isWanted) ?? readArchivedRuns().find(isWanted);
 }
 
 const NON_TERMINAL_STATUSES: readonly AgentRunStatus[] = [
@@ -681,11 +775,9 @@ export function findActiveRunBySession(sessionId: string): AgentRun | undefined 
 	// Live file only: retention never evicts a non-terminal run, so an active
 	// run is by definition not in the archive. Reading it here would be pure
 	// waste on a lookup that runs whenever work is dispatched to an agent.
-	return readSnapshot(
-		AGENT_RUNS_FILE,
-		(raw) => validateAgentRunFile(raw).runs,
-		validateAgentRun
-	).find((run) => run.sessionId === sessionId && NON_TERMINAL_STATUSES.includes(run.status));
+	return readLiveRuns().find(
+		(run) => run.sessionId === sessionId && NON_TERMINAL_STATUSES.includes(run.status)
+	);
 }
 
 export function listAgentRuns(options: ListAgentRunsOptions = {}): AgentRun[] {
@@ -716,22 +808,17 @@ export function appendAgentRunEvent(
 		const existingIndex = snapshot.validatedEntries.findIndex(
 			(entry) => entry.id === validated.runId
 		);
-		const existingRun = existingIndex === -1 ? undefined : snapshot.validatedEntries[existingIndex];
+		// An event on an archived run moves it back to the live file, as
+		// updateAgentRun does; otherwise its new status would be lost.
+		const existingRun =
+			existingIndex === -1
+				? readArchivedRuns().find((entry) => entry.id === validated.runId)
+				: snapshot.validatedEntries[existingIndex];
 		if (options?.rejectPianolaManaged) {
-			const existingArchived =
-				existingRun === undefined
-					? readSnapshot(
-							AGENT_RUNS_ARCHIVE_FILE,
-							(raw) => validateAgentRunFile(raw).runs,
-							validateAgentRun
-						).find((entry) => entry.id === validated.runId)
-					: undefined;
 			if (
 				isPianolaManagedRun({ id: validated.runId }) ||
 				isPianolaManagedRun(existingRun) ||
-				hasUntrustedReviewedCommit(existingRun) ||
-				isPianolaManagedRun(existingArchived) ||
-				hasUntrustedReviewedCommit(existingArchived)
+				hasUntrustedReviewedCommit(existingRun)
 			) {
 				throw new Error(
 					'Pianola acceptance runs are written exclusively by the orchestrator; workers cannot append events or change acceptance status.'
@@ -758,17 +845,18 @@ export function appendAgentRunEvent(
 			existingRun.updatedAt === stamped.timestamp &&
 			nextStatus === existingRun.status;
 		if (existingRun !== undefined && !runUnchanged) {
-			const nextRuns = snapshot.entries.map((entry, index) =>
-				index === existingIndex
-					? {
-							...(isRecord(entry) ? entry : {}),
-							...existingRun,
-							updatedAt: stamped.timestamp,
-							...(nextStatus ? { status: nextStatus } : {}),
-						}
-					: entry
+			const updated = {
+				...existingRun,
+				updatedAt: stamped.timestamp,
+				...(nextStatus ? { status: nextStatus } : {}),
+			};
+			writeRunsSnapshot(
+				existingIndex === -1
+					? [...snapshot.entries, updated]
+					: snapshot.entries.map((entry, index) =>
+							index === existingIndex ? { ...(isRecord(entry) ? entry : {}), ...updated } : entry
+						)
 			);
-			writeRunsSnapshot(nextRuns);
 		}
 		const line = `${JSON.stringify(stamped)}\n`;
 		const eventsPath = getStorePath(AGENT_RUN_EVENTS_FILE);
@@ -825,14 +913,15 @@ function readEventLog(): EventLogSnapshot | undefined {
 		events: validateAgentRunEvents(content.split(/\r?\n/)),
 	};
 	eventLogCache.set(filePath, snapshot);
+	noteEventsSeen(snapshot.events);
 	return snapshot;
 }
 
 /**
  * Fold this process's own append into the cached log instead of re-reading the
- * whole file. Only when the cache described the file right before the append
- * (`before`) and the file grew by exactly `line`; anything else drops the
- * cache so the next read parses the file.
+ * whole file. Only when `before` described the file right before the append
+ * (undefined: there was none) and the file grew by exactly `line`; anything else
+ * drops the cache so the next read parses the file.
  */
 function recordEventLogAppend(
 	filePath: string,
@@ -848,22 +937,23 @@ function recordEventLogAppend(
 		return;
 	}
 	if (
-		!before ||
 		eventLogCache.get(filePath) !== before ||
-		signature.ino !== before.signature.ino ||
-		signature.size !== before.signature.size + BigInt(lineBytes)
+		(before && signature.ino !== before.signature.ino) ||
+		signature.size !== (before?.signature.size ?? 0n) + BigInt(lineBytes)
 	) {
 		eventLogCache.delete(filePath);
 		return;
 	}
+	// Re-validated from the written line so the entry is exactly what a re-read
+	// of the file would produce.
+	const events = [...(before?.events ?? []), ...validateAgentRunEvents([line])];
 	eventLogCache.set(filePath, {
 		signature,
-		lineCount: before.lineCount + 1,
-		byteLength: before.byteLength + lineBytes,
-		// Re-validated from the written line so the entry is exactly what a
-		// re-read of the file would produce.
-		events: [...before.events, ...validateAgentRunEvents([line])],
+		lineCount: (before?.lineCount ?? 0) + 1,
+		byteLength: (before?.byteLength ?? 0) + lineBytes,
+		events,
 	});
+	if (foreignWrites) foreignWrites.knownEvents = events;
 }
 
 export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
@@ -922,12 +1012,7 @@ export function readPianolaCampaigns(): Campaign[] {
 }
 
 export function readCampaigns(): Campaign[] {
-	const nativeCampaigns = readSnapshot(
-		CAMPAIGNS_FILE,
-		(raw) =>
-			validateCampaignFile(raw).campaigns.filter((campaign) => !campaign.id.startsWith('pianola:')),
-		validateNativeCampaign
-	);
+	const nativeCampaigns = readSnapshot(CAMPAIGNS_FILE, 'campaigns', validateNativeCampaign);
 	const nativeIds = new Set(nativeCampaigns.map((campaign) => campaign.id));
 	const pianolaCampaigns = readPianolaCampaigns().filter((campaign) => !nativeIds.has(campaign.id));
 	return [...nativeCampaigns, ...pianolaCampaigns];

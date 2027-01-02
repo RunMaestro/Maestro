@@ -1,11 +1,15 @@
 /**
  * Store-file watcher for CLI-origin writes (F3 / ISC-3.1).
  *
- * Capture and the IPC handlers broadcast their own writes, but a CLI process
+ * Every writer in the app broadcasts its own writes, but a CLI process
  * (`pianola orchestrate`, `send`, batch) writes the store files directly. When
  * the app is running, this watches the runs JSON and events JSONL and, on a
  * debounced change, re-reads and broadcasts so the dashboard reflects
  * CLI-origin writes too. Debounced so a burst of CLI writes is one refresh.
+ *
+ * The OS reports the app's own writes as well, several per turn. The store tells
+ * the two apart (`trackForeignWrites`), and a change that was only the app's own
+ * costs two stats: no read, no second broadcast.
  *
  * Best-effort: a watch error is logged and swallowed; it never affects the app.
  */
@@ -13,7 +17,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getConfigDirectory } from '../../cli/services/storage';
-import { readAgentRuns, readAgentRunEvents } from '../../cli/services/agent-run-store';
+import { readAgentRuns, trackForeignWrites } from '../../cli/services/agent-run-store';
 import type { AgentRun } from '../../shared/agent-run';
 import { broadcastRunUpdated, broadcastEventAppended } from './broadcast';
 import { logger } from '../utils/logger';
@@ -29,7 +33,8 @@ export interface StoreWatcherHandle {
 
 export interface StoreWatcherOptions {
 	/**
-	 * Called once when the watcher starts, and after each debounced change.
+	 * Called once when the watcher starts, and after each debounced change that
+	 * another process made to the runs. The app's own writes do not call it.
 	 * `readRuns` gives the runs in the ledger: after a change, the list the
 	 * watcher just read; at the start, a read that is made only if it is
 	 * called. So a listener with nothing to do costs no read of the file, and
@@ -49,24 +54,23 @@ export function startAgentRunStoreWatcher(options: StoreWatcherOptions = {}): St
 		}
 	};
 	let timer: ReturnType<typeof setTimeout> | null = null;
-	let lastEventCount = safeEventCount();
+	const foreignWrites = trackForeignWrites();
 
 	const flush = (): void => {
 		timer = null;
 		try {
-			// Broadcast the most-recently-updated run so the renderer coalesces a
-			// refresh; the hook debounces and re-lists, so one signal is enough.
-			const runs = readAgentRuns();
-			if (runs.length > 0) {
-				const newest = runs.reduce((a, b) => (a.updatedAt >= b.updatedAt ? a : b));
-				broadcastRunUpdated(newest);
+			const { runsChanged, events } = foreignWrites.take();
+			if (runsChanged) {
+				// Broadcast the most-recently-updated run so the renderer coalesces a
+				// refresh; the hook debounces and re-lists, so one signal is enough.
+				const runs = readAgentRuns();
+				if (runs.length > 0) {
+					const newest = runs.reduce((a, b) => (a.updatedAt >= b.updatedAt ? a : b));
+					broadcastRunUpdated(newest);
+				}
+				notifyRunsChanged(() => runs);
 			}
-			notifyRunsChanged(() => runs);
-			const events = readAgentRunEvents();
-			if (events.length > lastEventCount) {
-				for (const event of events.slice(lastEventCount)) broadcastEventAppended(event);
-			}
-			lastEventCount = events.length;
+			for (const event of events) broadcastEventAppended(event);
 		} catch (error) {
 			logger.warn('store watch flush failed', LOG_CONTEXT, { error: String(error) });
 		}
@@ -117,12 +121,4 @@ export function startAgentRunStoreWatcher(options: StoreWatcherOptions = {}): St
 			}
 		},
 	};
-}
-
-function safeEventCount(): number {
-	try {
-		return readAgentRunEvents().length;
-	} catch {
-		return 0;
-	}
 }
