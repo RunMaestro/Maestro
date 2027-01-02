@@ -13,6 +13,7 @@ import {
 	readAgentRuns,
 	readCampaigns,
 	readPianolaCampaigns,
+	trackForeignWrites,
 	updateAgentRun,
 	upsertAgentRun,
 	upsertCampaign,
@@ -29,6 +30,9 @@ const mockFs = vi.hoisted(() => ({
 }));
 
 vi.mock('fs', () => ({
+	rmSync: vi.fn((filePath: string) => {
+		mockFs.files.delete(String(filePath));
+	}),
 	existsSync: vi.fn((filePath: string) => {
 		const key = String(filePath);
 		return mockFs.files.has(key) || mockFs.dirs.has(key);
@@ -558,63 +562,63 @@ describe('agent-run-store', () => {
 		};
 
 		it('leaves the live file untouched until it passes the cap by the slack', () => {
-			seedAndFlush(terminalRuns(2200));
+			seedAndFlush(terminalRuns(700));
 
-			expect(idsIn(runsPath)).toHaveLength(2200);
+			expect(idsIn(runsPath)).toHaveLength(700);
 			expect(mockFs.files.has(archivePath)).toBe(false);
 		});
 
 		// Each eviction rewrites the whole archive, so a full store must not evict
 		// on every run that finishes.
 		it('evicts in one batch, then leaves the archive alone for the next runs', () => {
-			seedAndFlush(terminalRuns(2200));
+			seedAndFlush(terminalRuns(700));
 			const finish = (index: number) => upsertAgentRun(terminalRuns(1, index)[0]);
 			const archiveWrites = () =>
 				vi.mocked(fs.renameSync).mock.calls.filter(([, target]) => String(target) === archivePath)
 					.length;
 			vi.mocked(fs.renameSync).mockClear();
 
-			finish(2200);
-			expect(idsIn(runsPath)).toHaveLength(2000);
+			finish(700);
+			expect(idsIn(runsPath)).toHaveLength(500);
 			expect(idsIn(archivePath)).toHaveLength(201);
 			expect(archiveWrites()).toBe(1);
 
-			for (let index = 2201; index < 2211; index += 1) finish(index);
-			expect(idsIn(runsPath)).toHaveLength(2010);
+			for (let index = 701; index < 711; index += 1) finish(index);
+			expect(idsIn(runsPath)).toHaveLength(510);
 			expect(archiveWrites()).toBe(1);
-			expect(readAgentRuns()).toHaveLength(2211);
+			expect(readAgentRuns()).toHaveLength(711);
 		});
 
 		it('writes evicted runs to the archive before the live file drops them', () => {
 			vi.mocked(fs.renameSync).mockClear();
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 
 			const targets = vi.mocked(fs.renameSync).mock.calls.map(([, target]) => String(target));
 			expect(targets).toEqual([archivePath, runsPath]);
 		});
 
 		it('evicts the oldest terminal runs past the cap into the archive', () => {
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 
 			const live = idsIn(runsPath);
 			const archived = idsIn(archivePath);
-			expect(live).toHaveLength(2000);
+			expect(live).toHaveLength(500);
 			expect(archived).toHaveLength(250);
-			// The 250 oldest went to the archive; the newest 2000 stayed live.
+			// The 250 oldest went to the archive; the newest 500 stayed live.
 			expect(archived).toEqual(
 				terminalRuns(250)
 					.map((entry) => entry.id)
 					.reverse()
 			);
 			expect(live).not.toContain('run-0000');
-			expect(live).toContain('run-2249');
+			expect(live).toContain('run-0749');
 		});
 
 		it('still returns evicted runs from readAgentRuns, so history is not lost', () => {
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 
 			const all = readAgentRuns().map((entry) => entry.id);
-			expect(all).toHaveLength(2250);
+			expect(all).toHaveLength(750);
 			expect(all).toContain('run-0000');
 			expect(getAgentRun('run-0000')?.status).toBe('completed');
 		});
@@ -626,22 +630,23 @@ describe('agent-run-store', () => {
 				createdAt: 0,
 				updatedAt: 0,
 			});
-			seedAndFlush([ancientLive, ...terminalRuns(2250)]);
+			seedAndFlush([ancientLive, ...terminalRuns(750)]);
 
 			expect(idsIn(runsPath)).toContain('run-live');
 			expect(idsIn(archivePath)).not.toContain('run-live');
 		});
 
 		it('bounds the archive itself rather than growing a second unbounded file', () => {
-			// Two evictions of 1500 each: the archive must cap at 2000, not reach 3000.
-			seedAndFlush(terminalRuns(3500));
-			seedAndFlush(terminalRuns(3500, 10000));
+			// Two evictions of 2500 each: the archive must cap at 3500, not reach 5000.
+			seedAndFlush(terminalRuns(3000));
+			seedAndFlush(terminalRuns(3000, 10000));
 
-			expect(idsIn(archivePath).length).toBeLessThanOrEqual(2000);
+			expect(idsIn(archivePath)).toHaveLength(3500);
+			expect(readAgentRuns()).toHaveLength(4000);
 		});
 
 		it('prefers the live copy when a run also exists in the archive', () => {
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 			// Reopen the oldest archived run; the upsert puts it back in the live file.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 99999 }));
 
@@ -651,11 +656,11 @@ describe('agent-run-store', () => {
 		});
 
 		it('applies the bound on the upsert path, not just explicit writes', () => {
-			mockFs.files.set(runsPath, JSON.stringify({ runs: terminalRuns(2250) }));
+			mockFs.files.set(runsPath, JSON.stringify({ runs: terminalRuns(750) }));
 
 			upsertAgentRun(run({ id: 'run-new', status: 'running', createdAt: 5, updatedAt: 99999 }));
 
-			expect(idsIn(runsPath)).toHaveLength(2001);
+			expect(idsIn(runsPath)).toHaveLength(501);
 			expect(idsIn(archivePath)).toHaveLength(250);
 		});
 
@@ -664,14 +669,14 @@ describe('agent-run-store', () => {
 		// in the archive, and the live-wins dedupe in readAgentRuns cannot see an
 		// archive-vs-archive collision - so the archive has to dedupe itself.
 		it('never lists a run twice after it is archived, reopened, and archived again', () => {
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 			expect(idsIn(archivePath)).toContain('run-0000');
 
 			// Reopen the archived run, then complete it and push it back out.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
 			seedAndFlush([
 				run({ id: 'run-0000', status: 'completed', createdAt: 1, updatedAt: 60_000 }),
-				...terminalRuns(2250, 100_000),
+				...terminalRuns(750, 100_000),
 			]);
 
 			const ids = readAgentRuns().map((entry) => entry.id);
@@ -680,11 +685,11 @@ describe('agent-run-store', () => {
 		});
 
 		it('keeps the newest copy when the archive dedupes a run', () => {
-			seedAndFlush(terminalRuns(2250));
+			seedAndFlush(terminalRuns(750));
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
 			seedAndFlush([
 				run({ id: 'run-0000', status: 'discarded', createdAt: 1, updatedAt: 60_000 }),
-				...terminalRuns(2250, 100_000),
+				...terminalRuns(750, 100_000),
 			]);
 
 			expect(getAgentRun('run-0000')?.status).toBe('discarded');
@@ -696,7 +701,7 @@ describe('agent-run-store', () => {
 		it('finds an active run without reading the archive at all', () => {
 			seedAndFlush([
 				run({ id: 'run-live', sessionId: 'agent-1', status: 'running', updatedAt: 10 }),
-				...terminalRuns(2250),
+				...terminalRuns(750),
 			]);
 			expect(mockFs.files.has(archivePath)).toBe(true);
 			vi.mocked(fs.readFileSync).mockClear();
@@ -713,6 +718,68 @@ describe('agent-run-store', () => {
 			expect(touched).toContain(runsPath);
 			expect(touched).not.toContain(archivePath);
 		});
+
+		it('looks a run up in the live file first, and in the archive only when it is not there', () => {
+			seedAndFlush(terminalRuns(750));
+			vi.mocked(fs.statSync).mockClear();
+			const archiveLookups = () =>
+				vi.mocked(fs.statSync).mock.calls.filter(([target]) => String(target) === archivePath)
+					.length;
+
+			expect(getAgentRun('run-0749')?.id).toBe('run-0749');
+			expect(archiveLookups()).toBe(0);
+			expect(getAgentRun('run-0000')?.id).toBe('run-0000');
+			expect(archiveLookups()).toBe(1);
+		});
+
+		// A run that finished a few hundred runs ago is still one a person can act
+		// on, so moving it out of the live file must not freeze it.
+		it.each([
+			[
+				'an update',
+				() => updateAgentRun('run-0000', (run) => ({ ...run, status: 'merged', updatedAt: 9000 })),
+			],
+			[
+				'an event',
+				() => appendAgentRunEvent(event({ runId: 'run-0000', status: 'merged', timestamp: 9000 })),
+			],
+		])('applies %s to an archived run and keeps its future fields', (_name, change) => {
+			const [oldest, ...rest] = terminalRuns(750);
+			seedAndFlush([{ ...oldest, futureField: 'keep-me' } as AgentRun, ...rest]);
+			expect(idsIn(runsPath)).not.toContain('run-0000');
+
+			change();
+
+			expect(idsIn(runsPath)).toContain('run-0000');
+			expect(readAgentRuns()).toHaveLength(750);
+			expect(getAgentRun('run-0000')).toMatchObject({ status: 'merged', updatedAt: 9000 });
+			const stored = JSON.parse(mockFs.files.get(runsPath) ?? '{}').runs as AgentRun[];
+			expect(stored.find((entry) => entry.id === 'run-0000')).toMatchObject({
+				futureField: 'keep-me',
+			});
+		});
+
+		// Writes validate the live file strictly, reads of the archive do not.
+		it('does not carry a malformed archived field into the live file', () => {
+			mockFs.files.set(archivePath, JSON.stringify({ runs: [{ ...run(), branch: 42 }] }));
+
+			appendAgentRunEvent(event({ status: 'completed' }));
+
+			expect(getAgentRun('run-1')?.status).toBe('completed');
+			expect(() => upsertAgentRun(run({ id: 'run-2' }))).not.toThrow();
+		});
+
+		it('keeps an archived Pianola run closed to events from a worker', () => {
+			const [oldest, ...rest] = terminalRuns(750);
+			seedAndFlush([{ ...oldest, metadata: { reviewedCommit: 'b'.repeat(40) } }, ...rest]);
+
+			expect(() =>
+				appendAgentRunEvent(event({ runId: 'run-0000', status: 'failed' }), {
+					rejectPianolaManaged: true,
+				})
+			).toThrow(/Pianola acceptance runs/i);
+			expect(getAgentRun('run-0000')?.status).toBe('completed');
+		});
 	});
 
 	// The runs ledger is rewritten on every agent spawn and exit, on the Electron
@@ -728,6 +795,19 @@ describe('agent-run-store', () => {
 
 			const reads = vi.mocked(fs.readFileSync).mock.calls.map(([target]) => String(target));
 			expect(reads).not.toContain(runsPath);
+		});
+
+		it('validates an unchanged run once, however often it is read', () => {
+			mockFs.files.set(runsPath, JSON.stringify({ runs: [run({ id: 'run-a', sessionId: 's' })] }));
+			const first = getAgentRun('run-a');
+
+			// Validation builds a new object, so the same object means it did not run.
+			expect(getAgentRun('run-a')).toBe(first);
+			expect(readAgentRuns()[0]).toBe(first);
+			expect(findActiveRunBySession('s')).toBe(first);
+
+			upsertAgentRun(run({ id: 'run-b' }));
+			expect(getAgentRun('run-a')).toBe(first);
 		});
 
 		it('picks up a write made by another process', () => {
@@ -807,6 +887,84 @@ describe('agent-run-store', () => {
 				'event-cli',
 				'event-4',
 			]);
+		});
+	});
+
+	// The app watches the store files, and the OS reports its own writes along
+	// with those of maestro-cli. Only the second kind may reach the watcher.
+	describe('foreign write tracking', () => {
+		const NOTHING = { runsChanged: false, events: [] };
+		const cliWritesRuns = (...runs: AgentRun[]): void => {
+			mockFs.files.set(runsPath, JSON.stringify({ runs }));
+		};
+		const cliAppendsEvent = (overrides: Partial<AgentRunEvent>): void => {
+			const log = mockFs.files.get(eventsPath) ?? '';
+			mockFs.files.set(eventsPath, `${log}${JSON.stringify(event(overrides))}\n`);
+		};
+
+		it('takes what is on disk as the baseline', () => {
+			cliWritesRuns(run({ id: 'run-old' }));
+			cliAppendsEvent({ id: 'event-old' });
+
+			const tracker = trackForeignWrites();
+			readAgentRuns();
+
+			expect(tracker.take()).toEqual(NOTHING);
+		});
+
+		it('reports none of the writes this process makes, and reads no file to say so', () => {
+			const tracker = trackForeignWrites();
+			upsertAgentRun(run({ status: 'running' }));
+			appendAgentRunEvent(event({ id: 'event-1' }));
+			appendAgentRunEvent(event({ id: 'event-2', status: 'completed', timestamp: 300 }));
+			updateAgentRun('run-1', (current) => ({ ...current, branch: 'main' }));
+			vi.mocked(fs.readFileSync).mockClear();
+
+			expect(tracker.take()).toEqual(NOTHING);
+			expect(fs.readFileSync).not.toHaveBeenCalled();
+		});
+
+		it('reports each write of another process once', () => {
+			const tracker = trackForeignWrites();
+			cliWritesRuns(run({ id: 'run-cli' }));
+			expect(tracker.take()).toEqual({ runsChanged: true, events: [] });
+
+			cliAppendsEvent({ id: 'event-cli', runId: 'run-cli' });
+			const { runsChanged, events } = tracker.take();
+			expect(runsChanged).toBe(false);
+			expect(events.map((entry) => entry.id)).toEqual(['event-cli']);
+
+			expect(tracker.take()).toEqual(NOTHING);
+		});
+
+		// The app can write between the CLI's write and the debounced check. The
+		// file then carries the app's own signature, and the CLI's run is in it.
+		it('still reports a foreign write that this process has written on top of', () => {
+			upsertAgentRun(run({ id: 'run-app' }));
+			const tracker = trackForeignWrites();
+
+			cliWritesRuns(run({ id: 'run-app' }), run({ id: 'run-cli' }));
+			cliAppendsEvent({ id: 'event-cli', runId: 'run-cli' });
+			upsertAgentRun(run({ id: 'run-app', status: 'running' }));
+			appendAgentRunEvent(event({ id: 'event-app', runId: 'run-app' }));
+
+			const { runsChanged, events } = tracker.take();
+			expect(runsChanged).toBe(true);
+			expect(events.map((entry) => entry.id)).toEqual(['event-cli']);
+			expect(tracker.take()).toEqual(NOTHING);
+		});
+
+		it('does not take its own event for a foreign one after it rotates the log', () => {
+			const full = Array.from({ length: 5000 }, (_, index) =>
+				JSON.stringify(event({ id: `event-old-${index}`, seq: index + 1 }))
+			);
+			mockFs.files.set(eventsPath, `${full.join('\n')}\n`);
+			const tracker = trackForeignWrites();
+
+			appendAgentRunEvent(event({ id: 'event-new' }));
+
+			expect(readAgentRunEvents().map((entry) => entry.id)).toEqual(['event-new']);
+			expect(tracker.take()).toEqual(NOTHING);
 		});
 	});
 

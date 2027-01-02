@@ -1,10 +1,10 @@
 /**
  * Tests for main/agent-run/store-watcher.ts: the `onRunsChanged` listener.
  *
- * The watcher reads the run ledger on every change to broadcast it. A second
- * reader of the ledger gets the runs from the watcher, so that the file is
- * read once per change, and not at all at start by a listener that has
- * nothing to do.
+ * The watcher reads the run ledger on every change that another process made, to
+ * broadcast it. A second reader of the ledger gets the runs from the watcher, so
+ * that the file is read once per change, and not at all at start by a listener
+ * that has nothing to do. A change the app made itself is not read at all.
  *
  * `fs.watch` is stood in for, and the debounce runs on fake timers. A real
  * watch delivers its event whenever the OS gets to it, which under a loaded
@@ -20,7 +20,8 @@ const mocks = vi.hoisted(() => ({
 	dir: '',
 	runs: [] as unknown[],
 	readAgentRuns: vi.fn(),
-	readAgentRunEvents: vi.fn(() => []),
+	/** What the store says other processes wrote, taken by the next check. */
+	foreign: { runsChanged: false, events: [] as unknown[] },
 	broadcastRunUpdated: vi.fn(),
 	broadcastEventAppended: vi.fn(),
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -37,7 +38,13 @@ vi.mock('fs', async (importOriginal) => {
 vi.mock('../../../cli/services/storage', () => ({ getConfigDirectory: () => mocks.dir }));
 vi.mock('../../../cli/services/agent-run-store', () => ({
 	readAgentRuns: mocks.readAgentRuns,
-	readAgentRunEvents: mocks.readAgentRunEvents,
+	trackForeignWrites: () => ({
+		take: () => {
+			const taken = mocks.foreign;
+			mocks.foreign = { runsChanged: false, events: [] };
+			return taken;
+		},
+	}),
 }));
 vi.mock('../../../main/agent-run/broadcast', () => ({
 	broadcastRunUpdated: mocks.broadcastRunUpdated,
@@ -76,7 +83,9 @@ describe('agent-run store watcher: onRunsChanged', () => {
 		mocks.runs = [run('a')];
 		mocks.readAgentRuns.mockReset();
 		mocks.readAgentRuns.mockImplementation(() => mocks.runs);
+		mocks.foreign = { runsChanged: false, events: [] };
 		mocks.broadcastRunUpdated.mockClear();
+		mocks.broadcastEventAppended.mockClear();
 		mocks.logger.warn.mockClear();
 		handle = null;
 		watched.clear();
@@ -87,12 +96,18 @@ describe('agent-run store watcher: onRunsChanged', () => {
 		vi.useRealTimers();
 	});
 
-	/** Reports a change of the ledger, as the OS does after a write of the command line. */
-	const changeLedger = (): void => {
+	/** Reports a change of the ledger, as the OS does after a write of any process. */
+	const reportChange = (): void => {
 		const listener = [...watched.entries()].find(([target]) => target.endsWith(RUNS_FILE))?.[1];
 		if (!listener) throw new Error('The watcher does not watch the ledger.');
 		listener('change', RUNS_FILE);
 		vi.advanceTimersByTime(PAST_DEBOUNCE_MS);
+	};
+
+	/** The command line writes the ledger, and the OS reports it. */
+	const changeLedger = (): void => {
+		mocks.foreign.runsChanged = true;
+		reportChange();
 	};
 
 	it('tells the listener once at start, and reads the ledger only if the listener asks', () => {
@@ -122,11 +137,55 @@ describe('agent-run store watcher: onRunsChanged', () => {
 		expect(mocks.broadcastRunUpdated).toHaveBeenCalledTimes(1);
 	});
 
+	it('does nothing for a write the app made and broadcast itself', () => {
+		let calls = 0;
+		handle = startAgentRunStoreWatcher({ onRunsChanged: () => (calls += 1) });
+
+		reportChange();
+
+		expect(calls).toBe(1); // The one at start.
+		expect(mocks.readAgentRuns).not.toHaveBeenCalled();
+		expect(mocks.broadcastRunUpdated).not.toHaveBeenCalled();
+		expect(mocks.broadcastEventAppended).not.toHaveBeenCalled();
+	});
+
+	it('broadcasts the events of another process without reading the runs', () => {
+		handle = startAgentRunStoreWatcher();
+		const event = { id: 'event-cli', runId: 'a' };
+		mocks.foreign.events = [event];
+
+		reportChange();
+
+		expect(mocks.broadcastEventAppended.mock.calls).toEqual([[event]]);
+		expect(mocks.readAgentRuns).not.toHaveBeenCalled();
+	});
+
+	// The store reports a foreign write once, so the watcher must not drop it.
+	it('announces a change at the next check when the runs could not be read', () => {
+		let calls = 0;
+		handle = startAgentRunStoreWatcher({ onRunsChanged: () => (calls += 1) });
+		mocks.readAgentRuns.mockImplementationOnce(() => {
+			throw new Error('EACCES');
+		});
+		const event = { id: 'event-cli', runId: 'a' };
+		mocks.foreign.events = [event];
+
+		changeLedger();
+		expect(calls).toBe(1); // The one at start.
+		expect(mocks.broadcastEventAppended.mock.calls).toEqual([[event]]);
+
+		reportChange();
+		expect(calls).toBe(2);
+		expect(mocks.broadcastRunUpdated).toHaveBeenCalledTimes(1);
+		expect(mocks.broadcastEventAppended).toHaveBeenCalledTimes(1);
+	});
+
 	it('tells the listener once for a burst of changes', () => {
 		let calls = 0;
 		handle = startAgentRunStoreWatcher({ onRunsChanged: () => (calls += 1) });
 		const listener = [...watched.entries()].find(([target]) => target.endsWith(RUNS_FILE))?.[1];
 
+		mocks.foreign.runsChanged = true;
 		listener?.('change', RUNS_FILE);
 		listener?.('change', RUNS_FILE);
 		listener?.('change', RUNS_FILE);
