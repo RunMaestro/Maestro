@@ -9,7 +9,9 @@
  * the CLI), reads as plugged in: nothing is held for a reason nobody can see.
  *
  * macOS and Windows report a change as it happens. Linux reports none, so a
- * reader there sees the change at its own next check.
+ * reader there sees the change at its own next check. macOS 27 does not report
+ * one either, nor the right state: `mac-power-monitor.ts` stands in for
+ * Electron's monitor there.
  */
 
 /** The slice of Electron's `powerMonitor` used here (structural, so no Electron import). */
