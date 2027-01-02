@@ -41,6 +41,7 @@ import {
 	type MentionRouting,
 } from '../../shared/crossAgentContext';
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
+import { getLiveSessionsSnapshot } from '../hooks/session/useLiveSessions';
 import {
 	consultPendingNoteText,
 	handoffPendingNoteText,
@@ -158,7 +159,8 @@ export function planCrossAgentMentions(
 	sourceSessionId: string,
 	routingOverride?: MentionRouting | null
 ): CrossAgentMentionPlan | null {
-	const { sessions, groups } = useSessionStore.getState();
+	const sessions = getLiveSessionsSnapshot();
+	const { groups } = useSessionStore.getState();
 	const targetSessionIds = resolveMentionedTargetSessionIds(
 		message,
 		sessions,

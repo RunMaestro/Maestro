@@ -63,6 +63,22 @@ describe('the mention roster', () => {
 		expect(buildKnownMentionNameSet(AGENTS, GROUPS, 'src').has('core')).toBe(false);
 	});
 
+	it('expands same-named members once each and keeps a preexisting agent alias', () => {
+		const agents = [
+			agent('local', 'Review', { groupId: 'g-core' }),
+			agent('hosted', 'Review', { groupId: 'g-core' }),
+			agent('other', 'Review-hosted'),
+		];
+		const [group] = buildAgentMentionSuggestions(agents, GROUPS, 'src');
+		expect(
+			resolveMentionedTargetSessionIds(group.memberMentionValue!, agents, GROUPS, 'src')
+		).toEqual(['local', 'hosted']);
+		expect(resolveMentionedTargetSessionIds('@Review-hosted check', agents, GROUPS, 'src')).toEqual(
+			['other']
+		);
+		expect(resolveMentionedTargetSessionIds('@Review check', agents, GROUPS, 'src')).toEqual([]);
+	});
+
 	it('ranks a fuzzy filter best first and lists everything for a bare @', () => {
 		const items = buildAgentMentionSuggestions(AGENTS, GROUPS, 'src');
 		expect(filterAgentMentionSuggestions(items, '')).toHaveLength(4);

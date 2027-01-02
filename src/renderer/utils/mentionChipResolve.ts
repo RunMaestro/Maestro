@@ -10,7 +10,8 @@
 
 import type { Theme } from '../types';
 import { getLiveSessionsSnapshot } from '../hooks/session/useLiveSessions';
-import { normalizeMentionName, generateParticipantColor } from './participantColors';
+import { generateParticipantColor } from './participantColors';
+import { resolveMentionedTargetSessionIds } from '../../shared/maestro-lib/mentions/roster';
 import { getExtensionColor } from './extensionColors';
 
 export interface ResolvedAgentMention {
@@ -28,10 +29,10 @@ export interface ResolvedAgentMention {
  * target always agree. Unknown names render with the theme accent and no jump.
  */
 export function resolveAgentMention(name: string, theme: Theme): ResolvedAgentMention {
-	const normalized = normalizeMentionName(name);
 	// Live agents only: a dormant Pianola (flag off) never resolves.
 	const mentionable = getLiveSessionsSnapshot().filter((s) => s.toolType !== 'terminal');
-	const index = mentionable.findIndex((s) => normalizeMentionName(s.name) === normalized);
+	const [targetId] = resolveMentionedTargetSessionIds(`@${name}`, mentionable, undefined, null);
+	const index = mentionable.findIndex((session) => session.id === targetId);
 	if (index === -1) {
 		return { label: name, color: theme.colors.accent };
 	}
