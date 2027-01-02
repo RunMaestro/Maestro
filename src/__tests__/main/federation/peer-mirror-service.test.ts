@@ -1556,6 +1556,128 @@ describe('PeerMirrorService', () => {
 			return { turns, tabs };
 		}
 
+		it('adds SSH Linked Station context per turn while preserving the original message and context', async () => {
+			const a = fakeHost('a');
+			const { turns } = withInput(a);
+			const capabilities = vi.fn(async () => ({ ok: true, value: ['turn-agent-text'] }));
+			Object.assign(a.client.connection, { capabilities });
+			const isLinkedStation = vi.fn(async () => true);
+			const h = harness([remoteOf('a')], { a }, { isLinkedStation });
+			h.service.start();
+			await settle();
+			const action = {
+				kind: 'send',
+				tabId: 't1',
+				text: 'Help me sign in',
+				agentContext: 'Existing context',
+				held: true,
+			} as const;
+			const send = () => h.service.act({ remoteId: 'a' }, 'a-a1', action);
+			await send();
+			expect(isLinkedStation).toHaveBeenCalledWith('a');
+			const input = vi.mocked(a.client.turns.send).mock.calls[0][2];
+			expect(input).toMatchObject({
+				text: action.text,
+				held: true,
+				agentContext: expect.stringContaining(
+					'New Terminal Tab in this agent’s Linked Station view'
+				),
+			});
+			expect(input.agentContext).toMatch(/\n---\n\nExisting context$/);
+
+			// Old hosts keep their existing fallback for user-supplied context.
+			capabilities.mockResolvedValueOnce({ ok: true, value: [] });
+			await send();
+			expect(turns.send).toHaveBeenLastCalledWith(
+				'a-a1',
+				't1',
+				expect.objectContaining({ text: action.text, agentContext: action.agentContext })
+			);
+			await h.service.act({ remoteId: 'a' }, 'a-a1', { ...action, automated: true });
+			expect(turns.send).toHaveBeenLastCalledWith(
+				'a-a1',
+				't1',
+				expect.objectContaining({ agentContext: action.agentContext, automated: true })
+			);
+			isLinkedStation.mockResolvedValueOnce(false);
+			await send();
+			expect(turns.send).toHaveBeenLastCalledWith(
+				'a-a1',
+				't1',
+				expect.objectContaining({ agentContext: action.agentContext })
+			);
+		});
+
+		it.each([
+			{ kind: 'lan', origin: 'https://station.example' },
+			{ kind: 'local', origin: '/profile' },
+		] as const)('reports terminal access for a $kind station', async (transport) => {
+			const stationId = transport.kind === 'local' ? 'local:host' : 'paired:a';
+			const host = fakeHost(stationId);
+			const { turns } = withInput(host);
+			Object.assign(host.client.connection, {
+				capabilities: async () => ({ ok: true, value: ['turn-agent-text'] }),
+			});
+			const h = harness(
+				[],
+				{},
+				{
+					readPairedStations: () => [
+						{
+							stationId,
+							transport,
+							displayName: 'Station',
+							instanceId: 'a',
+							createdAt: 1,
+							enabled: true,
+						},
+					],
+					acquirePairedTransport: () => host.lease,
+					createClient: () => host.client,
+				}
+			);
+			h.service.start();
+			await settle();
+			await h.service.act({ remoteId: stationId }, `${stationId}-a1`, {
+				kind: 'send',
+				tabId: 't1',
+				text: 'Help me sign in',
+			});
+			expect(turns.send).toHaveBeenCalledExactlyOnceWith(
+				`${stationId}-a1`,
+				't1',
+				expect.objectContaining({ text: 'Help me sign in' })
+			);
+			const input = vi.mocked(host.client.turns.send).mock.calls[0][2];
+			if (transport.kind === 'local') {
+				expect(input).not.toHaveProperty('agentContext');
+			} else {
+				expect(input.agentContext).toContain(
+					'The connected desktop cannot open a terminal on this host.'
+				);
+			}
+		});
+
+		it('keeps Grok slash commands eligible for exact native execution on a Linked Station', async () => {
+			const a = fakeHost('a');
+			a.setAgents([{ ...agent('a-a1'), toolType: 'grok' }]);
+			const { turns } = withInput(a);
+			Object.assign(a.client.connection, {
+				capabilities: async () => ({ ok: true, value: ['turn-agent-text'] }),
+			});
+			const h = harness([remoteOf('a')], { a }, { isLinkedStation: async () => true });
+			h.service.start();
+			await settle();
+			const text = '/clear';
+			await h.service.act({ remoteId: 'a' }, 'a-a1', { kind: 'send', tabId: 't1', text });
+			expect(turns.send).toHaveBeenCalledExactlyOnceWith(
+				'a-a1',
+				't1',
+				expect.objectContaining({ text })
+			);
+			expect(vi.mocked(a.client.turns.send).mock.calls[0][2]).not.toHaveProperty('agentContext');
+		});
+
 		it("gives a !command the variables it gets over SSH, and nothing to the run's reads", async () => {
 			const a = fakeHost('a');
 			const shellCommand = vi.fn(async () => ({
