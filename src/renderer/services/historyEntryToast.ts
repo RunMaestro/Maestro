@@ -327,6 +327,13 @@ export function watchHostedTurnSynopsis(
 			return;
 		}
 		const { peer, tab, waiting } = hostTab();
+		// The link is down: the host cannot be read, and the mirror's last report says nothing about
+		// the turn now. Asking anyway logged an error at every poll, and the idle clock ran out in a
+		// long outage, so the toast never came. The clock starts again when the host is back.
+		if (peer && peer.connection !== 'connected') {
+			if (idleSince !== undefined) idleSince = at;
+			return;
+		}
 		if (typeof tab?.agentSessionId === 'string' && tab.agentSessionId) {
 			tabSessionId = tab.agentSessionId;
 		}
