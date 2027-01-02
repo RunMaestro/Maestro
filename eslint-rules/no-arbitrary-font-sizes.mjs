@@ -15,6 +15,15 @@
  * Autofixable: No (requires manual replacement with correct named class)
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const PLUGIN_VERSION = createHash('sha256')
+	.update(fs.readFileSync(fileURLToPath(import.meta.url)))
+	.digest('hex')
+	.slice(0, 12);
+
 /** @type {import('eslint').Rule.RuleModule} */
 const noArbitraryFontSizes = {
 	meta: {
@@ -104,6 +113,10 @@ const noArbitraryFontSizes = {
 };
 
 export default {
+	meta: {
+		name: 'maestro-font-sizes',
+		version: PLUGIN_VERSION,
+	},
 	rules: {
 		'no-arbitrary-font-sizes': noArbitraryFontSizes,
 	},

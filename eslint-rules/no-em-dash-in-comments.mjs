@@ -17,6 +17,15 @@
  * Autofixable: both characters rewrite to a plain hyphen.
  */
 
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const PLUGIN_VERSION = createHash('sha256')
+	.update(fs.readFileSync(fileURLToPath(import.meta.url)))
+	.digest('hex')
+	.slice(0, 12);
+
 const DASHES = /[—–]/g;
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -62,6 +71,10 @@ const noEmDashInComments = {
 };
 
 export default {
+	meta: {
+		name: 'maestro-no-em-dash-in-comments',
+		version: PLUGIN_VERSION,
+	},
 	rules: {
 		'no-em-dash-in-comments': noEmDashInComments,
 	},
