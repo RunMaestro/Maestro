@@ -45,6 +45,7 @@ test('shows the full machine name when the desktop address field has room', asyn
 
 for (const { name, width, stream } of [
 	{ name: 'a narrow desktop pane', width: 520, stream: false },
+	{ name: 'a default 3-pane desktop browser column', width: 355, stream: false },
 	{ name: 'the mobile web client', width: 390, stream: true },
 ]) {
 	test(`ellipsizes a long name without crowding the URL in ${name}`, async ({ page }) => {
@@ -56,17 +57,36 @@ for (const { name, width, stream } of [
 		await page.goto(target.href);
 
 		const pill = page.getByTestId('browser-tab-machine');
+		await expect(pill).toBeVisible();
 		await expect(pill).toHaveAttribute(
 			'title',
 			`This tab loads through ${machine}. localhost is ${machine}.`
 		);
 		await expect(pill).toHaveCSS('text-overflow', 'ellipsis');
-		const { clipped, right } = await pill.evaluate((element) => ({
-			clipped: element.scrollWidth > element.clientWidth,
-			right: element.getBoundingClientRect().right,
-		}));
+		const {
+			clipped,
+			width: pillWidth,
+			right,
+			hitPill,
+		} = await pill.evaluate((element) => {
+			const rect = element.getBoundingClientRect();
+			const topEl = document.elementFromPoint(
+				rect.left + rect.width / 2,
+				rect.top + rect.height / 2
+			);
+			return {
+				clipped: element.scrollWidth > element.clientWidth,
+				width: rect.width,
+				right: rect.right,
+				hitPill: topEl !== null && (element === topEl || element.contains(topEl)),
+			};
+		});
 		expect(clipped).toBe(true);
-		const address = (await page.getByRole('textbox', { name: 'Browser URL' }).boundingBox())!;
+		expect(pillWidth).toBeGreaterThanOrEqual(44);
+		expect(hitPill).toBe(true);
+		const urlInput = page.getByRole('textbox', { name: 'Browser URL' });
+		await expect(urlInput).toBeVisible();
+		const address = (await urlInput.boundingBox())!;
 		expect(address.x).toBeGreaterThan(right);
 		expect(address.width).toBeGreaterThanOrEqual(72);
 	});
