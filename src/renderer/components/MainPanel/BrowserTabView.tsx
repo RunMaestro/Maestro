@@ -366,6 +366,9 @@ const NativeBrowserTabView = React.memo(
 		const webviewRef = useRef<ElectronWebviewElement | null>(null);
 		const hostRef = useRef<HTMLDivElement | null>(null);
 		const isDomReadyRef = useRef(false);
+		// A new navigation invalidates the current document, not the attached guest.
+		const [hasReadyWebview, setHasReadyWebview] = useState(false);
+		const canControlWebview = tab.remotePage || hasReadyWebview;
 		const latestTabRef = useRef(tab);
 		// The <webview> src is set ONCE at mount and never re-driven from React
 		// afterward. Both navigation paths (address-bar `navigateToAddress` and the
@@ -872,6 +875,7 @@ const NativeBrowserTabView = React.memo(
 				// every main-frame nav; if dom-ready does not fire again before
 				// stop-loading, readWebviewState would bail and leave the spinner stuck.
 				isDomReadyRef.current = true;
+				setHasReadyWebview(true);
 				// The skipped load ended, committed or not; whatever commits next is
 				// the user's navigation.
 				skipJourneyCommitRef.current = false;
@@ -1072,6 +1076,7 @@ const NativeBrowserTabView = React.memo(
 
 			const handleDomReady = () => {
 				isDomReadyRef.current = true;
+				setHasReadyWebview(true);
 				syncWebviewLayout(webview, viewportBoxRef.current);
 				updateNavigationState();
 				setAddressBarHidden(false);
@@ -1333,14 +1338,14 @@ const NativeBrowserTabView = React.memo(
 
 		const handleReload = useCallback(() => {
 			const webview = webviewRef.current;
-			if (!webview) return;
+			if (!webview || !canControlWebview) return;
 			if (tab.isLoading) {
 				webview.stop();
 				onUpdateTab(tab.id, { isLoading: false });
 				return;
 			}
 			webview.reload();
-		}, [onUpdateTab, tab.id, tab.isLoading]);
+		}, [canControlWebview, onUpdateTab, tab.id, tab.isLoading]);
 
 		const handleOpenExternal = useCallback(() => {
 			if (tab.url === DEFAULT_BROWSER_TAB_URL) return;
@@ -1432,7 +1437,8 @@ const NativeBrowserTabView = React.memo(
 						<button
 							type="button"
 							onClick={handleReload}
-							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors"
+							disabled={!canControlWebview}
+							className="flex shrink-0 items-center justify-center w-8 h-8 rounded transition-colors disabled:opacity-40"
 							style={{ color: theme.colors.textMain }}
 							title={tab.isLoading ? 'Stop' : 'Reload'}
 						>
