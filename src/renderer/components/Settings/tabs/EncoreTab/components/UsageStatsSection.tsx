@@ -31,7 +31,10 @@ export function UsageStatsSection({ theme, isOpen }: SettingsSectionProps) {
 	});
 	return (
 		<div data-setting-id="encore-usage-stats" className="space-y-3">
-			<div className="flex items-center justify-between">
+			<div
+				className="flex items-center justify-between"
+				data-setting-id="encore-usage-stats-lookback"
+			>
 				<p className="text-sm" style={{ color: theme.colors.textMain }}>
 					Default lookback window
 				</p>

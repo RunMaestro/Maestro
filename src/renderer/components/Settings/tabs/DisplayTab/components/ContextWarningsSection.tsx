@@ -15,6 +15,7 @@ export function ContextWarningsSection({ theme }: SettingsSectionProps) {
 			<SectionCard theme={theme}>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="display-context-warnings-enabled"
 					title={<span className="font-medium">Show context consumption warnings</span>}
 					description="Display warning banners when context window usage reaches configurable thresholds"
 					checked={enabled}
@@ -33,6 +34,7 @@ export function ContextWarningsSection({ theme }: SettingsSectionProps) {
 					<SliderSettingRow
 						theme={theme}
 						layout="stacked"
+						data-setting-id="display-context-warning-yellow"
 						title={
 							<>
 								<div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: '#eab308' }} />
@@ -63,6 +65,7 @@ export function ContextWarningsSection({ theme }: SettingsSectionProps) {
 					<SliderSettingRow
 						theme={theme}
 						layout="stacked"
+						data-setting-id="display-context-warning-red"
 						title={
 							<>
 								<div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: '#ef4444' }} />

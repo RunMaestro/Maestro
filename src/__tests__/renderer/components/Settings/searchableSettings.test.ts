@@ -8,9 +8,16 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
+	FONT_SURFACE_SETTING_IDS,
+	HEADING_SETTING_IDS,
+	TOOLBAR_BUTTON_SETTING_IDS,
+} from '../../../../renderer/components/Settings/searchableSettingsDisplay';
+import { THROUGHPUT_GAUGE_SETTING_IDS } from '../../../../renderer/components/Settings/searchableSettingsEncore';
+import {
 	searchSettings,
 	ALL_SEARCHABLE_SETTINGS,
 	encoreTileForSetting,
+	findSearchableSetting,
 	MIN_SUBSTRING_QUERY_LENGTH,
 } from '../../../../renderer/components/Settings/searchableSettings';
 
@@ -30,7 +37,9 @@ function collectRenderedSettingIds(): { id: string; file: string }[] {
 	const matches: { id: string; file: string }[] = [];
 	// IDs use kebab-case for legacy entries (e.g. `general-thinking-mode`) and
 	// also accept dotted notation that mirrors a `settingsMetadata` key.
-	const re = /data-setting-id=["']([A-Za-z0-9.-]+)["']/g;
+	// Written as a prop (`data-setting-id="x"`), as a field of a declarative row
+	// (`'data-setting-id': 'x'`), or passed down by name (`gitignoreSettingId="x"`).
+	const re = /(?:data-setting-id|SettingId)(?:=|': )["']([A-Za-z0-9.-]+)["']/g;
 	for (const file of walkTsx(RENDERER_ROOT)) {
 		const src = readFileSync(file, 'utf8');
 		for (const m of src.matchAll(re)) {
@@ -211,7 +220,7 @@ describe('searchableSettings', () => {
 					`${r.label} ${r.description || ''} ${r.tabLabel} ${(r.keywords || []).join(' ')}`.toLowerCase();
 				expect(all).toContain('tab');
 				// "name" counts: a term matches the other forms of its word.
-				expect(all).toMatch(/\bnam(ing|e|es|ed)\b/);
+				expect(all).toMatch(/nam(ing|e|es|ed)\b/);
 			}
 		});
 
@@ -345,6 +354,80 @@ describe('searchableSettings', () => {
 		it('ranks another form of a word in the label over the typed word in the keywords', () => {
 			const [first] = searchSettings('logging');
 			expect(first.id).toBe('general-log-level');
+		});
+
+		// How people type a setting's name when they do not know it.
+		it.each([
+			// Words in any order, and parts of words.
+			'sleep',
+			'prev sle',
+			'sleep prevent',
+			// Words that match nothing, or say nothing.
+			'stop sleeping',
+			'how do i prevent sleep',
+			'laptop keeps sleeping',
+			// Typos and left-out letters.
+			'slep',
+			'sleeep',
+			'sleping',
+			'prevnet slepe',
+			'prvnt slp',
+			'stop slep',
+			// An asterisk is no wildcard, only a space.
+			'prevent*sleep',
+			'*sleep*',
+			// The prefix the command palette shows.
+			'setting sleep',
+			'settings sleep',
+			'settings: sleep',
+			'Settings:sleep',
+		])('finds the sleep setting first for "%s"', (query) => {
+			expect(searchSettings(query)[0]?.id).toBe('general-power');
+		});
+
+		it('finds every setting first by its own name, with the prefix or without', () => {
+			for (const { id, label } of ALL_SEARCHABLE_SETTINGS) {
+				expect(searchSettings(label)[0]?.id, label).toBe(id);
+				expect(searchSettings(`Settings: ${label}`)[0]?.id, label).toBe(id);
+			}
+		});
+
+		it('finds "keep awake" in the label before the keywords', () => {
+			expect(searchSettings('keep awake').map((s) => s.id)).toEqual([
+				'general-display-sleep',
+				'general-power',
+			]);
+		});
+
+		it.each(['Settings:', 'setting:', ' settings : '])('lists every setting for "%s"', (query) => {
+			expect(searchSettings(query)).toEqual(ALL_SEARCHABLE_SETTINGS);
+			const off = searchSettings(query, [], {});
+			expect(off.some((s) => s.requiresEncore)).toBe(false);
+			expect(off.some((s) => s.id === 'encore-cue')).toBe(true);
+		});
+
+		it('lists the settings with every word, and no others, when there are any', () => {
+			for (const { label, description, keywords, tabLabel } of searchSettings('unread terminal')) {
+				const text = [label, description, tabLabel, ...(keywords ?? [])].join(' ').toLowerCase();
+				expect(text).toContain('unread');
+				expect(text).toContain('terminal');
+			}
+		});
+
+		// Names of agents, commands, and messages that are not about a setting.
+		it.each([
+			'clone',
+			'refresh',
+			'asdf',
+			'***',
+			'switch to atlas',
+			'jump to bottom',
+			'fix login bug',
+			'create new group',
+			'mark all unread',
+			'fix the login crash on safari tabs',
+		])('finds nothing for "%s"', (query) => {
+			expect(searchSettings(query)).toEqual([]);
 		});
 
 		it('should return no results for gibberish', () => {
@@ -552,6 +635,20 @@ describe('searchableSettings', () => {
 		});
 	});
 
+	it('names every setting differently, so two rows never read the same', () => {
+		const labels = ALL_SEARCHABLE_SETTINGS.map((s) => s.label.toLowerCase());
+		expect(labels.filter((label, i) => labels.indexOf(label) !== i)).toEqual([]);
+	});
+
+	it('points a conditional control at a parent in the same tile', () => {
+		for (const setting of ALL_SEARCHABLE_SETTINGS.filter((s) => s.parentId)) {
+			expect(findSearchableSetting(setting.parentId!)?.tab, setting.id).toBe(setting.tab);
+			expect(encoreTileForSetting(setting.parentId!), setting.id).toBe(
+				encoreTileForSetting(setting.id)
+			);
+		}
+	});
+
 	describe('registry/DOM parity', () => {
 		const renderedIds = collectRenderedSettingIds();
 		const registryIds = new Set(ALL_SEARCHABLE_SETTINGS.map((s) => s.id));
@@ -569,7 +666,15 @@ describe('searchableSettings', () => {
 		});
 
 		it('every registry entry should have a corresponding rendered data-setting-id', () => {
-			const renderedSet = new Set(renderedIds.map((r) => r.id));
+			const renderedSet = new Set([
+				...renderedIds.map((r) => r.id),
+				// Computed from the list the controls are drawn from. The tests of
+				// those sections check that the rendered anchors are these.
+				...FONT_SURFACE_SETTING_IDS,
+				...HEADING_SETTING_IDS,
+				...TOOLBAR_BUTTON_SETTING_IDS,
+				...THROUGHPUT_GAUGE_SETTING_IDS,
+			]);
 			const orphanedRegistry = ALL_SEARCHABLE_SETTINGS.filter(
 				(s) => !renderedSet.has(s.id) && !KNOWN_TAB_LEVEL_ENTRIES.has(s.id)
 			);

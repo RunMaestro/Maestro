@@ -359,7 +359,10 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 									className="mt-2 pt-2 space-y-2 border-t"
 									style={{ borderColor: theme.colors.border }}
 								>
-									<div className="flex items-center justify-between gap-3">
+									<div
+										data-setting-id="coworking-browser-interaction"
+										className="flex items-center justify-between gap-3"
+									>
 										<div className="min-w-0">
 											<p className="text-sm" style={{ color: theme.colors.textMain }}>
 												Browser interaction
@@ -387,7 +390,10 @@ export function CoworkingSetup({ theme }: CoworkingSetupProps) {
 										</button>
 									</div>
 									{interactionOn && (
-										<div className="flex items-center justify-between gap-3">
+										<div
+											data-setting-id="coworking-ask-before-actions"
+											className="flex items-center justify-between gap-3"
+										>
 											<div className="min-w-0">
 												<p className="text-sm" style={{ color: theme.colors.textMain }}>
 													Ask before actions

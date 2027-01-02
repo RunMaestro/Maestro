@@ -99,7 +99,7 @@ export function FilePanelSettingsSection({
 				</p>
 
 				{/* Max depth */}
-				<div className="mb-4">
+				<div className="mb-4" data-setting-id="display-file-index-max-depth">
 					<div className="flex items-center justify-between mb-2">
 						<label htmlFor="file-panel-max-depth" className="text-xs font-medium">
 							Max recursion depth
@@ -131,7 +131,7 @@ export function FilePanelSettingsSection({
 				</div>
 
 				{/* Max entries */}
-				<div className="mb-3">
+				<div className="mb-3" data-setting-id="display-file-index-max-entries">
 					<div className="flex items-center justify-between mb-2">
 						<label className="text-xs font-medium">Max file entries</label>
 						<span
@@ -170,7 +170,11 @@ export function FilePanelSettingsSection({
 				</div>
 
 				{/* SSH cap reduction */}
-				<div className="mb-3 pt-3 border-t" style={{ borderColor: theme.colors.border }}>
+				<div
+					className="mb-3 pt-3 border-t"
+					style={{ borderColor: theme.colors.border }}
+					data-setting-id="display-file-index-ssh-cap"
+				>
 					<label className="flex items-center justify-between cursor-pointer">
 						<div className="flex-1 min-w-0 pr-3">
 							<p className="text-xs font-medium">Reduce entry cap on SSH remotes</p>
@@ -187,7 +191,7 @@ export function FilePanelSettingsSection({
 					</label>
 
 					{sshReduceEntryCapEnabled && (
-						<div className="mt-3">
+						<div className="mt-3" data-setting-id="display-file-index-ssh-fraction">
 							<div className="flex items-center justify-between mb-2">
 								<label htmlFor="file-panel-ssh-fraction" className="text-xs font-medium">
 									SSH cap fraction

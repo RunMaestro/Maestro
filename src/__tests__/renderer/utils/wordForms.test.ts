@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { wordFormsPattern } from '../../../renderer/utils/wordForms';
+import { isWordTypo, wordFormsPattern } from '../../../renderer/utils/wordForms';
 
 const finds = (typed: string, text: string) => wordFormsPattern(typed)?.test(text) ?? false;
 
@@ -45,5 +45,32 @@ describe('wordFormsPattern', () => {
 		for (const term of ['gh', 'shift+enter', 'h264', 'model-directory', '.*']) {
 			expect(wordFormsPattern(term), term).toBeNull();
 		}
+	});
+});
+
+describe('isWordTypo', () => {
+	it.each([
+		// A letter missing, doubled, or swapped.
+		['slep', 'sleep'],
+		['sleeep', 'sleep'],
+		['slepe', 'sleep'],
+		// Letters left out on purpose.
+		['slp', 'sleep'],
+		['prvnt', 'prevent'],
+		// One wrong letter in a long word.
+		['notificetion', 'notification'],
+	])('reads "%s" as "%s"', (typed, word) => {
+		expect(isWordTypo(typed, word)).toBe(true);
+	});
+
+	it.each([
+		['clone', 'close'],
+		['leep', 'sleep'],
+		['sp', 'sleep'],
+		['slt', 'sleep'],
+		['pnt', 'prevent'],
+		['tab', 'tb'],
+	])('does not read "%s" as "%s"', (typed, word) => {
+		expect(isWordTypo(typed, word)).toBe(false);
 	});
 });

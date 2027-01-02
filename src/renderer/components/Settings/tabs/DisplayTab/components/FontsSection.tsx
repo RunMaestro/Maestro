@@ -4,6 +4,7 @@ import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
+import { fontSurfaceSettingId } from '../../../searchableSettingsDisplay';
 import { CustomFontsRow } from './CustomFontsRow';
 import { FontConfigurationPanel } from '../../../../FontConfigurationPanel';
 import { FontSizeStepper } from '../../../../ui/FontSizeStepper';
@@ -58,6 +59,7 @@ export function FontsSection({ theme }: SettingsSectionProps) {
 			// padding computed once would be wrong at the next width.
 			<div
 				key={surface}
+				data-setting-id={fontSurfaceSettingId(surface)}
 				className="min-w-0 flex flex-col gap-1"
 				data-testid={`font-surface-${surface}`}
 			>

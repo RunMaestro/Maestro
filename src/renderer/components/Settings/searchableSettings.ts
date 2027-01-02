@@ -27,7 +27,7 @@ import { ENCORE_SETTINGS } from './searchableSettingsEncore';
 import type { EncoreFeatureFlags } from '../../types';
 import type { PanelContribution } from '../../../shared/plugins/contributions';
 import { pluginSettingsId } from '../../../shared/plugins/panel-host';
-import { wordFormsPattern } from '../../utils/wordForms';
+import { isWordTypo, wordFormsPattern } from '../../utils/wordForms';
 
 export interface SearchableSetting {
 	/** Unique id used as data-setting-id on the DOM element */
@@ -63,6 +63,11 @@ export interface SearchableSetting {
 	 * does render so the result still lands somewhere meaningful.
 	 */
 	jumpToId?: string;
+	/**
+	 * The entry to land on while this control is not on screen: some controls
+	 * show only after another one is turned on or a section is expanded.
+	 */
+	parentId?: string;
 	/**
 	 * Encore Feature this setting configures. The entry is left out of search
 	 * while that feature is off, so a disabled feature's options cannot be
@@ -197,21 +202,72 @@ function searchShortQuery(
 		.map((entry) => entry.setting);
 }
 
+/** `Settings:` in front of a query: the label every setting has in the command palette. */
+const SETTINGS_PREFIX = /^settings?\s*:/;
+
+/** Words that say nothing about which setting is meant ("how do i prevent sleep"). */
+const FILLER_WORDS = new Set(
+	(
+		'a an and are as at be by can could do does for how i if in is it make me my of or please ' +
+		'setting settings should so that the this to want what when where with would you your'
+	).split(' ')
+);
+
 /**
- * Search settings by query string. Matches against label, description, tab label, and keywords.
- * Returns matching settings sorted by relevance (label match first, then description, then keywords).
- * A query under `MIN_SUBSTRING_QUERY_LENGTH` characters matches whole words only.
- * A term also matches other forms of its word ("sleeping" finds "sleep"), ranked
- * below the same field matching it as typed.
+ * What somebody wants done, not what to ("stop sleeping", "close tab"). These
+ * words still match a label, but alone they never point at a setting.
+ */
+const ACTION_WORDS = new Set(
+	(
+		'add allow always change close create delete disable enable hide keep keeps let move never new ' +
+		'off on open remove reset run set show start stop turn use'
+	).split(' ')
+);
+
+/** A label word in more settings than this does not point at one of them ("agent", "tab"). */
+const MAX_POINTED_AT = 4;
+
+/** The most words of a query that a listed setting may lack. */
+const MAX_MISSING_WORDS = 2;
+
+/** The most settings listed when the query also has a word that none of them has. */
+const MAX_PARTIAL_RESULTS = 5;
+
+/** The closer the whole query is to a label, the surer it is the setting somebody read and typed. */
+function namedAsTyped(label: string, query: string): number {
+	if (label === query) return 3;
+	if (label.startsWith(query)) return 2;
+	return label.includes(query) ? 1 : 0;
+}
+
+/** Where a term was found in one setting. */
+interface TermHit {
+	score: number;
+	/** It is a whole word of the label, in some form, and not a piece of a longer one. */
+	named: boolean;
+}
+
+/**
+ * Search settings by query string, best match first: label, then description,
+ * then tab label and keywords. Settings search and the command palette share it.
+ *
+ * - Words match in any order and by their start or middle ("prev sle").
+ * - A word also matches its other forms ("sleeping" finds "sleep").
+ * - A word that no setting has is read as a typo of one ("slep").
+ * - When no setting has every word, the settings that the other words point at
+ *   are listed ("laptop sleeping"). A word that many labels share points nowhere.
+ * - `*` counts as a space, and a leading `Settings:` is ignored. `Settings:`
+ *   alone lists every setting.
+ * - A query under `MIN_SUBSTRING_QUERY_LENGTH` characters matches whole words only.
  */
 export function searchSettings(
 	query: string,
 	additional: SearchableSetting[] = [],
 	encoreFeatures?: Partial<EncoreFeatureFlags>
 ): SearchableSetting[] {
-	if (!query.trim()) return [];
-	const q = query.toLowerCase().trim();
-	const terms = q.split(/\s+/);
+	const typed = query.toLowerCase().replace(/\*/g, ' ').trim();
+	if (!typed) return [];
+	const q = typed.replace(SETTINGS_PREFIX, '').trim();
 
 	const candidates = [...ALL_SEARCHABLE_SETTINGS, ...additional].filter(
 		(setting) =>
@@ -221,36 +277,88 @@ export function searchSettings(
 				// A setting that needs one feature but sits in another's tile needs both.
 				(!setting.encoreTile || encoreFeatures[setting.encoreTile] === true))
 	);
+	if (!q) return candidates;
+
+	const allTerms = q.split(/\s+/);
+	const meaningful = allTerms.filter((term) => !FILLER_WORDS.has(term));
 	if (q.length < MIN_SUBSTRING_QUERY_LENGTH) {
-		return searchShortQuery(terms, candidates, encoreFeatures);
+		return meaningful.length > 0 ? searchShortQuery(meaningful, candidates, encoreFeatures) : [];
 	}
+	const terms = meaningful.length > 0 ? meaningful : allTerms;
 
-	const matchers = terms.map((term) => ({ term, forms: wordFormsPattern(term) }));
-
-	return candidates
-		.map((setting) => {
-			const keywords = [
-				...(setting.keywords || []),
-				...activeEncoreKeywords(setting, encoreFeatures),
-			].join(' ');
+	const entries = candidates.map((setting) => {
+		const keywords = [
+			...(setting.keywords || []),
+			...activeEncoreKeywords(setting, encoreFeatures),
+		].join(' ');
+		const label = setting.label.toLowerCase();
+		const other = `${setting.tabLabel} ${keywords}`.toLowerCase();
+		return {
+			setting,
+			label,
+			other,
 			// Strongest field first: a term scores where it first appears.
-			const fields = [
-				{ text: setting.label.toLowerCase(), weight: 3 },
+			fields: [
+				{ text: label, weight: 3 },
 				{ text: (setting.description || '').toLowerCase(), weight: 2 },
-				{ text: `${setting.tabLabel} ${keywords}`.toLowerCase(), weight: 1 },
-			];
+				{ text: other, weight: 1 },
+			],
+		};
+	});
 
-			let score = 0;
-			for (const { term, forms } of matchers) {
-				const match = fields.find(({ text }) => text.includes(term) || forms?.test(text));
-				// Every search term must appear somewhere
-				if (!match) return null;
-				score += match.text.includes(term) ? match.weight : match.weight - 0.5;
-			}
+	// Per term, where each entry has it.
+	const hits = terms.map((term): (TermHit | null)[] => {
+		// One or two letters occur inside nearly every word, so they match a start.
+		const start =
+			term.length < MIN_SUBSTRING_QUERY_LENGTH && /^[a-z0-9]+$/.test(term)
+				? new RegExp(`\\b${term}`)
+				: null;
+		const asTyped = (text: string) => (start ? start.test(text) : text.includes(term));
+		const forms = wordFormsPattern(term);
+		const found = entries.map((entry) => {
+			const field = entry.fields.find(({ text }) => asTyped(text) || forms?.test(text));
+			if (!field) return null;
+			// Another form of the word ranks below the same field with the word as typed.
+			const score = asTyped(field.text) ? field.weight : field.weight - 0.5;
+			const named = forms?.test(entry.label) || words(entry.label).includes(term);
+			return { score, named };
+		});
+		if (found.some(Boolean) || !/^[a-z]{3,}$/.test(term)) return found;
+		// "sleping" is a typo of "sleeping", and the setting says "sleep".
+		const stem = term.replace(/(?:ing|ed|s)$/, '');
+		const isTypo = (word: string) =>
+			isWordTypo(term, word) || (stem.length >= 4 && isWordTypo(stem, word));
+		return entries.map(({ label, other }) => {
+			if (words(label).some(isTypo)) return { score: 1.5, named: true };
+			return words(other).some(isTypo) ? { score: 0.5, named: false } : null;
+		});
+	});
 
-			return { setting, score };
-		})
-		.filter(Boolean)
-		.sort((a, b) => b!.score - a!.score)
-		.map((entry) => entry!.setting);
+	const scored = entries.map(({ setting, label }, i) => ({
+		setting,
+		missing: hits.filter((row) => !row[i]),
+		score: hits.reduce((sum, row) => sum + (row[i]?.score ?? 0), 0) + namedAsTyped(label, q),
+	}));
+	type Scored = (typeof scored)[number];
+	const byScore = (a: Scored, b: Scored) => b.score - a.score;
+
+	const full = scored.filter((entry) => entry.missing.length === 0);
+	if (full.length > 0) return full.sort(byScore).map((entry) => entry.setting);
+
+	// A word no setting has says nothing, so it does not count against a setting.
+	const known = hits.filter((row) => row.some(Boolean));
+	const pointing = hits.filter(
+		(row, i) =>
+			!ACTION_WORDS.has(terms[i]) && row.filter((hit) => hit?.named).length <= MAX_POINTED_AT
+	);
+	return scored
+		.filter(
+			(entry, i) =>
+				entry.missing.length <= MAX_MISSING_WORDS &&
+				entry.missing.filter((row) => known.includes(row)).length <= known.length / 2 &&
+				pointing.some((row) => row[i]?.named)
+		)
+		.sort((a, b) => a.missing.length - b.missing.length || byScore(a, b))
+		.slice(0, MAX_PARTIAL_RESULTS)
+		.map((entry) => entry.setting);
 }

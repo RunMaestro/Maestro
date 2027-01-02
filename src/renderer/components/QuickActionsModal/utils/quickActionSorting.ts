@@ -1,4 +1,5 @@
 import { fuzzyMatchWithScore } from '../../../../shared/fuzzyMatch';
+import { isWordTypo } from '../../../utils/wordForms';
 import {
 	AGENT_BUCKET_ORDER,
 	getAgentBucket,
@@ -41,6 +42,9 @@ const DESTRUCTIVE_ACTIONS = new Set([
 export function isDestructiveAction(action: QuickAction | undefined): boolean {
 	return action !== undefined && DESTRUCTIVE_ACTIONS.has(action.id);
 }
+
+/** Studio's heading for the rows that do not have the query in their label. */
+const OTHER_MATCHES = 'Other matches';
 
 interface ScoredAction {
 	action: QuickAction;
@@ -117,7 +121,7 @@ export function filterAndSortQuickActions(
 	};
 	/** The heading for each place above, so threads and commands never run together. */
 	const sectionOf = ({ action, inLabel }: ScoredAction) => {
-		if (query && !inLabel) return 'Other matches';
+		if (query && !inLabel) return OTHER_MATCHES;
 		const place = placeOf(action);
 		if (query) return place === 0 ? 'Threads and agents' : 'Commands';
 		if (place === 0) return 'Recent';
@@ -176,6 +180,58 @@ export function shouldShowAgentBucketHeaders(
 	if (mode !== 'agents') return false;
 	const buckets = new Set(actions.map(getAgentBucket));
 	return buckets.size > 1;
+}
+
+/** Whether `query` is the starts of words in `label`, run together: "cdp" and "credeb" for "Create Debug Package". */
+function isWordStarts(label: string, query: string): boolean {
+	const starts = [...label.matchAll(/[a-z0-9]+/g)].map((match) => match.index);
+	// Where the letters so far can end.
+	let ends = starts.filter((i) => label[i] === query[0]);
+	for (const letter of query.slice(1).replace(/\s/g, '')) {
+		const next = new Set(ends.map((i) => i + 1));
+		for (const i of starts) if (i > Math.min(...ends)) next.add(i);
+		ends = [...next].filter((i) => label[i] === letter);
+	}
+	return ends.length > 0;
+}
+
+/**
+ * Whether the query reads as a name for this action. The fuzzy filter also lets
+ * through labels and subtexts that only have its letters somewhere in order:
+ * "sleep" is in "Switch configured model roles, thinking effort, ...".
+ */
+function isNamedBy(action: QuickAction, query: string): boolean {
+	const label = action.label.toLowerCase();
+	const text = `${label} ${action.subtext?.toLowerCase() ?? ''}`;
+	const labelWords = label.match(/[a-z0-9]+/g) ?? [];
+	return (
+		query
+			.split(/\s+/)
+			.every((term) => text.includes(term) || labelWords.some((word) => isWordTypo(term, word))) ||
+		isWordStarts(label, query)
+	);
+}
+
+/**
+ * Put the matching settings under the commands and agents the query names, and
+ * above those it only matches loosely. `sorted` keeps its order on either side.
+ */
+export function insertSettingRows(
+	sorted: QuickAction[],
+	settings: QuickAction[],
+	search: string,
+	studio = false
+): QuickAction[] {
+	if (settings.length === 0) return sorted;
+	const query = search.trim().toLowerCase();
+	// Studio already draws the loose matches under a heading of their own.
+	const isLoose = (action: QuickAction) =>
+		studio ? action.section === OTHER_MATCHES : !isNamedBy(action, query);
+	return [
+		...sorted.filter((action) => !isLoose(action)),
+		...settings,
+		...sorted.filter((action) => isLoose(action)),
+	];
 }
 
 /** Id of the trailing "Search for ..." row, so selection logic can recognise it. */

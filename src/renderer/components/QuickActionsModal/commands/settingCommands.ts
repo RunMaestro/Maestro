@@ -3,11 +3,15 @@ import { useModalStore } from '../../../stores/modalStore';
 import { searchSettings, type SearchableSetting } from '../../Settings/searchableSettings';
 import type { QuickAction } from '../types';
 
+/** In front of every setting's name, so a row says what it is and `Settings:` lists them all. */
+const SETTING_LABEL_PREFIX = 'Settings: ';
+
 /**
- * The most settings one query lists. A broad word ("agent") matches dozens, and
- * Settings has its own search for reading through them all.
+ * The most settings a query lists. A broad word ("agent") matches dozens, and
+ * the row that searches conversations comes after them. Typing the prefix asks
+ * for settings only, so then there is no limit.
  */
-export const MAX_SETTING_ROWS = 10;
+export const MAX_SETTING_ROWS = 20;
 
 interface BuildSettingCommandsArgs {
 	query: string;
@@ -32,7 +36,8 @@ function openSetting({ id, tab, jumpToId }: SearchableSetting): void {
 /**
  * One row per setting the query finds, best match first, from the same search
  * the Settings modal runs. Empty until something is typed: settings are an
- * answer to a query, not commands to browse.
+ * answer to a query, not commands to browse. `Settings` or `Settings:` lists
+ * every one of them.
  */
 export function buildSettingCommands({
 	query,
@@ -40,11 +45,13 @@ export function buildSettingCommands({
 	additionalSettings,
 	studio = false,
 }: BuildSettingCommandsArgs): QuickAction[] {
-	return searchSettings(query, additionalSettings, encoreFeatures)
-		.slice(0, MAX_SETTING_ROWS)
+	const prefixed = /^\s*settings?\s*(:|$)/i.test(query);
+	const search = prefixed && !query.includes(':') ? SETTING_LABEL_PREFIX : query;
+	return searchSettings(search, additionalSettings, encoreFeatures)
+		.slice(0, prefixed ? undefined : MAX_SETTING_ROWS)
 		.map((setting) => ({
 			id: `setting:${setting.id}`,
-			label: setting.label,
+			label: `${SETTING_LABEL_PREFIX}${setting.label}`,
 			subtext: `Settings > ${setting.tabLabel}`,
 			...(studio ? { section: 'Settings' } : {}),
 			action: () => openSetting(setting),

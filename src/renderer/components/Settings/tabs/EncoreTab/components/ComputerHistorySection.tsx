@@ -259,7 +259,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 				eventsStored={status?.eventsStored ?? 0}
 				pausedUntil={status?.pausedUntil ?? null}
 			/>
-			<div>
+			<div data-setting-id="encore-computer-history-recorder">
 				<SettingsSectionHeading
 					icon={Eye}
 					description="Records the app in front: window titles, visible text, selections, and what you type into fields once you stop typing. Never keystrokes, password fields, or screenshots. Everything stays on this computer."
@@ -297,7 +297,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 				</SectionCard>
 			</div>
 
-			<div>
+			<div data-setting-id="encore-computer-history-permission">
 				<SettingsSectionHeading icon={Shield}>Permission</SettingsSectionHeading>
 				<SectionCard theme={theme}>
 					{platform === 'windows' && (
@@ -354,7 +354,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 					</SettingsSectionHeading>
 					<SectionCard theme={theme}>
 						<div className="grid grid-cols-2 gap-3">
-							<label className="block">
+							<label className="block" data-setting-id="encore-computer-history-keep-days">
 								<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 									Keep days
 								</div>
@@ -373,7 +373,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 									style={inputStyle}
 								/>
 							</label>
-							<label className="block">
+							<label className="block" data-setting-id="encore-computer-history-max-size">
 								<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 									Max size (GB)
 								</div>
@@ -397,6 +397,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 						</div>
 						<ToggleSettingRow
 							theme={theme}
+							data-setting-id="encore-computer-history-window-text"
 							title="Record visible window text"
 							description="Snapshots of the text on screen make recall much better and use the most space."
 							checked={config.snapshots}
@@ -409,7 +410,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 			)}
 
 			{config && (
-				<div>
+				<div data-setting-id="encore-computer-history-rules">
 					<SettingsSectionHeading
 						icon={Ban}
 						description="Record every app except the ones you switch off, or only the apps you switch on. Same rules as maestro-cli computer-history rules."
@@ -433,6 +434,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 					<SectionCard theme={theme}>
 						<ToggleSettingRow
 							theme={theme}
+							data-setting-id="encore-computer-history-digests"
 							title="Write digests"
 							description={
 								config.digests.enabled
@@ -443,7 +445,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 							onChange={(checked) => void saveConfig({ digests: { enabled: checked } })}
 							clickableRow
 						/>
-						<label className="block">
+						<label className="block" data-setting-id="encore-computer-history-digest-agent">
 							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 								Digest agent
 							</div>
@@ -463,6 +465,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 						</label>
 						<ToggleSettingRow
 							theme={theme}
+							data-setting-id="encore-computer-history-rollups"
 							title="6-hour roll-ups and daily digests"
 							description={
 								config.digests.rollup
@@ -485,7 +488,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 				</div>
 			)}
 
-			<div>
+			<div data-setting-id="encore-computer-history-clear">
 				<SettingsSectionHeading icon={Trash2}>Clear history</SettingsSectionHeading>
 				<SectionCard theme={theme}>
 					<div className="flex flex-wrap gap-2">

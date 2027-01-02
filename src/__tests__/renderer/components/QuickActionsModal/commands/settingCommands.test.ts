@@ -3,7 +3,10 @@ import {
 	buildSettingCommands,
 	MAX_SETTING_ROWS,
 } from '../../../../../renderer/components/QuickActionsModal/commands/settingCommands';
-import { pluginPanelSettings } from '../../../../../renderer/components/Settings/searchableSettings';
+import {
+	ALL_SEARCHABLE_SETTINGS,
+	pluginPanelSettings,
+} from '../../../../../renderer/components/Settings/searchableSettings';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { resetStore } from '../../../../helpers';
 
@@ -19,7 +22,7 @@ describe('buildSettingCommands', () => {
 			const [row] = buildSettingCommands({ query, encoreFeatures: {} });
 			expect(row).toMatchObject({
 				id: 'setting:general-power',
-				label: 'Prevent Sleep While Working',
+				label: 'Settings: Prevent Sleep While Working',
 				subtext: 'Settings > General',
 			});
 
@@ -43,6 +46,24 @@ describe('buildSettingCommands', () => {
 
 	it('caps a broad query', () => {
 		expect(ids('agent')).toHaveLength(MAX_SETTING_ROWS);
+	});
+
+	it.each(['Settings:', 'settings', 'Setting', 'Settings: '])(
+		'lists them all for "%s"',
+		(query) => {
+			const on = Object.fromEntries(
+				ALL_SEARCHABLE_SETTINGS.flatMap((s) => [s.requiresEncore, s.encoreTile])
+					.filter((flag) => flag !== undefined)
+					.map((flag) => [flag, true])
+			);
+			const rows = buildSettingCommands({ query, encoreFeatures: on });
+			expect(rows).toHaveLength(ALL_SEARCHABLE_SETTINGS.length);
+			expect(rows.every((row) => row.label.startsWith('Settings: '))).toBe(true);
+		}
+	);
+
+	it('has no limit once the prefix is typed', () => {
+		expect(ids('settings: agent').length).toBeGreaterThan(MAX_SETTING_ROWS);
 	});
 
 	it('jumps to the stand-in anchor of a setting whose control is outside Settings', () => {

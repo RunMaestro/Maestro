@@ -207,7 +207,7 @@ export function NotificationsPanel({
 						/>
 
 						{/* Command Chain Configuration */}
-						<div className="mt-3">
+						<div className="mt-3" data-setting-id="notifications-custom-command">
 							<label className="block text-xs font-medium opacity-70 mb-1">Command Chain</label>
 							<div className="flex gap-2">
 								<input
@@ -388,7 +388,7 @@ export function NotificationsPanel({
 						/>
 
 						{/* Command Configuration */}
-						<div className="mt-3">
+						<div className="mt-3" data-setting-id="notifications-idle-command">
 							<label className="block text-xs font-medium opacity-70 mb-1">Command</label>
 							<div className="flex gap-2">
 								<input
@@ -612,6 +612,7 @@ export function NotificationsPanel({
 				<SectionCard theme={theme}>
 					<ToggleSettingRow
 						theme={theme}
+						data-setting-id="notifications-center-enabled"
 						title="Enable notification center"
 						description="Record every toast and show a bell with the unread count in the Left Bar header. Off records nothing; earlier history is kept."
 						checked={inboxEnabled}
@@ -627,6 +628,7 @@ export function NotificationsPanel({
 					>
 						<ToggleSettingRow
 							{...inboxOptionProps}
+							data-setting-id="notifications-center-large"
 							title="Use a larger notification center"
 							description="Use a wider, taller inbox while keeping it within the window."
 							checked={settings.notificationCenterLarge}
@@ -635,6 +637,7 @@ export function NotificationsPanel({
 						/>
 						<ToggleSettingRow
 							{...inboxOptionProps}
+							data-setting-id="notifications-center-details"
 							title="Expand notification details"
 							description="Read full source names, titles, and messages inside the inbox."
 							checked={settings.notificationCenterDetails}
@@ -643,6 +646,7 @@ export function NotificationsPanel({
 						/>
 						<ToggleSettingRow
 							{...inboxOptionProps}
+							data-setting-id="notifications-center-keyboard"
 							title="Keyboard navigation in the notification center"
 							description="Focus the inbox when it opens and navigate entries with arrow keys."
 							checked={settings.notificationCenterKeyboardNavigation}
@@ -651,6 +655,7 @@ export function NotificationsPanel({
 						/>
 						<ToggleSettingRow
 							{...inboxOptionProps}
+							data-setting-id="notifications-center-queued-replies"
 							title="Record each queued reply"
 							description="Keep every completed queued reply in notification history. By default, only the final reply is recorded."
 							checked={settings.notificationHistoryQueuedReplies}
@@ -659,6 +664,7 @@ export function NotificationsPanel({
 						/>
 						<ToggleSettingRow
 							{...inboxOptionProps}
+							data-setting-id="notifications-center-auto-run-tasks"
 							title="Record each Auto Run task"
 							description="Keep each completed Auto Run task in notification history. By default, run outcomes, warnings, and errors are recorded."
 							checked={settings.notificationHistoryAutoRunTasks}

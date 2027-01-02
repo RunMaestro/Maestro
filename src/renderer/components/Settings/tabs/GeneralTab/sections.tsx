@@ -105,6 +105,7 @@ const RENDERING_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'disableGpuAcceleration',
+			'data-setting-id': 'general-disable-gpu',
 			title: 'Disable GPU acceleration',
 			titleClassName: 'font-medium',
 			description: 'Use software rendering instead of GPU. Requires restart to take effect.',
@@ -116,6 +117,7 @@ const RENDERING_SPEC: SettingsSectionSpec = {
 		{
 			kind: 'toggle',
 			key: 'disableConfetti',
+			'data-setting-id': 'general-disable-confetti',
 			title: (
 				<span className="flex items-center gap-2">
 					<PartyPopper className="w-4 h-4" />
@@ -343,6 +345,7 @@ function AutoResume({ theme }: SettingsSectionProps) {
 					>
 						<NumberSettingRow
 							theme={theme}
+							data-setting-id="general-auto-resume-check-every"
 							label="Check for availability every (hours)"
 							min={1}
 							value={autoResumeCheckIntervalHours}
@@ -350,6 +353,7 @@ function AutoResume({ theme }: SettingsSectionProps) {
 						/>
 						<NumberSettingRow
 							theme={theme}
+							data-setting-id="general-auto-resume-give-up"
 							label="Give up after (days)"
 							min={1}
 							value={autoResumeGiveUpDays}
@@ -382,6 +386,7 @@ function CrossAgentMentions({ theme }: SettingsSectionProps) {
 			<SectionCard theme={theme} className="">
 				<ChoiceSettingRow
 					theme={theme}
+					data-setting-id="general-cross-agent-mode"
 					title="Consult or Delegate"
 					description={
 						crossAgentMentionsWritable
@@ -410,6 +415,7 @@ function CrossAgentMentions({ theme }: SettingsSectionProps) {
 			<SectionCard theme={theme} className="mt-3">
 				<ChoiceSettingRow
 					theme={theme}
+					data-setting-id="general-cross-agent-handoffs"
 					title="Hand-offs"
 					description={
 						crossAgentHandoffsWritable
@@ -486,6 +492,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 	const placements = [
 		{
 			key: 'ai',
+			'data-setting-id': 'general-new-tab-placement',
 			title: 'New tab placement',
 			description: 'Where new AI tabs appear in the tab bar.',
 			value: s.newTabPlacement,
@@ -493,6 +500,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 		},
 		{
 			key: 'browser',
+			'data-setting-id': 'general-new-browser-tab-placement',
 			title: 'New browser tab placement',
 			description: 'Where new browser tabs appear in the tab bar.',
 			value: s.newBrowserTabPlacement,
@@ -500,6 +508,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 		},
 		{
 			key: 'terminal',
+			'data-setting-id': 'general-new-terminal-placement',
 			title: 'New terminal placement',
 			description: 'Where new terminal tabs appear in the tab bar.',
 			value: s.newTerminalPlacement,
@@ -507,6 +516,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 		},
 		{
 			key: 'file',
+			'data-setting-id': 'general-opened-file-placement',
 			title: 'Opened file placement',
 			description: 'Where opened file preview tabs appear in the tab bar.',
 			value: s.openedFilePlacement,
@@ -520,6 +530,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 			<SectionCard theme={theme}>
 				<ToggleSettingRow
 					theme={theme}
+					data-setting-id="general-auto-name-tabs"
 					title="Automatically name tabs based on first message"
 					titleClassName="font-medium"
 					description="When you send your first message to a new tab, an AI will analyze it and generate a descriptive tab name. The naming request runs in parallel and leaves no history."
@@ -543,6 +554,7 @@ function TabBehavior({ theme }: SettingsSectionProps) {
 				{placements.map((item) => (
 					<ChoiceSettingRow
 						key={item.key}
+						data-setting-id={item['data-setting-id']}
 						theme={theme}
 						title={item.title}
 						description={item.description}
@@ -632,7 +644,16 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		Component: ConductorProfileSection,
 	},
 	{ key: 'maestroCli', settingIds: ['general-maestro-cli'], Component: MaestroCliSection },
-	{ key: 'shell', settingIds: ['general-default-shell'], Component: ShellSettingsSection },
+	{
+		key: 'shell',
+		settingIds: [
+			'general-default-shell',
+			'general-shell-configuration',
+			'general-shell-path',
+			'general-shell-arguments',
+		],
+		Component: ShellSettingsSection,
+	},
 	{ key: 'logLevel', settingIds: ['general-log-level'], Component: LogLevel },
 	{ key: 'githubCli', settingIds: ['general-gh-path'], Component: GitHubCliSection },
 	{
@@ -642,12 +663,23 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'inputBehavior',
-		settingIds: ['general-input-behavior', 'general-forced-parallel', 'general-send-button-menu'],
+		settingIds: [
+			'general-input-behavior',
+			'general-send-key',
+			'general-send-key-expanded',
+			'general-forced-parallel',
+			'general-forced-parallel-trigger',
+			'general-send-button-menu',
+		],
 		Component: InputBehaviorSection,
 	},
 	{
 		key: 'crossAgentMentions',
-		settingIds: ['general-cross-agent-mentions'],
+		settingIds: [
+			'general-cross-agent-mentions',
+			'general-cross-agent-mode',
+			'general-cross-agent-handoffs',
+		],
 		Component: CrossAgentMentions,
 	},
 	{
@@ -661,7 +693,12 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'autoResume',
-		settingIds: ['general-auto-resume', 'general-auto-resume-interval'],
+		settingIds: [
+			'general-auto-resume',
+			'general-auto-resume-interval',
+			'general-auto-resume-check-every',
+			'general-auto-resume-give-up',
+		],
 		Component: AutoResume,
 	},
 	{
@@ -681,7 +718,15 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'tabBehavior',
-		settingIds: ['general-tab-behavior', 'general-shorten-tab-names'],
+		settingIds: [
+			'general-tab-behavior',
+			'general-auto-name-tabs',
+			'general-new-tab-placement',
+			'general-new-browser-tab-placement',
+			'general-new-terminal-placement',
+			'general-opened-file-placement',
+			'general-shorten-tab-names',
+		],
 		Component: TabBehavior,
 	},
 	{
@@ -701,7 +746,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		Component: QuitConfirmation,
 	},
 	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: PowerSection },
-	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
+	{
+		key: 'rendering',
+		settingIds: ['general-rendering', 'general-disable-gpu', 'general-disable-confetti'],
+		Component: Rendering,
+	},
 	{ key: 'applause', settingIds: ['general-applause'], Component: Applause },
 	{
 		key: 'discovery',
@@ -713,6 +762,7 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		settingIds: [
 			'general-updates',
 			'general-auto-install-updates',
+			'general-auto-install-max-wait',
 			'general-beta-updates',
 			'general-harness-rule-updates',
 		],
@@ -727,8 +777,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'browser',
 		settingIds: [
 			'general-browser',
+			'general-system-browser',
+			'general-browser-home-url',
 			'general-html-double-click',
 			'general-browser-keepalive',
+			'general-browser-keepalive-limit',
 			'general-design-mode-collapse-panels',
 		],
 		Component: BrowserSection,

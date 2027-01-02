@@ -50,6 +50,7 @@ export function SshRemoteIgnoreSection({
 	return (
 		<IgnorePatternsSection
 			theme={theme}
+			gitignoreSettingId="ssh-honor-gitignore"
 			title="Remote Ignore Patterns"
 			description="Configure glob patterns for folders to exclude when indexing remote files via SSH. These patterns apply to all SSH connections."
 			ignorePatterns={ignorePatterns}

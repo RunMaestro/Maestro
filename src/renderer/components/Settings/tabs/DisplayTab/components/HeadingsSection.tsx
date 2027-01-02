@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { Heading, Undo2 } from 'lucide-react';
 import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
+import { headingSettingId } from '../../../searchableSettingsDisplay';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
 import { SectionCard } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
@@ -57,7 +58,12 @@ export function HeadingsSection({ theme }: SettingsSectionProps) {
 		const style = headingTypography[level];
 		const number = level.slice(1);
 		return (
-			<div key={level} className="min-w-0 flex flex-col gap-1" data-testid={`heading-${level}`}>
+			<div
+				key={level}
+				data-setting-id={headingSettingId(level)}
+				className="min-w-0 flex flex-col gap-1"
+				data-testid={`heading-${level}`}
+			>
 				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
 					Heading {number}
 				</span>

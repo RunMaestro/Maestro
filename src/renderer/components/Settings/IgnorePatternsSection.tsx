@@ -53,6 +53,10 @@ export interface IgnorePatternsSectionProps {
 	 * just duplicate that heading.
 	 */
 	hideEyebrow?: boolean;
+	/** Anchor for the "Honor .gitignore" checkbox, so Settings search can land on it. */
+	gitignoreSettingId?: string;
+	/** Anchor for the whole card. */
+	'data-setting-id'?: string;
 }
 
 export function IgnorePatternsSection({
@@ -68,6 +72,8 @@ export function IgnorePatternsSection({
 	onHonorGitignoreChange,
 	onReset,
 	hideEyebrow = false,
+	gitignoreSettingId,
+	'data-setting-id': dataSettingId,
 }: IgnorePatternsSectionProps) {
 	// Local state for the new pattern input
 	const [newPattern, setNewPattern] = useState('');
@@ -118,6 +124,7 @@ export function IgnorePatternsSection({
 
 	return (
 		<div
+			data-setting-id={dataSettingId}
 			className="flex items-start gap-3 p-4 rounded-xl border relative"
 			style={{ backgroundColor: theme.colors.bgMain, borderColor: theme.colors.border }}
 		>
@@ -139,7 +146,7 @@ export function IgnorePatternsSection({
 
 				{/* Honor .gitignore checkbox (optional) */}
 				{showHonorGitignore && onHonorGitignoreChange && (
-					<div className="mb-4">
+					<div className="mb-4" data-setting-id={gitignoreSettingId}>
 						<label className="flex items-center gap-2 cursor-pointer">
 							<Checkbox theme={theme} checked={honorGitignore} onChange={onHonorGitignoreChange} />
 							<div className="flex items-center gap-1.5">

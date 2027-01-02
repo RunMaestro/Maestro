@@ -212,7 +212,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 
 				<SectionCard theme={theme}>
 					{/* Host boundary preset */}
-					<div>
+					<div data-setting-id="encore-cue-boundary-preset">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 							Boundary preset
 						</div>
@@ -279,6 +279,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 						<div className="pt-3 border-t space-y-3" style={{ borderColor: theme.colors.border }}>
 							<ToggleSettingRow
 								theme={theme}
+								data-setting-id="encore-cue-susfactor"
 								title="Screen external triggers with SusFactor"
 								ariaLabel="Screen external triggers with SusFactor"
 								description={
@@ -297,7 +298,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 							/>
 
 							{effectiveSusFactorEnabled && (
-								<div>
+								<div data-setting-id="encore-cue-susfactor-fail-mode">
 									<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 										When SusFactor is unavailable
 									</div>
@@ -343,7 +344,11 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 
 					{/* Collapsible custom runtime limits */}
 					{cueState.cueSettingsLoaded && (
-						<div className="pt-3 border-t" style={{ borderColor: theme.colors.border }}>
+						<div
+							data-setting-id="encore-cue-custom-limits"
+							className="pt-3 border-t"
+							style={{ borderColor: theme.colors.border }}
+						>
 							<div className="flex items-center justify-between gap-2">
 								<button
 									type="button"
@@ -485,7 +490,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 						</div>
 					) : (
 						<>
-							<div>
+							<div data-setting-id="encore-cue-timeout">
 								<label
 									htmlFor="cue-timeout-minutes"
 									className="block text-sm font-medium"
@@ -513,7 +518,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								/>
 							</div>
 
-							<div>
+							<div data-setting-id="encore-cue-source-failure">
 								<label
 									htmlFor="cue-timeout-on-fail"
 									className="block text-sm font-medium"
@@ -549,7 +554,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								</div>
 							</div>
 
-							<div>
+							<div data-setting-id="encore-cue-max-concurrent">
 								<label
 									htmlFor="cue-max-concurrent"
 									className="block text-sm font-medium"
@@ -608,7 +613,7 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								/>
 							</div>
 
-							<div>
+							<div data-setting-id="encore-cue-queue-size">
 								<label
 									htmlFor="cue-queue-size"
 									className="block text-sm font-medium"
