@@ -255,7 +255,7 @@ export const UI_SURFACES: UiSurface[] = [
 			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
 		shortcutId: 'recall',
 		commandPalette: 'Search',
-		click: 'the hamburger menu > Search, or Search (all agents) in the tab bar search menu',
+		click: 'the hamburger menu > Search, or Search Everything in the tab bar search menu',
 	},
 	{
 		id: 'tasks',
