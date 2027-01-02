@@ -10,7 +10,7 @@
  * arrive as `dataview:changed`, and a vault's Rebuild Index drops every cached output under that vault.
  */
 
-import { textFingerprint } from './textFingerprint';
+import { textFingerprint } from '../textFingerprint';
 
 /** The blocks the cache holds: DQL, Obsidian Tasks, and DataviewJS. */
 export type DataviewRenderKind = 'dataview' | 'tasks' | 'dataviewjs';

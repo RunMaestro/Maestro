@@ -161,7 +161,7 @@ describe('useSessionLifecycle', () => {
 			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
 			const save = (preset?: string) => {
 				const args: unknown[] = ['session-1', 'Agent'];
-				args[29] = preset;
+				args[30] = preset;
 				act(() => {
 					void result.current.handleSaveEditAgent(
 						...(args as Parameters<typeof result.current.handleSaveEditAgent>)

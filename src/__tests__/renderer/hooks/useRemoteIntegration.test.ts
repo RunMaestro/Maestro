@@ -4,6 +4,9 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 // Pull in Window.maestro. Test files sit outside tsconfig.json include, so the
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
+// Loaded before the hook: agentStore and crossAgentMentions import each other, and the mock
+// below keeps the real module. Entered from the other side, agentStore binds the real planner.
+import '../../../renderer/stores/agentStore';
 import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIntegration';
 import type { Session, AITab, QueuedItem } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';

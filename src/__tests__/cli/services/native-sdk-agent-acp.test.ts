@@ -79,7 +79,7 @@ describe('a failed acp turn in the CLI', () => {
 	});
 
 	it('names a command that is not there', async () => {
-		const agent = new FakeAcpAgent(false);
+		const agent = FakeAcpAgent.notInstalled();
 		const running = run(agent);
 		await vi.waitFor(() => expect(startTurnMock).toHaveBeenCalled());
 		agent.failToStart('gemini');

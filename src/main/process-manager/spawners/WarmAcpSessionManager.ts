@@ -1203,6 +1203,18 @@ export class WarmAcpSessionManager extends WarmSessionManagerBase<
 		super.handleChildExit(lease, exit);
 	}
 
+	/**
+	 * The SDK writes in later microtasks. Ending stdin at once would drop what was just sent:
+	 * `session/close`, and the answer to a permission request that the agent waits for.
+	 */
+	protected override endInput(
+		lease: WarmAcpLease,
+		options?: { sync?: boolean; shutdown?: boolean }
+	): void {
+		if (options?.sync || options?.shutdown) super.endInput(lease);
+		else setImmediate(() => super.endInput(lease));
+	}
+
 	protected override onLeaseClosing(lease: WarmAcpLease): void {
 		stopAcpRemote(lease.launch, lease.lastSessionId);
 		clearTimeout(lease.idleTimer);

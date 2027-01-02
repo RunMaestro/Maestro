@@ -1660,7 +1660,10 @@ describe('process IPC handlers', () => {
 					command: 'my-agent',
 					args: [],
 				})
-			).rejects.toThrow(/ACP Agents is turned off/);
+			).resolves.toMatchObject({
+				success: false,
+				error: expect.stringContaining('ACP Agents is turned off'),
+			});
 			expect(mockProcessManager.spawn).not.toHaveBeenCalled();
 		});
 
@@ -1737,7 +1740,7 @@ describe('process IPC handlers', () => {
 				expect(window.webContents.send).toHaveBeenCalledWith(
 					'process:stderr',
 					'acp-1-ai-tab1',
-					expect.stringContaining('could not be resolved')
+					expect.stringContaining('no longer exists')
 				);
 			});
 

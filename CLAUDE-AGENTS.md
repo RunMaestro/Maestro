@@ -52,7 +52,7 @@ Each agent declares capabilities that control what the UI offers and how a turn 
 | `supportsModelSelection`         | Has a model flag                                                 | Model field and model discovery                                           |
 | `supportsStreamJsonInput`        | Reads stream-json on stdin                                       | Image delivery over stdin                                                 |
 | `supportsPromptViaStdin`         | Reads the prompt from stdin                                      | Windows and long prompt delivery                                          |
-| `supportsThinkingDisplay`        | Emits reasoning                                                  | Thinking toggle, chain of thought export                                  |
+| `supportsThinkingDisplay`        | Emits reasoning                                                  | Thinking toggle                                                           |
 | `supportsContextMerge`           | Can receive merged context                                       | Merge and Send to Agent in the command palette                            |
 | `supportsContextExport`          | Its context can be exported                                      | None (no reader)                                                          |
 | `supportsWizard`                 | Gives reliable structured wizard replies                         | Inline wizard                                                             |

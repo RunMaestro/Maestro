@@ -13,7 +13,7 @@
 import { buildSnapshotKey } from '../agentCapabilities';
 import { stripBlankEnvVars } from '../agentEnvironment';
 import { canonicalJson } from '../canonicalJson';
-import { textFingerprint } from '../dataview/textFingerprint';
+import { textFingerprint } from '../textFingerprint';
 import { asRecord, isRecord } from '../typeGuards';
 import type { AgentCapabilities } from '../types';
 

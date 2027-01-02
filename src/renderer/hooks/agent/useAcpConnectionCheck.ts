@@ -18,6 +18,8 @@ export interface AcpConnectionCheck {
 	/** Null until these settings were tested. */
 	result: AcpConnectionResult | null;
 	isTesting: boolean;
+	/** False without a command, or while an agent on another machine has no remote chosen. */
+	canTest: boolean;
 	test: () => void;
 }
 
@@ -47,9 +49,11 @@ export function useAcpConnectionCheck(request: AcpConnectionRequest): AcpConnect
 		setTesting(null);
 	};
 
+	const remote = request.sessionSshRemoteConfig;
 	return {
 		result: answer?.key === key ? answer.result : null,
 		isTesting: testing === key,
+		canTest: !!request.customPath && (!remote?.enabled || !!remote.remoteId),
 		test: () => void test(),
 	};
 }

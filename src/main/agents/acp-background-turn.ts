@@ -82,7 +82,7 @@ export interface AcpBackgroundTurnInput {
 	ownerAgentId?: string;
 	/** The command that starts the agent. On a remote, the remote's own. */
 	command?: string;
-	/** The agent's own arguments, resolved by `applyAgentConfigOverrides()`. */
+	/** The agent's own arguments, after its config overrides. */
 	args: string[];
 	/** The agent's own variables, resolved the same way. Settings' shell variables go under them. */
 	customEnvVars?: Record<string, string>;

@@ -12,7 +12,7 @@ const onSubmit = vi.fn();
 const onClose = vi.fn();
 /** Positions of the command and of `acpPresetId` in each dialog's arguments. */
 const CREATE = { path: 5, args: 6, preset: 25 };
-const SAVE = { path: 5, args: 6, preset: 29 };
+const SAVE = { path: 5, args: 6, preset: 30 };
 
 const submitted = (positions: typeof CREATE) => {
 	const call = onSubmit.mock.calls[0];

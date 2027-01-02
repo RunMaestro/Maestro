@@ -418,12 +418,17 @@ describe('agent-capabilities', () => {
 			.map(([flag]) => flag);
 		expect(claimed.sort()).toEqual(
 			[
+				'supportsBatchMode',
+				'supportsContextExport',
+				'supportsContextMerge',
+				'supportsGroupChatModeration',
 				'supportsJsonOutput',
 				'supportsResultMessages',
 				'supportsSessionId',
 				'supportsStandardPermissionMode',
 				'supportsStreaming',
 				'supportsThinkingDisplay',
+				'supportsWizard',
 				'usesJsonLineOutput',
 			].sort()
 		);

@@ -51,6 +51,8 @@ export function acpStdioStream(child: ChildProcess, overSsh = false): AcpByteStr
 				};
 				const onEnd = () => controller.close();
 				const onError = (error: Error) => controller.error(error);
+				// Its end is not told again, and a request would wait for an answer until its limit.
+				if (stdout.readableEnded || stdout.destroyed) return onEnd();
 				stdout.on('data', onData);
 				stdout.once('end', onEnd);
 				stdout.once('error', onError);

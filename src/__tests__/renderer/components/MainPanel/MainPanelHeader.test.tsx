@@ -17,7 +17,6 @@ import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContex
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useUIStore } from '../../../../renderer/stores/uiStore';
-import type { AITab } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import { mockTheme } from '../../../helpers/mockTheme';

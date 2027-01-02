@@ -574,8 +574,9 @@ describe('send command', () => {
 
 	it('answers null for the usage figures an ACP agent did not send', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-		vi.mocked(getSessionById).mockReturnValue(mockAgent({ toolType: 'acp' }));
-		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/my-agent' });
+		vi.mocked(getSessionById).mockReturnValue(
+			mockAgent({ toolType: 'acp', customPath: '/usr/bin/my-agent' })
+		);
 		vi.mocked(spawnAgent).mockResolvedValue({
 			success: true,
 			response: 'Hello',

@@ -19,6 +19,7 @@ import {
 	getAgentCapabilities,
 	getVisibleAgentDefinitions,
 } from '../index';
+import { cliTransportRefusal } from '../providers/native-control';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const DOC = path.join(REPO_ROOT, 'docs/maestro-lib.md');
@@ -176,7 +177,10 @@ describe('docs/maestro-lib.md facts', () => {
 		const expected = getVisibleAgentDefinitions()
 			.map((definition) => {
 				const capabilities = getAgentCapabilities(definition.id);
-				const runs = capabilities.supportsBatchMode && createOutputParser(definition.id) !== null;
+				const runs =
+					capabilities.supportsBatchMode &&
+					createOutputParser(definition.id) !== null &&
+					cliTransportRefusal(definition.id) === undefined;
 				const resumes = runs && capabilities.supportsResume && Boolean(definition.resumeArgs);
 				const readOnly = runs && definition.readOnlyCliEnforced === true;
 				return [definition.id, definition.name, yesNo(runs), yesNo(resumes), yesNo(readOnly)];

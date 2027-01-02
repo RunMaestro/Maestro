@@ -537,7 +537,7 @@ describe.each([
 	);
 
 	it('names the missing command and how to install it', async () => {
-		const agent = new FakeAcpAgent(false);
+		const agent = FakeAcpAgent.notInstalled();
 		const h = start(agent);
 		await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
 		agent.failToStart('gemini');

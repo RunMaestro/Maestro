@@ -283,6 +283,15 @@ export abstract class WarmSessionManagerBase<
 		// Subclasses close transport connections on unexpected child exit.
 	}
 
+	/** Close the process's stdin, which tells it that no more work comes. */
+	protected endInput(lease: TLease, _options?: { sync?: boolean; shutdown?: boolean }): void {
+		try {
+			lease.turn.child.stdin?.end();
+		} catch {
+			// Ignore already closed stdin
+		}
+	}
+
 	async closeLease(
 		lease: TLease,
 		options?: { sync?: boolean; shutdown?: boolean; reason?: string }
@@ -302,11 +311,7 @@ export abstract class WarmSessionManagerBase<
 			warm: false,
 		});
 		this.onLeaseClosing(lease);
-		try {
-			lease.turn.child.stdin?.end();
-		} catch {
-			// Ignore already closed stdin
-		}
+		this.endInput(lease, options);
 		if (lease.turn.child.pid) {
 			stopProcess(
 				{ child: lease.turn.child },

@@ -842,6 +842,8 @@ class WarmAcpTurn extends AcpTurnBase {
 		this.cancelled = true;
 		this.killRequested = true;
 		this.killOptions = options;
+		// Before the lease closes, because the answer goes out on its connection.
+		this.withdrawPermissions('cancelled');
 		if (this.lease) {
 			await warmAcpSessionManager.closeLease(this.lease, {
 				sync: options?.sync,

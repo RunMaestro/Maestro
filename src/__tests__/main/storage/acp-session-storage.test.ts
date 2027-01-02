@@ -246,7 +246,10 @@ describe('AcpSessionStorage', () => {
 	});
 
 	it('answers a search with what it read when a conversation is slow to open', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		// The awake clock takes time that its own interval did not see for a sleeping computer.
+		vi.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+		});
 		const conversations = { a: [said('user', 'needle')], b: [said('user', 'needle')] };
 		const reader = agentWith(conversations);
 		starts(agentWith(conversations), reader);
@@ -269,7 +272,7 @@ describe('AcpSessionStorage', () => {
 		});
 
 		it('names the command that is not installed', async () => {
-			const agent = new FakeAcpAgent();
+			const agent = FakeAcpAgent.notInstalled();
 			mockSpawn.mockImplementationOnce((command: string) => {
 				setImmediate(() => agent.failToStart(command));
 				return agent;

@@ -1015,7 +1015,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 - **Whether an agent's provider can start on this machine (CLI):** `localProviderProblem()` in `src/cli/services/local-provider.ts`
 - **A synopsis prompt that carries the conversation:** `synopsisPromptWithTranscript()` in `src/shared/synopsis.ts`
 - **Running the Cue turn of an `acp` agent without the desktop:** `runCueAcpTurn()` in `src/cli/services/cue-acp-run.ts`
-- **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/dataview/textFingerprint.ts`
+- **A short synchronous key from a text, in any process:** `textFingerprint()` in `src/shared/textFingerprint.ts`
 - **Whether a provider has a CLI turn, or a program of its own:** `cliTransportRefusal()`, `isNativeOnlyProvider()` in `src/shared/maestro-lib/providers/native-control.ts`; `hasOwnBinary()` in `src/shared/maestro-lib/providers/definitions.ts`
 - **Whether a provider can be started on this machine:** `canStartProvider()` in `src/shared/maestro-lib/providers/native-control.ts`
 - **Sending waiting startup retries once an account signs in:** `retryStartupOutagesNow()` in `src/renderer/stores/retryStore.ts`; `sharesProviderAccount()` in `src/renderer/stores/authOutageStore.ts`

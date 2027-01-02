@@ -21,6 +21,9 @@ await build({
 	target: 'node22',
 	format: 'esm',
 	packages: 'external',
+	// Plain Node has no Electron API. Main-process modules in the bundle import it for their
+	// stores, so they get the same stand-in as in maestro-cli (scripts/build-cli.mjs).
+	alias: { electron: path.join(workspace, 'src/cli/electron-shim.cjs') },
 	logLevel: 'warning',
 });
 const { main } = await import(pathToFileURL(bundle).href);

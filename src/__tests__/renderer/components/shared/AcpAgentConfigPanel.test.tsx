@@ -113,7 +113,7 @@ describe('the ACP preset picker', () => {
 
 		render(<Harness agent={agentOf('codex', 'Codex')} path="/bin/codex" />);
 		expect(screen.queryByTestId('acp-preset')).not.toBeInTheDocument();
-		expect(screen.getByLabelText('Path')).toBeInTheDocument();
+		expect(screen.getByRole('textbox', { name: 'Path' })).toBeInTheDocument();
 		expect(checkCommand).not.toHaveBeenCalled();
 	});
 });
@@ -124,7 +124,7 @@ it('offers no Current/Native choice and nothing to detect, because ACP has only 
 	expect(screen.queryByTitle('Re-detect agent path')).not.toBeInTheDocument();
 	unmount();
 
-	render(<Harness agent={agentOf('codex', 'Codex')} />);
+	render(<Harness agent={agentOf('copilot-cli', 'Copilot-CLI')} />);
 	expect(screen.getByTestId('harness-control-mode-option')).toBeInTheDocument();
 	expect(screen.getByTitle('Re-detect agent path')).toBeInTheDocument();
 });

@@ -822,6 +822,8 @@ async function spawnAcpNative(
 		if (!planned.ok) return spawnFailureResult(planned.error);
 		ssh = planned.launch;
 	}
+	// Loaded before the start: a process that ends during the import would end its output unheard.
+	const sdk = await import('@agentclientprotocol/sdk');
 	const spawnPlan = ssh ?? planSpawnShell(command, args, { runInShell: false });
 	const turn = startTurn(
 		{
@@ -860,7 +862,6 @@ async function spawnAcpNative(
 	let agentError: AgentError | undefined;
 	/** The turn ended, but its answer is not a finished one. */
 	let problem: string | undefined;
-	const sdk = await import('@agentclientprotocol/sdk');
 	const handlers: AcpClientHandlers = {
 		onPermission: (request, signal) =>
 			askAcpPermission(

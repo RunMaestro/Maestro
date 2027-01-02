@@ -26,7 +26,10 @@ const element = (props: Partial<AcpConnectionTestProps> = {}) => (
 );
 const button = () => screen.getByRole('button', { name: /test/i });
 
-beforeEach(() => checkAcpConnection.mockReset());
+// In braces: vitest runs a function that `beforeEach` returns, and a mock is one.
+beforeEach(() => {
+	checkAcpConnection.mockReset();
+});
 
 describe('AcpConnectionTest', () => {
 	it('starts nothing by itself, then sends the settings as they would be saved', async () => {

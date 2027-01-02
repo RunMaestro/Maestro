@@ -38,7 +38,7 @@ export function AcpConnectionTest({
 	sshRemoteId,
 }: AcpConnectionTestProps) {
 	// As the dialogs save them, so the result is stored where the saved agent looks for it.
-	const { result, isTesting, test } = useAcpConnectionCheck({
+	const { result, isTesting, canTest, test } = useAcpConnectionCheck({
 		customPath: command.trim() || undefined,
 		customArgs: args.trim() || undefined,
 		customEnvVars: Object.keys(envVars).length > 0 ? envVars : undefined,
@@ -47,7 +47,6 @@ export function AcpConnectionTest({
 			? { enabled: true, remoteId: sshRemoteId ?? null }
 			: undefined,
 	});
-	const canTest = command.trim() !== '' && (!isSshEnabled || !!sshRemoteId);
 
 	return (
 		<div className="mt-3" onClick={(e) => e.stopPropagation()} data-testid="acp-connection-test">

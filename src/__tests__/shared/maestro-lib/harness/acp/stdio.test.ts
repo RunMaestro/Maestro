@@ -32,4 +32,15 @@ describe('acpStdioStream', () => {
 		agent.stdout.end();
 		await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
 	});
+
+	it('ends at once for a process whose output had ended before', async () => {
+		const agent = new FakeAcpAgent();
+		const ended = vi.fn();
+		agent.stdout.once('end', ended).resume();
+		agent.stdout.end();
+		await vi.waitFor(() => expect(ended).toHaveBeenCalled(), { interval: 5 });
+
+		const { readable } = acpStdioStream(agent as unknown as ChildProcess);
+		await expect(readable.getReader().read()).resolves.toMatchObject({ done: true });
+	});
 });

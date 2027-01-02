@@ -22,7 +22,7 @@ export type ClientMessage = {
 
 /** An ACP v1 agent in this process, shaped like the child `spawn()` returns. */
 export class FakeAcpAgent extends EventEmitter {
-	pid = 4242;
+	pid: number | undefined = 4242;
 	exitCode: number | null = null;
 	signalCode: NodeJS.Signals | null = null;
 	stdout = new PassThrough();
@@ -106,7 +106,7 @@ export class FakeAcpAgent extends EventEmitter {
 			},
 			final: (callback) => {
 				callback();
-				if (!this.staysAfterInput) this.exit(0);
+				if (!this.staysAfterInput && this.pid !== undefined) this.exit(0);
 			},
 		});
 	}
@@ -141,7 +141,14 @@ export class FakeAcpAgent extends EventEmitter {
 			.map(({ method, params }) => ({ method, params }));
 	}
 
-	/** What Node reports for an executable that is not there: no process, only an error. */
+	/** An executable that is not there: no process, so nothing reads stdin or answers. */
+	static notInstalled(): FakeAcpAgent {
+		const agent = new FakeAcpAgent(false);
+		agent.pid = undefined;
+		return agent;
+	}
+
+	/** What Node reports for {@link notInstalled}: only an error. */
 	failToStart(command: string): void {
 		this.emit('error', Object.assign(new Error(`spawn ${command} ENOENT`), { code: 'ENOENT' }));
 		this.stdout.end();
@@ -157,6 +164,7 @@ export class FakeAcpAgent extends EventEmitter {
 	}
 
 	private handle(msg: ClientMessage): void {
+		if (this.pid === undefined) return;
 		this.written.push(msg);
 		if (msg.method && this.ignores.includes(msg.method)) return;
 		if (msg.method === 'initialize') {

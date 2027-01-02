@@ -45,6 +45,7 @@ vi.mock('../../../../renderer/stores/sessionStore', async (importOriginal) => {
 			setState: (next: Partial<typeof storeState>) => Object.assign(storeState, next),
 		}),
 		selectSessionById: vi.fn((id: string) => mockSelectSessionByIdImpl(id)),
+		getSessionById: (id: string) => mockSelectSessionByIdImpl(id)(storeState),
 		mapSessionTab: actual.mapSessionTab,
 		updateSessionWith: (sessionId: string, updater: (session: Session) => Session) => {
 			const mapUpdater = (prev: Session[]) =>

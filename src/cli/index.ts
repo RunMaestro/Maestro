@@ -58,7 +58,6 @@ import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
 import { isSeasonReviewOpen, resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
-import { enabledProviderIds } from '../shared/providerEncoreGate';
 
 const EXIT_INVALID_USAGE = 2;
 
@@ -2862,7 +2861,7 @@ registerSubcommands(
 			{
 				'!-d, --cwd <path>': 'Working directory for the agent',
 				'-t, --type <type>': [
-					`Agent type (${enabledProviderIds(CREATE_AGENT_TYPES, encoreFlags).join(', ')})`,
+					`Agent type (${CREATE_AGENT_TYPES.filter((id) => id !== 'acp' || encoreFlags.acpAgents).join(', ')})`,
 					'claude-code',
 				],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',

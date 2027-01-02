@@ -65,14 +65,14 @@ Output of DATAVIEW-01 task 2, updated by the Maestro-side recon in task 3 (marke
 
 ### Upstream pin
 
-| Item                             | Value                                                                                                                                           |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repository                       | https://github.com/blacksmithgu/obsidian-dataview                                                                                               |
-| Tag                              | `0.5.68`                                                                                                                                        |
-| Commit                           | `29b1ad87e1f2b964b4fa0c209f11d0622469bdb0` (2025-03-15, "Auto-release 0.5.68")                                                                  |
-| License                          | MIT, "Copyright (c) 2021 Michael Brenan" (`LICENSE.txt`). `util/hash.ts` (cyrb53) is public domain by bryc; keep its header.                    |
-| Existing clone                   | `/Users/pedram/Projects/Maestro/.maestro/playbooks/Working/dataview-src` (at the tag). A fresh clone to `/tmp/dataview-src` is equally valid.   |
-| Obsidian API shapes for the shim | `obsidian@1.4.11` (MIT, the version in upstream's lockfile), unpacked at `.maestro/playbooks/Working/obsidian-api-1.4.11/package/obsidian.d.ts` |
+| Item                             | Value                                                                                                                                                                                   |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repository                       | https://github.com/blacksmithgu/obsidian-dataview                                                                                                                                       |
+| Tag                              | `0.5.68`                                                                                                                                                                                |
+| Commit                           | `29b1ad87e1f2b964b4fa0c209f11d0622469bdb0` (2025-03-15, "Auto-release 0.5.68")                                                                                                          |
+| License                          | MIT, "Copyright (c) 2021 Michael Brenan" (`LICENSE.txt`). `util/hash.ts` (cyrb53) is public domain by bryc; keep its header. The function itself is in `src/shared/textFingerprint.ts`. |
+| Existing clone                   | `/Users/pedram/Projects/Maestro/.maestro/playbooks/Working/dataview-src` (at the tag). A fresh clone to `/tmp/dataview-src` is equally valid.                                           |
+| Obsidian API shapes for the shim | `obsidian@1.4.11` (MIT, the version in upstream's lockfile), unpacked at `.maestro/playbooks/Working/obsidian-api-1.4.11/package/obsidian.d.ts`                                         |
 
 ### What was proven
 
