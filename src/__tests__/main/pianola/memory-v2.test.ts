@@ -1767,6 +1767,53 @@ describe('MemoryStore + MemoryEngine v2 (instant FTS5 recall & lifecycle)', () =
 			})) as MemoryPacket;
 			expect(proposedRecall.memories.map((m) => m.id)).toContain(propOnly.id);
 			expect(proposedRecall.memories.every((m) => m.status !== 'superseded')).toBe(true);
+
+			// 4. Approving a proposal whose canonical claim already exists as current merges instead of duplicating.
+			const existingCurrent = (await engine.request({
+				action: 'remember',
+				text: 'Duplicate merge sentineldelta rule.',
+				kind: 'preference',
+			})) as { id: string };
+			const dupProposal = (await engine.request({
+				action: 'remember',
+				text: 'Duplicate merge sentineldelta rule.',
+				kind: 'preference',
+				actor: 'agent',
+			})) as { id: string };
+			expect(dupProposal.id).not.toBe(existingCurrent.id);
+			const mergedApproved = (await engine.request({
+				action: 'approve',
+				id: dupProposal.id,
+			})) as { id: string; status: string };
+			expect(mergedApproved.id).toBe(existingCurrent.id);
+			expect(mergedApproved.status).toBe('current');
+			expect(engine.store.find(dupProposal.id, userId)).toBeNull();
+
+			// 5. Category filtering in recall pushes into SQL before LIMIT so other categories cannot crowd out matches.
+			const catSearch = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'sentineldelta',
+					allProjects: true,
+					limit: 5,
+					intent: { mode: 'history' },
+					states: ['current', 'contested'],
+					category: 'decision',
+				},
+			})) as MemoryPacket;
+			expect(catSearch.memories).toHaveLength(0);
+			const catPrefSearch = (await engine.request({
+				action: 'recall',
+				query: {
+					query: 'sentineldelta',
+					allProjects: true,
+					limit: 5,
+					intent: { mode: 'history' },
+					states: ['current', 'contested'],
+					category: 'preference',
+				},
+			})) as MemoryPacket;
+			expect(catPrefSearch.memories.map((m) => m.id)).toContain(existingCurrent.id);
 		} finally {
 			await engine.drain();
 			engine.store.close();

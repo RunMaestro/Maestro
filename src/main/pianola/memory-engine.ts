@@ -654,7 +654,8 @@ export class MemoryEngine {
 			intent,
 			limit,
 			Boolean(query.allProjects),
-			query.states
+			query.states,
+			query.category
 		);
 		const memories = hits.map((h) => h.memory);
 		const packet = buildMemoryPacket(memories, MEMORY_ENGINE_SPACE, query.maxCharacters);

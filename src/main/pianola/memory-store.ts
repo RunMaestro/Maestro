@@ -953,27 +953,75 @@ export class MemoryStore {
 
 	/** Promote a proposed or contested memory to current using its full stored text and clear surviving conflicts. */
 	approve(userId: string, uuid: string): ContextualMemory {
-		const row = this.db
-			.prepare('SELECT id, data FROM memories WHERE uuid = ? AND user_id = ? AND excluded = 0')
-			.get(uuid, userId) as { id: number; data: string } | undefined;
-		if (!row) throw new Error('Memory not found');
-		const existing = JSON.parse(row.data) as ContextualMemory;
-		if (existing.status === 'superseded') {
-			throw new Error('Cannot approve an outdated memory');
-		}
-		const next: ContextualMemory = {
-			...existing,
-			status: 'current',
-			support: 'explicit',
-			validTo: null,
-			related: [],
-			conflicts: undefined,
-		};
-		this.db
-			.prepare("UPDATE memories SET state = 'current', valid_to = NULL, data = ? WHERE id = ?")
-			.run(JSON.stringify(next), row.id);
-		this.syncFts(row.id, next);
-		return next;
+		return this.db.transaction(() => {
+			const row = this.db
+				.prepare(
+					'SELECT id, project_id, kind, canonical, data FROM memories WHERE uuid = ? AND user_id = ? AND excluded = 0'
+				)
+				.get(uuid, userId) as
+				| { id: number; project_id: string; kind: string; canonical: string; data: string }
+				| undefined;
+			if (!row) throw new Error('Memory not found');
+			const existing = JSON.parse(row.data) as ContextualMemory;
+			if (existing.status === 'superseded') {
+				throw new Error('Cannot approve an outdated memory');
+			}
+
+			// If approving a proposal whose canonical claim already exists as an active memory,
+			// merge evidence into the existing active row instead of leaving two identical current rows.
+			const duplicate = this.db
+				.prepare(
+					`SELECT id, data FROM memories
+					WHERE user_id = ? AND project_id = ? AND kind = ? AND canonical = ?
+						AND excluded = 0 AND state IN ('current', 'contested') AND id != ?
+					LIMIT 1`
+				)
+				.get(userId, row.project_id, row.kind, row.canonical, row.id) as
+				| { id: number; data: string }
+				| undefined;
+
+			if (duplicate) {
+				const target = JSON.parse(duplicate.data) as ContextualMemory;
+				const evMap = new Map(target.evidence.map((e) => [e.id, e]));
+				for (const e of existing.evidence) evMap.set(e.id, e);
+				const merged: ContextualMemory = {
+					...target,
+					status: 'current',
+					support: 'explicit',
+					validTo: null,
+					pinned: target.pinned || existing.pinned,
+					learnedAt: Math.max(target.learnedAt, existing.learnedAt),
+					alternatives: [...new Set([...target.alternatives, ...existing.alternatives])],
+					evidence: [...evMap.values()],
+					related: [],
+					conflicts: undefined,
+				};
+				this.db
+					.prepare(
+						"UPDATE memories SET state = 'current', valid_to = NULL, pinned = ?, data = ? WHERE id = ?"
+					)
+					.run(merged.pinned ? 1 : 0, JSON.stringify(merged), duplicate.id);
+				this.upsertEvidence(duplicate.id, merged);
+				this.syncFts(duplicate.id, merged);
+				this.db.prepare('DELETE FROM memory_fts WHERE rowid = ?').run(row.id);
+				this.db.prepare('DELETE FROM memories WHERE id = ?').run(row.id);
+				return merged;
+			}
+
+			const next: ContextualMemory = {
+				...existing,
+				status: 'current',
+				support: 'explicit',
+				validTo: null,
+				related: [],
+				conflicts: undefined,
+			};
+			this.db
+				.prepare("UPDATE memories SET state = 'current', valid_to = NULL, data = ? WHERE id = ?")
+				.run(JSON.stringify(next), row.id);
+			this.syncFts(row.id, next);
+			return next;
+		})();
 	}
 
 	forget(userId: string, uuid: string): boolean {
@@ -1084,6 +1132,15 @@ export class MemoryStore {
 	 * Sub-5ms hybrid lexical recall: SQLite FTS5 BM25 + exact path match + project scope
 	 * + explicit/pinned boost + recency decay. Zero ONNX, zero LLM calls.
 	 */
+	private categorySql(category: MemoryListCategory | undefined, alias = ''): string {
+		const col = (name: string) => (alias ? `${alias}.${name}` : name);
+		if (category === 'pinned') return `AND ${col('pinned')} = 1`;
+		if (category === 'preference') return `AND ${col('kind')} IN ('preference', 'commitment')`;
+		if (category === 'decision') return `AND ${col('kind')} = 'decision'`;
+		if (category === 'project') return `AND ${col('kind')} IN ('project', 'context', 'episode')`;
+		return '';
+	}
+
 	recall(
 		userId: string,
 		projectId: string | null,
@@ -1091,7 +1148,8 @@ export class MemoryStore {
 		intent: MemoryRecallIntent = { mode: 'current' },
 		limit = 10,
 		allProjects = false,
-		states?: readonly MemoryStatus[]
+		states?: readonly MemoryStatus[],
+		category?: MemoryListCategory
 	): Array<{ memory: ContextualMemory; score: number }> {
 		const normalizedIntent = validateMemoryRecallIntent(intent);
 		const validStates =
@@ -1104,6 +1162,8 @@ export class MemoryStore {
 						),
 					]
 				: null;
+		const ftsCategoryClause = this.categorySql(category, 'm');
+		const plainCategoryClause = this.categorySql(category);
 		const ftsQuery = buildFtsQuery(query);
 		const wantedPaths = extractPaths(query);
 		const now = Date.now();
@@ -1165,6 +1225,7 @@ export class MemoryStore {
 							AND m.user_id = ?
 							AND m.excluded = 0
 							${scopeClause}
+							${ftsCategoryClause}
 							AND ${intentSql}
 						ORDER BY score
 						LIMIT 80`
@@ -1193,7 +1254,7 @@ export class MemoryStore {
 			const pinnedRows = this.db
 				.prepare(
 					`SELECT id, data FROM memories
-					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state = 'current' AND pinned = 1
+					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} ${plainCategoryClause} AND state = 'current' AND pinned = 1
 					ORDER BY id DESC LIMIT 40`
 				)
 				.all(userId, ...scopeParams) as Array<{ id: number; data: string }>;
@@ -1213,7 +1274,7 @@ export class MemoryStore {
 			const recentRows = this.db
 				.prepare(
 					`SELECT id, data FROM memories
-					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} AND state IN (${browsePlaceholders})
+					WHERE user_id = ? AND excluded = 0 ${plainScopeClause} ${plainCategoryClause} AND state IN (${browsePlaceholders})
 					ORDER BY pinned DESC, id DESC LIMIT 40`
 				)
 				.all(userId, ...scopeParams, ...browseStates) as Array<{ id: number; data: string }>;

@@ -186,6 +186,8 @@ export interface MemoryRecall {
 	intent?: MemoryRecallIntent;
 	/** Optional explicit status subset applied in SQL before LIMIT (used with history intent). */
 	states?: MemoryStatus[];
+	/** Optional UI category filter pushed into SQL before LIMIT. */
+	category?: MemoryListCategory;
 	limit?: number;
 	/** Includes framing/overflow report; minimum 256 characters. */
 	maxCharacters?: number;

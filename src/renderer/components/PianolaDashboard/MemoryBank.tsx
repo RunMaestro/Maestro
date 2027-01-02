@@ -132,7 +132,7 @@ export function MemoryBank({
 			if (seq === loadSeqRef.current) setMemories(next);
 			return;
 		}
-		// Match search states directly in SQL before LIMIT so active/suggestions/outdated toggles agree.
+		// Match search states and category directly in SQL before LIMIT so all filters agree.
 		const states: MemoryStatus[] = ['current', 'contested'];
 		if (showProposed) states.push('proposed');
 		if (showHistory) states.push('superseded');
@@ -143,8 +143,10 @@ export function MemoryBank({
 				projectPath,
 				allProjects: !projectPath,
 				limit: 50,
+				maxCharacters: 100_000,
 				intent: { mode: 'history' },
 				states,
+				category,
 			},
 		});
 		if (seq === loadSeqRef.current) setMemories(packet.memories);
@@ -225,7 +227,7 @@ export function MemoryBank({
 							});
 							setNote('');
 							setCategory('all');
-							await load();
+							await loadRef.current();
 							onMutated?.();
 							if (created?.id) open(created);
 						});
@@ -429,7 +431,7 @@ export function MemoryBank({
 													projectPath: project || undefined,
 												})
 											);
-											await load();
+											await loadRef.current();
 											onMutated?.();
 										});
 									}}
@@ -440,7 +442,7 @@ export function MemoryBank({
 												id: activeSelected.id,
 											});
 											open(promoted);
-											await load();
+											await loadRef.current();
 											onMutated?.();
 										})
 									}
@@ -452,7 +454,7 @@ export function MemoryBank({
 												pinned: !activeSelected.pinned,
 											});
 											setSelected(updated);
-											await load();
+											await loadRef.current();
 										})
 									}
 									onForget={() =>
@@ -462,7 +464,7 @@ export function MemoryBank({
 												void run(async () => {
 													await request({ action: 'forget', id: activeSelected.id });
 													open(null);
-													await load();
+													await loadRef.current();
 													onMutated?.();
 												})
 										)
