@@ -171,16 +171,15 @@ is_protected_push=0
 while read -r local_ref local_sha remote_ref remote_sha; do
 	[ -z "$local_ref$remote_ref" ] && continue
 	case "$local_sha" in "$z40" | "") continue ;; esac
-	case "$remote_ref" in
-		refs/heads/main | refs/heads/rc | refs/heads/acappella)
-			is_protected_push=1
-			;;
-	esac
 	commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || continue
 	case "$remote_ref" in
 		refs/tags/*)
 			# Same rule as the tag-only skip above: a tag on an already-pushed commit adds nothing new.
 			[ -n "$(git branch -r --contains "$commit" 2>/dev/null)" ] && continue
+			is_protected_push=1
+			;;
+		refs/heads/main | refs/heads/rc | refs/heads/acappella)
+			is_protected_push=1
 			;;
 	esac
 	case " $validate_shas " in *" $commit "*) continue ;; esac

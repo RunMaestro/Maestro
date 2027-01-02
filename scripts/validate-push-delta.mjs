@@ -100,6 +100,8 @@ const changedResult = spawnSync(
 	}
 );
 if (changedResult.status !== 0) {
+	const reason = (changedResult.stderr || changedResult.error?.message || '').trim();
+	if (reason) console.error(reason);
 	console.log('[pre-push:delta] git diff failed; falling back to full validate:push.');
 	const fallback = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', 'validate:push'], {
 		cwd: rootDir,
@@ -159,12 +161,21 @@ const PRETTIER_EXT = /\.(?:[cm]?[jt]sx?|json|css|scss|less|md|ya?ml|html)$/i;
 const ESLINT_SRC = /^src\/(?!__tests__\/).*\.[cm]?[jt]sx?$/;
 const ESLINT_DASH = /^(?:src\/__tests__|scripts|src\/shared\/dataview\/vendor)\/.*\.[cm]?[jt]sx?$/;
 const CODE_OR_TEST = /\.(?:[cm]?[jt]sx?|css|json|yml|yaml)$/;
+// Files outside Vitest's module graph whose changes can break unchanged tests
+// (lockfile/dependency changes, Vitest config, or prompt assets read from disk).
+const FULL_TEST_FILES =
+	/^(?:package-lock\.json|package\.json|vitest\.config\.[cm]?[jt]s|src\/prompts\/.*)$/;
 
 const prettierFiles = existingChanged.filter((f) => PRETTIER_EXT.test(f));
 const eslintSrcFiles = existingChanged.filter((f) => ESLINT_SRC.test(f));
 const eslintDashFiles = existingChanged.filter((f) => ESLINT_DASH.test(f));
 const needsCodeChecks = allChanged.some((f) => CODE_OR_TEST.test(f));
-const hasDeletedCodeFile = deletedChanged.some((f) => CODE_OR_TEST.test(f));
+const hasFullTestFile = allChanged.some((f) => FULL_TEST_FILES.test(f));
+const hasDeletedCodeFile = deletedChanged.some(
+	(f) => CODE_OR_TEST.test(f) || FULL_TEST_FILES.test(f)
+);
+const needsTests = needsCodeChecks || hasFullTestFile;
+const runFullTests = hasDeletedCodeFile || hasFullTestFile;
 
 const inCI = Boolean(process.env.CI) && !['0', 'false'].includes(process.env.CI);
 const lock = inCI
@@ -288,7 +299,7 @@ try {
 			`[pre-push:delta] Static checks passed in ${((Date.now() - started) / 1000).toFixed(1)}s.`
 		);
 
-		if (needsCodeChecks) {
+		if (needsTests) {
 			// Use async spawn (not spawnSync) so the event loop keeps serving heavy-lock TCP inquiries.
 			const nativeCode = await runNodeInherit(
 				path.join(rootDir, 'scripts', 'ensure-native-runtime.mjs'),
@@ -299,12 +310,10 @@ try {
 				process.exitCode = nativeCode;
 			} else {
 				const testStart = Date.now();
-				const vitestArgs = hasDeletedCodeFile
-					? ['run']
-					: ['run', '--changed', base, '--passWithNoTests'];
-				if (hasDeletedCodeFile) {
+				const vitestArgs = runFullTests ? ['run'] : ['run', '--changed', base, '--passWithNoTests'];
+				if (runFullTests) {
 					console.log(
-						'[pre-push:delta] Deleted or renamed code file(s) detected; running full Vitest suite.'
+						'[pre-push:delta] Deleted/renamed code, lockfile, or prompt asset change detected; running full Vitest suite.'
 					);
 				}
 				const requiredNodeFlags = ['--max-old-space-size=8192', '--no-experimental-webstorage'];
