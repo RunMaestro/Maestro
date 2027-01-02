@@ -45,6 +45,7 @@ import {
 	PeerConnectError,
 	connectTransportPeerClient,
 	federationPeersOf,
+	peerForwardError,
 	type PeerClient,
 	type PeerTransportLease,
 	type PeerTransportLeaseState,
@@ -1427,7 +1428,8 @@ export class PeerMirrorService {
 								).message
 							: attached.error.message;
 					this.commit(entry, setPeerConnection(entry.state, 'pairing-revoked', message));
-				} else {
+				} else if (entry.state.connection !== 'host-down') {
+					// `host-down` is the transport's own answer, from the dial this reconnect asked for.
 					this.commit(entry, setPeerConnection(entry.state, 'lost', attached.error.message));
 				}
 				return;
@@ -1565,7 +1567,22 @@ export class PeerMirrorService {
 				this.commit(entry, setPeerConnection(entry.state, 'pairing-revoked', state.error.message));
 				return;
 			}
-			this.commit(entry, setPeerConnection(entry.state, 'lost', state.error.message));
+			// The remote answered that no host runs there (it crashed, or was stopped): the state the
+			// first connect gives it, so automatic Federation starts it. Any other failure is the link.
+			const { code } = peerForwardError(entry.state.peerId, state.error);
+			this.commit(
+				entry,
+				setPeerConnection(
+					entry.state,
+					code === 'host-down' ? 'host-down' : 'lost',
+					state.error.message
+				)
+			);
+		} else if (state.status === 'up') {
+			// A host runs there again, and the client has yet to attach: what it reports counts again.
+			if (entry.state.connection === 'host-down') {
+				this.commit(entry, setPeerConnection(entry.state, 'reconnecting', entry.state.error));
+			}
 		} else if (state.status === 'stopped') {
 			this.commit(
 				entry,

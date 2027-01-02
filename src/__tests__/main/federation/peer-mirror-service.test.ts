@@ -538,6 +538,39 @@ describe('PeerMirrorService', () => {
 		expect(h.service.snapshot().peers[0].agents).toHaveLength(1);
 	});
 
+	// Automatic Federation starts a host again only for `host-down` (`ensureHost()`): a host that
+	// crashed while connected used to read `lost` and stayed down.
+	it.each(['not-running', 'host-gone'] as const)(
+		'says host-down, whatever the client reports after it, when a connected host is gone (%s)',
+		async (code) => {
+			const a = fakeHost('a');
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 100 });
+			a.emitLease({
+				status: 'down',
+				error: new SshForwardError(code, 'No maestro-cli host is running on a.'),
+				attempt: 1,
+				retryInMs: 1000,
+			});
+			const hostDown = {
+				connection: 'host-down',
+				error: 'No maestro-cli host is running on a.',
+				agentCount: 1,
+			};
+			a.emit({ type: 'host.reconnecting', attempt: 2, delayMs: 100 });
+			expect(h.service.peers()[0]).toMatchObject(hostDown);
+			a.emit({ type: 'host.lost', reason: 'gave up' });
+			expect(h.service.peers()[0]).toMatchObject(hostDown);
+			// Only the transport ends it: a host runs there again, and a failure now is the client's.
+			a.emitLease({ status: 'up', endpoint: ENDPOINT });
+			expect(h.service.peers()[0].connection).toBe('reconnecting');
+			a.emit({ type: 'host.lost', reason: 'refused twice' });
+			expect(h.service.peers()[0].connection).toBe('lost');
+		}
+	);
+
 	it('reads a transcript lazily, serves a second read from cache, and re-reads a stale tab', async () => {
 		const a = fakeHost('a');
 		const h = harness([remoteOf('a')], { a });
@@ -1766,6 +1799,7 @@ describe('PeerMirrorService', () => {
 				retryInMs: 1000,
 			});
 			a.emit({ type: 'host.reconnecting', attempt: 1, delayMs: 15_000 });
+			a.emitLease({ status: 'up', endpoint: ENDPOINT });
 		}
 
 		it('waits for a reconnect in progress and sends once the host is back (R3)', async () => {

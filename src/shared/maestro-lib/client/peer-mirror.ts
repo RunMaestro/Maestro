@@ -26,6 +26,15 @@ export type PeerMirrorConnection =
 	| 'lost'
 	| PeerConnectErrorCode;
 
+/**
+ * Whether the link to a peer that was attached is given up, not merely reconnecting: a turn running
+ * there has no connection to report on. `host-down` says why, so automatic Federation starts the
+ * host again.
+ */
+export function isLinkGivenUp(connection: PeerMirrorConnection): boolean {
+	return connection === 'lost' || connection === 'host-down';
+}
+
 /** One peer the desktop mirrors. Replaced, never mutated. */
 export interface MirroredPeer {
 	/** `peerIdFor()`: the remote's name, or its id when another remote shares the name. */
@@ -701,9 +710,13 @@ export function applyPeerEvent(
 			const stale = markAllTabsStale(connected.peer);
 			return { peer: stale.peer, push: [...known.push, ...connected.push, ...stale.push] };
 		}
+		// The transport's answer that no host runs there stands until the transport finds one: the
+		// client retries on its own clock, and knows only that an attempt failed or that it gave up.
 		case 'host.reconnecting':
+			if (peer.connection === 'host-down') return { peer, push: [] };
 			return setPeerConnection(peer, 'reconnecting', peer.error);
 		case 'host.lost':
+			if (peer.connection === 'host-down' && !event.code) return { peer, push: [] };
 			return setPeerConnection(
 				peer,
 				event.code === 'pairing-revoked' ? 'pairing-revoked' : 'lost',
