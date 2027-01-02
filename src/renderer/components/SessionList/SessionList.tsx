@@ -3289,6 +3289,7 @@ function SessionListInner(props: SessionListProps) {
 												<button
 													id={`sidebar-header:group:${group.id}`}
 													type="button"
+													data-station-header
 													className="min-w-0 flex-1 px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 													style={{ color: theme.colors.textDim }}
 													title={
@@ -3305,7 +3306,7 @@ function SessionListInner(props: SessionListProps) {
 													) : (
 														<ChevronRight className="w-3 h-3 shrink-0" />
 													)}
-													<Network className="w-4 h-4 shrink-0" />
+													<Network aria-hidden="true" className="w-4 h-4 shrink-0" />
 													<span className="truncate">{group.name}</span>
 													{isTemporary && (
 														<span
