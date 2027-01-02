@@ -72,6 +72,7 @@ import {
 	sendHostedTurn,
 } from '../../services/hostedTurns';
 import { queuedItemHostText } from '../../services/hostedQueuedTurn';
+import { sendHostedTurnOrKeep } from '../../services/hostedSend';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 import { tabRunsUserEntry, userEntryAnswered } from '../../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
@@ -2184,23 +2185,58 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					}
 					if (hostedTargetOf(session)) {
 						let refusal: string | undefined;
-						const receipt = await sendHostedTurn(session, resolvedTabId, command, images ?? [], {
-							held,
-							onRefused: (message) => {
-								refusal = message;
-							},
-							overrides: turnOverrides,
-							...(entryId ? { entryId } : {}),
-							...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
-							...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
-							...(originHost ? { originHost } : {}),
-							...(automated ? { automated: true } : {}),
-						});
-						if (!receipt) {
+						const { receipt, kept, unavailable } = await sendHostedTurnOrKeep(
+							session,
+							resolvedTabId,
+							command,
+							images ?? [],
+							// Another computer's message is that computer's to keep: kept here too, it runs twice.
+							() =>
+								held || originHost || entryId
+									? null
+									: withAgentText(
+											withQueuedTurnOverrides(
+												buildQueuedMessageItem({
+													session,
+													tab: targetTab,
+													text: command,
+													images,
+													planMentions: false,
+												}),
+												turnOverrides
+											)
+										),
+							{
+								held,
+								onRefused: (message) => {
+									refusal = message;
+								},
+								overrides: turnOverrides,
+								...(entryId ? { entryId } : {}),
+								...(agentText?.agentContext ? { agentContext: agentText.agentContext } : {}),
+								...(agentText?.agentNotes ? { agentNotes: agentText.agentNotes } : {}),
+								...(originHost ? { originHost } : {}),
+								...(automated ? { automated: true } : {}),
+							}
+						);
+						if (kept) {
+							const waiting = selectSessionById(sessionId)(
+								useSessionStore.getState()
+							)?.executionQueue;
+							const index = waiting?.findIndex((queued) => queued.id === kept.id) ?? -1;
+							reply({
+								success: true,
+								tabId: resolvedTabId,
+								queued: true,
+								queuePosition: Math.max(1, index + 1),
+								queueLength: waiting?.length ?? 1,
+								itemId: kept.id,
+							});
+						} else if (!receipt) {
 							reply({
 								success: false,
 								tabId: resolvedTabId,
-								error: refusal ?? HOST_DID_NOT_TAKE_IT,
+								error: refusal ?? unavailable ?? HOST_DID_NOT_TAKE_IT,
 							});
 						} else if (receipt.status === 'queued') {
 							reply({

@@ -44,7 +44,11 @@ import { ensureTabTranscript } from '../../services/parkedTranscripts';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { generateId } from '../../utils/ids';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
-import { enqueuePromptForTab, sendQueuedItemNow } from '../../services/queuedPrompt';
+import {
+	buildQueuedMessageItem,
+	enqueuePromptForTab,
+	sendQueuedItemNow,
+} from '../../services/queuedPrompt';
 import { getGrokCommandScope, getGrokSlashCommandRefusal } from '../../slashCommands';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
@@ -71,7 +75,8 @@ import {
 } from '../../../shared/sessionHistoryMessages';
 import { noteDirectDispatch } from '../../stores/retryStore';
 import { requestTabAutoNameForMessage } from '../../services/tabAutoNaming';
-import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { sendHostedTurnOrKeep } from '../../services/hostedSend';
+import { hostedTargetOf } from '../../services/hostedTurns';
 import { dispatchShellCommand } from '../../services/shellCommand';
 import {
 	runMaestroBuiltinCommand,
@@ -443,7 +448,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			const writeTabId = targetTab?.id;
 
 			// A hosted agent's turns run on its Federation host, so the message goes there as
-			// typed (the composer's `sendHostedTurn()`), with the tab's own settings. The host
+			// typed (the composer's `sendHostedTurnOrKeep()`), with the tab's own settings. The host
 			// expands a slash command and runs `/history` and `/skills` itself. A managed Pianola
 			// admission stays with its native owner. The receipt is the host's: it took the
 			// message, or it said why not in a toast.
@@ -513,18 +518,43 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 
 			const sendToHost = async (namesTab = false) => {
 				let refusal: string | undefined;
-				const receipt = await sendHostedTurn(session, writeTabId, command, images ?? [], {
-					automated: true,
-					...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
-					onRefused: (message) => {
-						refusal = message;
-					},
-				});
+				const { receipt, kept, unavailable } = await sendHostedTurnOrKeep(
+					session,
+					writeTabId,
+					command,
+					images ?? [],
+					() =>
+						targetTab
+							? buildQueuedMessageItem({
+									session,
+									tab: targetTab,
+									text: command,
+									images,
+									planMentions: false,
+									automated: true,
+								})
+							: null,
+					{
+						automated: true,
+						...(namesTab ? { nameFrom: { text: command, label: 'remote' } } : {}),
+						onRefused: (message) => {
+							refusal = message;
+						},
+					}
+				);
+				if (kept) {
+					const line =
+						useSessionStore.getState().sessions.find((live) => live.id === sessionId)
+							?.executionQueue ?? [];
+					const position = line.findIndex((item) => item.id === kept.id) + 1;
+					reportDelivery(true, undefined, { itemId: kept.id, position: Math.max(1, position) });
+					return;
+				}
 				// A host has no `--force`: a message for a busy host tab waits in its queue, and the
 				// CLI says queued, never delivered.
 				reportDelivery(
 					!!receipt,
-					receipt ? undefined : hostRefusedReason(refusal ?? HOST_DID_NOT_TAKE_IT),
+					receipt ? undefined : hostRefusedReason(refusal ?? unavailable ?? HOST_DID_NOT_TAKE_IT),
 					receipt?.status === 'queued'
 						? { itemId: receipt.itemId, position: receipt.position }
 						: undefined
