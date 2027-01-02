@@ -32,7 +32,9 @@
 
 import * as fs from 'fs/promises';
 import { assertSerializedJsonIsSafe } from '../../shared/jsonUtils';
+import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 
+const renames = createKeyedWriteQueue();
 let tempSequence = 0;
 
 /**
@@ -96,7 +98,7 @@ export async function atomicWriteFile(
 		const maxRetries = 3;
 		for (let attempt = 0; attempt <= maxRetries; attempt++) {
 			try {
-				await fs.rename(tmp, filePath);
+				await renames.enqueue(filePath, () => fs.rename(tmp, filePath));
 				return;
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException).code;

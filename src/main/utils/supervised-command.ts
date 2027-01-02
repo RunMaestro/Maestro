@@ -75,19 +75,19 @@ export function windowsJobSpawn(
 	notRunMarker: string
 ): ShellSpawn {
 	const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+	// JOBOBJECT_EXTENDED_LIMIT_INFORMATION (144 bytes on 64-bit, 112 on 32-bit), all zero except
+	// LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000 LE at byte offset 16).
+	// Kept in a managed byte[] rather than unmanaged heap allocation so it never leaks or trips Windows AV heuristics.
 	const script = `$ErrorActionPreference = 'Stop'
 try {
 	$api = Add-Type -PassThru -Namespace Maestro -Name Job -MemberDefinition '
 [DllImport("kernel32.dll")] public static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
-[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, IntPtr info, int size);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
 [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();'
-	$memory = [Runtime.InteropServices.Marshal]
-	# JOBOBJECT_EXTENDED_LIMIT_INFORMATION, all zero but LimitFlags = KILL_ON_JOB_CLOSE.
 	$size = if ([IntPtr]::Size -eq 8) { 144 } else { 112 }
-	$info = $memory::AllocHGlobal($size)
-	for ($i = 0; $i -lt $size; $i += 4) { $memory::WriteInt32($info, $i, 0) }
-	$memory::WriteInt32($info, 16, 0x2000)
+	$info = New-Object byte[] $size
+	$info[17] = 0x20
 	$job = $api::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
 	if (-not $api::SetInformationJobObject($job, 9, $info, $size)) { throw 'limits' }
 	if (-not $api::AssignProcessToJobObject($job, $api::GetCurrentProcess())) { throw 'assign' }
@@ -97,7 +97,6 @@ try {
 	$start.UseShellExecute = $false
 	$process = [Diagnostics.Process]::Start($start)
 } catch {
-	# A cmdlet, because constrained language mode refuses [Console] as well.
 	Write-Output ${psQuote(notRunMarker)}
 	exit ${WINDOWS_NOT_RUN_EXIT}
 }
