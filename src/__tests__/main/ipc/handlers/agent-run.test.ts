@@ -5,6 +5,7 @@ const { registeredHandlers, storeMocks, loggerMock } = vi.hoisted(() => ({
 	registeredHandlers: new Map<string, Function>(),
 	storeMocks: {
 		getAgentRun: vi.fn(),
+		getRecentAgentRun: vi.fn(),
 		getCampaign: vi.fn(),
 		listAgentRuns: vi.fn(),
 		listCampaigns: vi.fn(),
@@ -127,6 +128,8 @@ describe('AgentRun IPC handlers', () => {
 
 		expect(storeMocks.appendAgentRunEvent).toHaveBeenCalledWith({ id: 'event-1' });
 		expect(result).toEqual({ success: true, event: { id: 'event-1' } });
+		// The full lookup scans the history, which a write must not do.
+		expect(storeMocks.getAgentRun).not.toHaveBeenCalled();
 	});
 
 	it('lists campaigns with sanitized default options', async () => {

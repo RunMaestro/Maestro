@@ -22,14 +22,25 @@ import {
 } from '../../shared/campaign';
 import { TERMINAL_AGENT_RUN_STATUSES } from '../../shared/agent-run/lifecycle';
 import { assertSerializedJsonIsSafe } from '../../shared/jsonUtils';
+import { logger } from '../../main/utils/logger';
 import { getConfigDirectory } from './storage';
 import { withStoreLock } from './agent-run-lock';
+import {
+	appendRunsToHistory,
+	findRunInHistory,
+	importRunsIntoHistory,
+	keepUnreadableRunsFile,
+	moveEventLogToHistory,
+	readEventsFromHistory,
+	readRunsFromHistory,
+	type AgentRunImport,
+} from './agent-run-history';
 
 const AGENT_RUNS_FILE = 'maestro-agent-runs.json';
 const AGENT_RUNS_ARCHIVE_FILE = 'maestro-agent-runs.1.json';
 const AGENT_RUN_EVENTS_FILE = 'maestro-agent-run-events.jsonl';
-const AGENT_RUN_EVENTS_ARCHIVE_FILE = 'maestro-agent-run-events.1.jsonl';
 const CAMPAIGNS_FILE = 'maestro-campaigns.json';
+const LOG_CONTEXT = '[AgentRunStore]';
 
 // Retention bound for the runs snapshot, mirroring the events-log bounds below.
 //
@@ -50,14 +61,15 @@ const AGENT_RUNS_MAX_TERMINAL = 2000;
 // at a time made a full store pay for that on each run that finished.
 const AGENT_RUNS_EVICTION_SLACK = 200;
 // The archive is bounded too, or it would simply become the unbounded file we
-// just fixed. Together these retain ~2x the live cap before the oldest runs
-// are finally dropped.
+// just fixed. Runs past it move to the append-only history
+// (agent-run-history.ts), which has no bound: retention moves a run, and never
+// deletes one.
 const AGENT_RUNS_ARCHIVE_MAX = 2000;
 
 // Rotation bounds for the events JSONL. When either threshold is exceeded the
-// current log is archived to AGENT_RUN_EVENTS_ARCHIVE_FILE and a fresh file is
-// started. readAgentRunEvents only reads the current file; archived files are
-// retained on disk for forensics but are not merged back in.
+// current log moves to the history under a name of its own and a fresh file is
+// started. readAgentRunEvents only reads the current file;
+// readAgentRunEventHistory reads the rotated ones too.
 const AGENT_RUN_EVENTS_MAX_LINES = 5000;
 const AGENT_RUN_EVENTS_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -69,6 +81,8 @@ export interface ListAgentRunsOptions {
 	campaignId?: string;
 	limit?: number;
 	offset?: number;
+	/** Also list the runs in the history. Scans files that only grow: on request only. */
+	includeHistory?: boolean;
 }
 
 export interface ListCampaignsOptions {
@@ -329,6 +343,10 @@ function rawRunId(entry: unknown): string | undefined {
  * Fold newly evicted runs into the archive, newest first, capped at
  * AGENT_RUNS_ARCHIVE_MAX. Callers MUST hold the store lock.
  *
+ * Runs past the cap go to the history BEFORE the archive is written without
+ * them. If that fails they stay in the archive, over its cap, and the next
+ * eviction tries again.
+ *
  * Deduped by id, keeping the newest `updatedAt`. A run CAN legitimately be
  * archived twice: evicted while terminal, reopened by an audited action (which
  * writes a fresh copy to the live file), then evicted again. Without this the
@@ -338,21 +356,45 @@ function rawRunId(entry: unknown): string | undefined {
 function archiveEvictedRuns(evicted: unknown[]): void {
 	const newestById = new Map<string, unknown>();
 	const unidentified: unknown[] = [];
-	for (const entry of [...evicted, ...readRunsArchiveEntries()]) {
+	const existing = readRunsArchiveEntries();
+	const archivePath = getStorePath(AGENT_RUNS_ARCHIVE_FILE);
+	// A file with nothing readable in it is damaged, not empty.
+	if (existing.length === 0 && fs.existsSync(archivePath)) keepUnreadableRunsFile(archivePath);
+	for (const entry of [...evicted, ...existing]) {
 		const id = rawRunId(entry);
 		if (id === undefined) {
 			unidentified.push(entry);
 			continue;
 		}
-		const existing = newestById.get(id);
-		if (existing === undefined || rawRunUpdatedAt(entry) > rawRunUpdatedAt(existing)) {
+		const newest = newestById.get(id);
+		if (newest === undefined || rawRunUpdatedAt(entry) > rawRunUpdatedAt(newest)) {
 			newestById.set(id, entry);
 		}
 	}
-	const merged = [...newestById.values(), ...unidentified]
-		.sort((left, right) => rawRunUpdatedAt(right) - rawRunUpdatedAt(left))
-		.slice(0, AGENT_RUNS_ARCHIVE_MAX);
-	atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: merged.map(boundAgentRunEntry) });
+	const merged = [...newestById.values(), ...unidentified].sort(
+		(left, right) => rawRunUpdatedAt(right) - rawRunUpdatedAt(left)
+	);
+	const overflow = merged.slice(AGENT_RUNS_ARCHIVE_MAX);
+	const mayTrim =
+		overflow.length === 0 || moveToHistory('runs', () => appendRunsToHistory(overflow));
+	const retained = mayTrim ? merged.slice(0, AGENT_RUNS_ARCHIVE_MAX) : merged;
+	atomicWriteJson(AGENT_RUNS_ARCHIVE_FILE, { runs: retained.map(boundAgentRunEntry) });
+}
+
+/**
+ * Run a move into the history. False when it failed: the caller then keeps what
+ * it has, past its bound, because a file that is too big beats a lost record.
+ */
+function moveToHistory(what: string, move: () => void): boolean {
+	try {
+		move();
+		return true;
+	} catch (error) {
+		logger.error(`Could not move ${what} to the history, kept in place`, LOG_CONTEXT, {
+			error: String(error),
+		});
+		return false;
+	}
 }
 
 /**
@@ -476,8 +518,19 @@ export function upsertAgentRun(run: AgentRun): AgentRun {
 	});
 }
 
-export function getAgentRun(runId: string): AgentRun | undefined {
+/** A run in the live file or the archive. Never scans the history. */
+export function getRecentAgentRun(runId: string): AgentRun | undefined {
 	return readAgentRuns().find((run) => run.id === runId);
+}
+
+export function getAgentRun(runId: string): AgentRun | undefined {
+	// The history last: it is scanned, so only a run the recent files lack pays.
+	return getRecentAgentRun(runId) ?? validateAgentRun(findRunInHistory(runId)) ?? undefined;
+}
+
+/** Copy the runs of a JSONL file, one per line, into the history. */
+export function importAgentRuns(filePath: string): AgentRunImport {
+	return importRunsIntoHistory(filePath, readAgentRuns());
 }
 
 const NON_TERMINAL_STATUSES: readonly AgentRunStatus[] = [
@@ -507,13 +560,20 @@ export function listAgentRuns(options: ListAgentRunsOptions = {}): AgentRun[] {
 		...(campaign?.runIds ?? []),
 		...(campaign?.tasks.flatMap((task) => (task.runId ? [task.runId] : [])) ?? []),
 	]);
-	const filteredRuns = readAgentRuns()
-		.filter((run) => (options.status ? run.status === options.status : true))
-		.filter((run) =>
-			options.campaignId ? runMatchesCampaign(run, options.campaignId, campaignRunIds) : true
-		)
-		.sort(byUpdatedAtDescending);
-	return applyWindow(filteredRuns, options.offset, options.limit);
+	const matches = (run: AgentRun): boolean =>
+		(!options.status || run.status === options.status) &&
+		(!options.campaignId || runMatchesCampaign(run, options.campaignId, campaignRunIds));
+	const recent = readAgentRuns();
+	const filteredRuns = recent.filter(matches);
+	if (options.includeHistory) {
+		const older = readRunsFromHistory({
+			matches,
+			exclude: new Set(recent.map((run) => run.id)),
+			limit: (options.offset ?? 0) + (options.limit ?? Infinity),
+		});
+		for (const run of older) filteredRuns.push(run);
+	}
+	return applyWindow(filteredRuns.sort(byUpdatedAtDescending), options.offset, options.limit);
 }
 
 export function appendAgentRunEvent(event: AgentRunEvent): AgentRunEvent {
@@ -559,8 +619,8 @@ export function appendAgentRunEvent(event: AgentRunEvent): AgentRunEvent {
 }
 
 export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
-	// Only the current file is read; rotated archives (AGENT_RUN_EVENTS_ARCHIVE_FILE)
-	// exist purely to bound live-file growth and are intentionally not merged in.
+	// Only the current file is read, because every append reads it too. The
+	// rotated logs are in readAgentRunEventHistory.
 	let lines: string[];
 	try {
 		lines = fs.readFileSync(getStorePath(AGENT_RUN_EVENTS_FILE), 'utf-8').split(/\r?\n/);
@@ -591,10 +651,26 @@ export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
 }
 
 /**
- * Archive the current events JSONL and start a fresh one when it grows past the
- * line/byte bounds. Callers MUST hold the store lock (appendAgentRunEvent does).
- * Returns true when a rotation happened. Only the most recent archive is kept;
- * an older archive is overwritten.
+ * Every event of a run, the rotated logs included, oldest first. Scans the
+ * history, so it is for showing one run on request.
+ */
+export function readAgentRunEventHistory(runId: string): AgentRunEvent[] {
+	// The current log first: a rotation in between then repeats events, which the
+	// dedupe drops, and never hides them.
+	const current = readAgentRunEvents(runId);
+	const byId = new Map<string, AgentRunEvent>();
+	for (const event of [...readEventsFromHistory(runId), ...current]) {
+		if (!byId.has(event.id)) byId.set(event.id, event);
+	}
+	// Not by seq: it starts again at 1 in each log.
+	return [...byId.values()].sort((left, right) => left.timestamp - right.timestamp);
+}
+
+/**
+ * Move the current events JSONL to the history and start a fresh one when it
+ * grows past the line/byte bounds. Callers MUST hold the store lock
+ * (appendAgentRunEvent does). Returns true when a rotation happened. When the
+ * move fails, the log stays in use and grows, so no event is lost.
  */
 export function rotateEventLogIfNeeded(): boolean {
 	const filePath = getStorePath(AGENT_RUN_EVENTS_FILE);
@@ -617,12 +693,7 @@ export function rotateEventLogIfNeeded(): boolean {
 		return false;
 	}
 
-	const archivePath = getStorePath(AGENT_RUN_EVENTS_ARCHIVE_FILE);
-	if (fs.existsSync(archivePath)) {
-		fs.rmSync(archivePath);
-	}
-	fs.renameSync(filePath, archivePath);
-	return true;
+	return moveToHistory('events', () => moveEventLogToHistory(filePath));
 }
 
 export function readPianolaCampaigns(): Campaign[] {

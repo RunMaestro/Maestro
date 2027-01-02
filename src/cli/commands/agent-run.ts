@@ -13,12 +13,14 @@ import {
 	appendAgentRunEvent,
 	getAgentRun,
 	getCampaign,
+	importAgentRuns,
 	listAgentRuns,
 	listCampaigns,
-	readAgentRunEvents,
+	readAgentRunEventHistory,
 	upsertAgentRun,
 	upsertCampaign,
 } from '../services/agent-run-store';
+import { resolveCliPath } from '../utils/parse';
 
 const CAMPAIGN_STATUSES = new Set([
 	'queued',
@@ -47,10 +49,16 @@ export interface AgentRunListOptions {
 	status?: string;
 	campaign?: string;
 	limit?: string;
+	offset?: string;
+	history?: boolean;
 	json?: boolean;
 }
 
 export interface AgentRunShowOptions {
+	json?: boolean;
+}
+
+export interface AgentRunImportOptions {
 	json?: boolean;
 }
 
@@ -110,10 +118,10 @@ function requireCampaign(value: unknown): Campaign {
 	return campaign;
 }
 
-function parseLimit(raw: string | undefined): number | undefined {
+function parseCount(raw: string | undefined, flag: string): number | undefined {
 	if (raw === undefined) return undefined;
 	if (!/^\d+$/.test(raw.trim())) {
-		throw new Error(`Invalid --limit value: ${raw} (expected non-negative integer)`);
+		throw new Error(`Invalid ${flag} value: ${raw} (expected non-negative integer)`);
 	}
 	return Number(raw);
 }
@@ -194,11 +202,14 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 export function agentRunList(options: AgentRunListOptions): void {
 	try {
 		const status = parseAgentRunStatus(options.status);
-		const limit = parseLimit(options.limit);
+		const limit = parseCount(options.limit, '--limit');
+		const offset = parseCount(options.offset, '--offset');
 		const runs = listAgentRuns({
 			...(status !== undefined ? { status } : {}),
 			...(options.campaign !== undefined ? { campaignId: options.campaign } : {}),
 			...(limit !== undefined ? { limit } : {}),
+			...(offset !== undefined ? { offset } : {}),
+			...(options.history ? { includeHistory: true } : {}),
 		});
 
 		if (options.json) {
@@ -227,7 +238,7 @@ export function agentRunShow(runId: string, options: AgentRunShowOptions): void 
 			fail(`Agent run not found: ${runId}`, 'AGENT_RUN_NOT_FOUND');
 			return;
 		}
-		const events = readAgentRunEvents(runId);
+		const events = readAgentRunEventHistory(runId);
 		if (options.json) {
 			emitJson({ success: true, run, events });
 			return;
@@ -237,6 +248,32 @@ export function agentRunShow(runId: string, options: AgentRunShowOptions): void 
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		fail(message, 'AGENT_RUN_SHOW_FAILED');
+	}
+}
+
+export function agentRunImport(file: string, options: AgentRunImportOptions): void {
+	const filePath = resolveCliPath(file);
+	if (!existsSync(filePath)) {
+		fail(`File not found: ${filePath}`, 'FILE_NOT_FOUND');
+		return;
+	}
+
+	try {
+		const result = importAgentRuns(filePath);
+		if (result.imported === 0 && result.skipped === 0) {
+			fail(`No agent runs in ${filePath} (expected one JSON run per line)`, 'NO_AGENT_RUNS');
+			return;
+		}
+		if (options.json) {
+			emitJson({ success: true, ...result });
+			return;
+		}
+		console.log(
+			`Imported ${result.imported} agent run(s), skipped ${result.skipped} already stored, ${result.invalid} invalid line(s).`
+		);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		fail(message, 'AGENT_RUN_IMPORT_FAILED');
 	}
 }
 
@@ -264,7 +301,7 @@ export function campaignRecord(options: CampaignRecordOptions): void {
 export function campaignList(options: CampaignListOptions): void {
 	try {
 		const status = parseCampaignStatus(options.status);
-		const limit = parseLimit(options.limit);
+		const limit = parseCount(options.limit, '--limit');
 		const campaigns = listCampaigns({
 			...(status !== undefined ? { status } : {}),
 			...(limit !== undefined ? { limit } : {}),

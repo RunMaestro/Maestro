@@ -21,6 +21,12 @@ import {
 	type AgentRunEvent,
 	type Campaign,
 } from '../../../cli/services/agent-run-store';
+import {
+	appendRunsToHistory,
+	findRunInHistory,
+	moveEventLogToHistory,
+	readRunsFromHistory,
+} from '../../../cli/services/agent-run-history';
 import { summarizeAgentRun } from '../../../shared/agent-run';
 
 const mockFs = vi.hoisted(() => ({
@@ -79,6 +85,18 @@ vi.mock('../../../cli/services/storage', () => ({
 // the store's files, so the lock is a pass-through here.
 vi.mock('../../../cli/services/agent-run-lock', () => ({
 	withStoreLock: <T>(fn: () => T): T => fn(),
+}));
+
+// The history runs on the real fs in its own test (agent-run-history.test.ts).
+// Here it only has to take what the store hands it.
+vi.mock('../../../cli/services/agent-run-history', () => ({
+	appendRunsToHistory: vi.fn(),
+	findRunInHistory: vi.fn(),
+	importRunsIntoHistory: vi.fn(),
+	keepUnreadableRunsFile: vi.fn(),
+	moveEventLogToHistory: vi.fn(),
+	readEventsFromHistory: vi.fn(() => []),
+	readRunsFromHistory: vi.fn(() => []),
 }));
 
 describe('agent-run-store', () => {
@@ -616,6 +634,62 @@ describe('agent-run-store', () => {
 			writeAgentRuns(terminalRuns(3500, 10000));
 
 			expect(idsIn(archivePath).length).toBeLessThanOrEqual(2000);
+		});
+
+		it('hands the runs past the archive cap to the history before dropping them', () => {
+			writeAgentRuns(terminalRuns(3500));
+			vi.mocked(appendRunsToHistory).mockImplementationOnce((entries) => {
+				// The 1000 oldest, while the archive on disk still holds them.
+				expect(entries).toHaveLength(1000);
+				expect(idsIn(archivePath)).toEqual(expect.arrayContaining(['run-0000', 'run-0999']));
+			});
+			writeAgentRuns(terminalRuns(3500, 10000));
+
+			expect(appendRunsToHistory).toHaveBeenCalledTimes(1);
+			expect(idsIn(archivePath)).not.toContain('run-0000');
+		});
+
+		it('keeps the runs in the archive, over its cap, when the history cannot take them', () => {
+			writeAgentRuns(terminalRuns(3500));
+			vi.mocked(appendRunsToHistory).mockImplementationOnce(() => {
+				throw new Error('ENOSPC');
+			});
+			writeAgentRuns(terminalRuns(3500, 10000));
+
+			expect(idsIn(archivePath)).toHaveLength(3000);
+			expect(readAgentRuns()).toHaveLength(5000);
+		});
+
+		it('keeps using the events log when it cannot be moved to the history', () => {
+			const full = Array.from({ length: 5000 }, (_, index) =>
+				JSON.stringify(event({ id: `event-old-${index}`, seq: index + 1 }))
+			);
+			mockFs.files.set(eventsPath, `${full.join('\n')}\n`);
+			vi.mocked(moveEventLogToHistory).mockImplementationOnce(() => {
+				throw new Error('EACCES');
+			});
+
+			appendAgentRunEvent(event({ id: 'event-new' }));
+
+			expect(readAgentRunEvents()).toHaveLength(5001);
+		});
+
+		// The history only grows, so nothing on a normal path may scan it.
+		it('reads the history only for a run the recent files lack, or on request', () => {
+			writeAgentRuns(terminalRuns(2250));
+			readAgentRuns();
+			listAgentRuns({ limit: 10 });
+			getAgentRun('run-0000');
+			upsertAgentRun(run({ id: 'run-new', status: 'running' }));
+			appendAgentRunEvent(event({ runId: 'run-new', status: 'completed' }));
+			findActiveRunBySession('agent-1');
+			expect(findRunInHistory).not.toHaveBeenCalled();
+			expect(readRunsFromHistory).not.toHaveBeenCalled();
+
+			getAgentRun('run-gone');
+			listAgentRuns({ includeHistory: true });
+			expect(findRunInHistory).toHaveBeenCalledTimes(1);
+			expect(readRunsFromHistory).toHaveBeenCalledTimes(1);
 		});
 
 		it('prefers the live copy when a run also exists in the archive', () => {

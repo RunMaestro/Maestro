@@ -8,15 +8,17 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 	appendAgentRunEvent: vi.fn(),
 	getAgentRun: vi.fn(),
 	getCampaign: vi.fn(),
+	importAgentRuns: vi.fn(),
 	listAgentRuns: vi.fn(),
 	listCampaigns: vi.fn(),
-	readAgentRunEvents: vi.fn(),
+	readAgentRunEventHistory: vi.fn(),
 	upsertAgentRun: vi.fn(),
 	upsertCampaign: vi.fn(),
 }));
 
 import {
 	agentRunAppendEvent,
+	agentRunImport,
 	agentRunList,
 	agentRunRecord,
 	agentRunShow,
@@ -28,9 +30,10 @@ import {
 	appendAgentRunEvent,
 	getAgentRun,
 	getCampaign,
+	importAgentRuns,
 	listAgentRuns,
 	listCampaigns,
-	readAgentRunEvents,
+	readAgentRunEventHistory,
 	upsertAgentRun,
 	upsertCampaign,
 } from '../../../cli/services/agent-run-store';
@@ -160,12 +163,21 @@ describe('agent-run command surface', () => {
 	it('passes list filters through to the store', () => {
 		vi.mocked(listAgentRuns).mockReturnValue([]);
 
-		agentRunList({ status: 'running', campaign: 'camp-1', limit: '25', json: true });
+		agentRunList({
+			status: 'running',
+			campaign: 'camp-1',
+			limit: '25',
+			offset: '50',
+			history: true,
+			json: true,
+		});
 
 		expect(listAgentRuns).toHaveBeenCalledWith({
 			status: 'running',
 			campaignId: 'camp-1',
 			limit: 25,
+			offset: 50,
+			includeHistory: true,
 		});
 		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
 		expect(output).toEqual({ success: true, runs: [] });
@@ -176,7 +188,7 @@ describe('agent-run command surface', () => {
 
 		agentRunShow('missing-run', { json: true });
 
-		expect(readAgentRunEvents).not.toHaveBeenCalled();
+		expect(readAgentRunEventHistory).not.toHaveBeenCalled();
 		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
 		expect(output).toEqual({
 			success: false,
@@ -221,13 +233,36 @@ describe('agent-run command surface', () => {
 		};
 		const events = [{ id: 'evt-1', runId: 'run-1', timestamp: 1714269000000, type: 'started' }];
 		vi.mocked(getAgentRun).mockReturnValue(run as never);
-		vi.mocked(readAgentRunEvents).mockReturnValue(events as never);
+		vi.mocked(readAgentRunEventHistory).mockReturnValue(events as never);
 
 		agentRunShow('run-1', { json: true });
 
-		expect(readAgentRunEvents).toHaveBeenCalledWith('run-1');
+		expect(readAgentRunEventHistory).toHaveBeenCalledWith('run-1');
 		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
 		expect(output).toEqual({ success: true, run, events });
+	});
+
+	it('reports what an import did', () => {
+		const counts = { imported: 3, skipped: 2, invalid: 1 };
+		vi.mocked(importAgentRuns).mockReturnValue(counts);
+		const file = writeJsonFile('runs.jsonl', {});
+
+		agentRunImport(file, { json: true });
+
+		expect(importAgentRuns).toHaveBeenCalledWith(file);
+		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({ success: true, ...counts });
+	});
+
+	it('fails an import of a missing file, or of one with no runs in it', () => {
+		agentRunImport(join(tempDir, 'missing.jsonl'), {});
+		expect(importAgentRuns).not.toHaveBeenCalled();
+
+		vi.mocked(importAgentRuns).mockReturnValue({ imported: 0, skipped: 0, invalid: 4 });
+		agentRunImport(writeJsonFile('other.jsonl', {}), {});
+
+		const codes = consoleSpy.mock.calls.map(([line]) => JSON.parse(line).code);
+		expect(codes).toEqual(['FILE_NOT_FOUND', 'NO_AGENT_RUNS']);
+		expect(processExitSpy).toHaveBeenCalledTimes(2);
 	});
 });
 
