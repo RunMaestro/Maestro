@@ -249,20 +249,31 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 		fetchAccountKeys: config.fetchAccountKeys,
 	});
 
+	// Hidden accounts persist per provider in uiStore.
+	const hiddenKeys = useUIStore((s) => s.hiddenQuotaAccounts[providerId]);
+	const toggleHidden = useUIStore((s) => s.toggleHiddenQuotaAccount);
+	const hiddenSet = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
+	const shownAccountKeys = useMemo(
+		() => configuredAccountKeys.filter((k) => !hiddenSet.has(k)),
+		[configuredAccountKeys, hiddenSet]
+	);
+
 	const lastSampledAtMs = useMemo(() => resolveLatestSampledAt(snapshots), [snapshots]);
 	const shared = useMemo(
 		() => config.deriveShared?.(snapshots, helpers) as TShared,
 		[config, snapshots, helpers]
 	);
 
-	// Footer readout. The peak is the tightest window across every account: one
-	// account pinned at 96% is the fact worth surfacing, and any average would
-	// bury it under three idle ones. A window whose reset has passed counts at 0.
+	// Footer readout, over the accounts the user has not hidden ("Show all" only
+	// peeks at the rest, so it does not change the totals). The peak is the
+	// tightest window across those accounts: one pinned at 96% is the fact worth
+	// surfacing, and any average would bury it under three idle ones. A window
+	// whose reset has passed counts at 0.
 	const quotaFooter = useMemo(() => {
 		let peak: number | null = null;
 		let needsLogin = 0;
 		const now = Date.now();
-		for (const key of configuredAccountKeys) {
+		for (const key of shownAccountKeys) {
 			const snap = snapshots[key];
 			if (!snap) continue;
 			if (config.loginFixes(snap)) needsLogin++;
@@ -273,29 +284,22 @@ function PlanUsagePanelInner<TSnapshot extends { sampledAt?: string }, TShared>(
 			}
 		}
 		return { peak, needsLogin };
-	}, [configuredAccountKeys, snapshots, config, theme]);
+	}, [shownAccountKeys, snapshots, config, theme]);
 	usePublishFooterSummary(
 		config.footerTab,
 		buildQuotaSummary({
-			accounts: configuredAccountKeys.length,
+			accounts: shownAccountKeys.length,
 			needsLogin: quotaFooter.needsLogin,
 			peakPercent: quotaFooter.peak,
 			sampledAtMs: lastSampledAtMs,
 		})
 	);
 
-	// Hidden accounts persist per provider in uiStore.
-	const hiddenKeys = useUIStore((s) => s.hiddenQuotaAccounts[providerId]);
-	const toggleHidden = useUIStore((s) => s.toggleHiddenQuotaAccount);
-	const hiddenSet = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
 	const [revealHidden, setRevealHidden] = useState(false);
 	// Count only hidden keys still present in the configured set so a stale key
 	// for a removed account never shows a phantom "Show all" badge.
-	const hiddenVisibleCount = configuredAccountKeys.filter((k) => hiddenSet.has(k)).length;
-	const accountsToRender =
-		revealHidden || hiddenVisibleCount === 0
-			? configuredAccountKeys
-			: configuredAccountKeys.filter((k) => !hiddenSet.has(k));
+	const hiddenVisibleCount = configuredAccountKeys.length - shownAccountKeys.length;
+	const accountsToRender = revealHidden ? configuredAccountKeys : shownAccountKeys;
 
 	const doRefresh = useCallback(() => config.sample(), [config]);
 	const { isBusy, refreshIntervalMs, setRefreshIntervalMs, handleRefresh } = useQuotaRefresh({
