@@ -111,7 +111,7 @@ if (allChanged.length === 0) {
 }
 
 const POLICY_FILES =
-	/^(?:\.prettierrc.*|\.prettierignore|eslint(?:\.[^/]+)?\.config\.[cm]?js|eslint-rules\/|tsconfig(?:\.[^/]+)?\.json)$/;
+	/^(?:\.prettierrc.*|\.prettierignore|eslint(?:\.[^/]+)?\.config\.[cm]?js|eslint-rules\/.*|tsconfig(?:\.[^/]+)?\.json)$/;
 if (allChanged.some((f) => POLICY_FILES.test(f))) {
 	console.log('[pre-push:delta] Lint/format/typecheck policy changed; running full validate:push.');
 	const fallback = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', 'validate:push'], {
