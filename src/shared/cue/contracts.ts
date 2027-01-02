@@ -912,4 +912,10 @@ export interface CueGraphSession {
 	sessionName: string;
 	toolType: string;
 	subscriptions: CueSubscription[];
+	/**
+	 * When this install first saw each pipeline the subscriptions above belong
+	 * to, epoch ms by pipeline name. A pipeline the engine has not loaded yet has
+	 * no entry. See `src/main/cue/cue-pipeline-first-seen.ts`.
+	 */
+	pipelineFirstSeenAt?: Record<string, number>;
 }

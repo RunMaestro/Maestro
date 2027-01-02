@@ -722,9 +722,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					}
 					const subs = writtenParsed?.subscriptions;
 					if (Array.isArray(subs)) {
-						for (const ref of collectPromptFileRefs(subs)) {
-							if (!path.isAbsolute(ref)) keepPaths.add(ref);
-						}
+						for (const ref of collectPromptFileRefs(subs)) keepPaths.add(ref);
 					}
 
 					// Only rewrite cue.yaml when its content actually changed. Writing

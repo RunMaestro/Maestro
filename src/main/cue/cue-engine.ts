@@ -103,6 +103,7 @@ import { createCueDispatchService } from './cue-dispatch-service';
 import type { CueDispatchService } from './cue-dispatch-service';
 import { createCueCompletionService } from './cue-completion-service';
 import type { CueCompletionService } from './cue-completion-service';
+import type { PipelineConfigSource, PipelineFirstSeen } from './cue-pipeline-first-seen';
 import { createCueQueryService } from './cue-query-service';
 import type { CueQueryService } from './cue-query-service';
 import { createCueSessionRuntimeService } from './cue-session-runtime-service';
@@ -329,6 +330,15 @@ export interface CueEngineDeps {
 	 * (tests) to run without cross-process exclusion.
 	 */
 	engineLease?: CueEngineLease;
+	/**
+	 * The record of when each pipeline was first seen (see
+	 * `cue-pipeline-first-seen.ts`). It lives in the data directory, so tests
+	 * omit it to stay off the disk.
+	 */
+	pipelineFirstSeen?: {
+		load: () => PipelineFirstSeen;
+		record: (source: PipelineConfigSource, subscriptions: readonly CueSubscription[]) => void;
+	};
 }
 
 /** One phase of `CueEngine.drain`, as logged (`engineDrain` payload). */
@@ -903,6 +913,7 @@ export class CueEngine {
 			onPreventSleep: deps.onPreventSleep,
 			onAllowSleep: deps.onAllowSleep,
 			registry: this.registry,
+			onConfigLoaded: deps.pipelineFirstSeen?.record,
 			dispatchSubscription: (...args) => this.dispatchService.dispatchSubscription(...args),
 			clearQueue: (sessionId, preserveStartup) =>
 				this.runManager.clearQueue(sessionId, preserveStartup),
@@ -978,6 +989,7 @@ export class CueEngine {
 				const result = loadCueConfigDetailed(projectRoot);
 				return result.ok ? result.config : null;
 			},
+			loadPipelineFirstSeen: deps.pipelineFirstSeen?.load,
 		});
 		this.cleanupService = createCueCleanupService({
 			fanInTracker: this.fanInTracker,
@@ -2827,6 +2839,10 @@ export class CueEngine {
 	 *     tick arms each parallel branch sub independently and fires them
 	 *     all simultaneously; manual trigger mirrors that so a fan-out to
 	 *     [Cmd1, Cmd2] fires both commands in one click instead of one.
+	 *     A sibling that is turned off is skipped, as a tick would skip it.
+	 *     A turned-off anchor is refused unless `options.allowDisabled` is set.
+	 *     With it, the anchor always fires (the caller named it), and a group
+	 *     that is turned off entirely fires whole.
 	 *   - Chain-sub anchor (agent.completed), OR legacy sub with no
 	 *     `pipeline_name`, OR a `promptOverride` is present → anchor-only.
 	 *     A prompt override is a targeted CLI feature; applying it to
@@ -2866,12 +2882,15 @@ export class CueEngine {
 			}
 		}
 
+		const isEnabled = (x: OwnedSub) => x.sub.enabled !== false;
+
 		// Anchor resolution: exact name, then `pipeline_name` fallback.
 		let anchor = ownedSubs.find((x) => x.sub.name === subscriptionName);
 		if (!anchor) {
-			anchor = ownedSubs.find(
+			const inPipeline = ownedSubs.filter(
 				(x) => x.sub.pipeline_name === subscriptionName && x.sub.event !== 'agent.completed'
 			);
+			anchor = inPipeline.find(isEnabled) ?? inPipeline[0];
 		}
 		if (!anchor) return false;
 
@@ -2883,12 +2902,15 @@ export class CueEngine {
 		let toDispatch: OwnedSub[];
 		if (shouldFireGroup) {
 			const anchorKey = triggerGroupKey(anchor.sub);
-			toDispatch = ownedSubs.filter(
+			const group = ownedSubs.filter(
 				(x) =>
 					x.sub.pipeline_name === anchor!.sub.pipeline_name &&
 					x.sub.event !== 'agent.completed' &&
 					triggerGroupKey(x.sub) === anchorKey
 			);
+			toDispatch = group.some(isEnabled)
+				? group.filter((x) => x === anchor || isEnabled(x))
+				: group;
 		} else {
 			toDispatch = [anchor];
 		}

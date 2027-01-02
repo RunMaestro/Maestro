@@ -30,6 +30,7 @@ import type {
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
+import type { PipelineRunQuery } from './cue-pipeline-first-seen';
 import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import {
 	buildCueDailyRollup,
@@ -2393,6 +2394,73 @@ export function getCueStatsSince(): string | null {
 	const rolledUpDay = rolledUp?.day ?? null;
 	if (!detailDay || !rolledUpDay) return detailDay ?? rolledUpDay;
 	return rolledUpDay < detailDay ? rolledUpDay : detailDay;
+}
+
+/**
+ * Start of the first local day each pipeline in `query` has a recorded
+ * run, keyed by name. A name with no run is left out. Whole days, because that
+ * is all the rollup keeps once the runs themselves are pruned.
+ *
+ * Runs recorded while usage stats were off, or for a subscription without a
+ * `pipeline_name`, carry no pipeline. Those are matched by subscription name,
+ * each on its own agents: another agent can have a subscription of that name.
+ */
+export function getCuePipelineFirstRunDays(query: PipelineRunQuery): Map<string, number> {
+	const result = new Map<string, number>();
+	const names = Array.from(query.keys());
+	if (!db || names.length === 0) return result;
+
+	const members = Array.from(query.values()).flat();
+	const subscriptions = Array.from(new Set(members.map((m) => m.subscription)));
+	const sessionIds = Array.from(new Set(members.flatMap((m) => m.sessionIds)));
+	const keep = (name: string, dayStart: number) =>
+		result.set(name, Math.min(dayStart, result.get(name) ?? Infinity));
+
+	const marks = (values: readonly string[]) => values.map(() => '?').join(', ');
+	const sources = [
+		{ table: 'cue_events', first: 'MIN(created_at)', unnamed: 'pipeline_id IS NULL' },
+		{ table: 'cue_daily_stats', first: 'MIN(day)', unnamed: `pipeline_id = ''` },
+	];
+	const startOf = (first: number | string) =>
+		typeof first === 'number' ? startOfLocalDay(first) : parseLocalYmd(first)?.getTime();
+
+	for (const { table, first, unnamed } of sources) {
+		const named = db
+			.prepare(
+				`SELECT pipeline_id AS name, ${first} AS first FROM ${table}
+				 WHERE pipeline_id IN (${marks(names)}) GROUP BY pipeline_id`
+			)
+			.all(...names) as Array<{ name: string; first: number | string }>;
+		for (const row of named) {
+			const dayStart = startOf(row.first);
+			if (dayStart !== undefined) keep(row.name, dayStart);
+		}
+
+		const bySubscription = db
+			.prepare(
+				`SELECT session_id AS sessionId, subscription_name AS subscription, ${first} AS first
+				 FROM ${table}
+				 WHERE ${unnamed} AND session_id IN (${marks(sessionIds)})
+				   AND subscription_name IN (${marks(subscriptions)})
+				 GROUP BY session_id, subscription_name`
+			)
+			.all(...sessionIds, ...subscriptions) as Array<{
+			sessionId: string;
+			subscription: string;
+			first: number | string;
+		}>;
+		for (const row of bySubscription) {
+			const dayStart = startOf(row.first);
+			if (dayStart === undefined) continue;
+			for (const [name, own] of query) {
+				const ran = own.some(
+					(m) => m.subscription === row.subscription && m.sessionIds.includes(row.sessionId)
+				);
+				if (ran) keep(name, dayStart);
+			}
+		}
+	}
+	return result;
 }
 
 /** One subscription's open failure streak as recorded in `cue_events`. */

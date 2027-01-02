@@ -1928,6 +1928,7 @@ List Cue pipelines with their owning agent, group, and suspended state
 | -------------------------- | ------------------------------------------------------------------------------- | ------- |
 | `-a, --agent <id-or-name>` | Only pipelines this agent owns                                                  | -       |
 | `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group                         | -       |
+| `--sort <order>`           | Order by name, or creation (most recently created first)                        | `name`  |
 | `--json`                   | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
 

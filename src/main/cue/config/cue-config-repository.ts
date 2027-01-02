@@ -232,28 +232,40 @@ export function readCuePromptFile(projectRoot: string, relativePath: string): st
 }
 
 /**
+ * One spelling per file, so two paths to it compare equal: resolves symlinks
+ * (a shared `.maestro`, macOS `/tmp`) and, on a case-insensitive disk, letter
+ * case. A path that does not exist is only made absolute.
+ */
+function canonicalPath(filePath: string): string {
+	try {
+		return fs.realpathSync.native(filePath);
+	} catch {
+		return path.resolve(filePath);
+	}
+}
+
+/**
  * Remove `.md` files under `.maestro/prompts/` that are not referenced by the
  * current YAML. Called after a successful `cue:writeYaml` so that renames and
  * deletions do not leave orphan prompt files behind.
  *
- * `referencedRelativePaths` is the set of project-root-relative paths the YAML
- * references (via `prompt_file` / `output_prompt_file`). Any `.md` file inside
- * `.maestro/prompts/` whose relative path is not in this set is deleted.
+ * `referencedPaths` is the set of paths the YAML references, each relative to
+ * the project root or absolute (see `collectPromptFileRefs`). Any `.md` file
+ * inside `.maestro/prompts/` that none of them names is deleted.
  *
  * Silently skips when the prompts directory does not exist. Errors on
  * individual files are swallowed to keep the save path non-fatal.
  */
 export function pruneOrphanedPromptFiles(
 	projectRoot: string,
-	referencedRelativePaths: Iterable<string>
+	referencedPaths: Iterable<string>
 ): string[] {
 	const promptsDir = path.resolve(path.join(projectRoot, CUE_PROMPTS_DIR));
 	if (!fs.existsSync(promptsDir)) return [];
 
 	const keep = new Set<string>();
-	for (const rel of referencedRelativePaths) {
-		if (path.isAbsolute(rel)) continue;
-		keep.add(path.resolve(path.join(projectRoot, rel)));
+	for (const ref of referencedPaths) {
+		keep.add(canonicalPath(path.resolve(projectRoot, ref)));
 	}
 
 	const removed: string[] = [];
@@ -278,7 +290,7 @@ export function pruneOrphanedPromptFiles(
 			if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
 			// Defense-in-depth: only touch files strictly inside the prompts dir.
 			if (!abs.startsWith(promptsDir + path.sep)) continue;
-			if (keep.has(abs)) continue;
+			if (keep.has(canonicalPath(abs))) continue;
 			try {
 				fs.unlinkSync(abs);
 				removed.push(abs);

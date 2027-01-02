@@ -68,16 +68,16 @@ export function partitionForeignSubscriptions<T>(
 }
 
 /**
- * Every project-relative prompt file the subscriptions reference
+ * Every prompt file the subscriptions reference, as written in the YAML
  * (`prompt_file`, `output_prompt_file`, each `fan_out_prompt_files` entry).
  * This is the keep-set for prompt pruning: a file in it must survive.
- * Absolute paths are skipped; they live outside `.maestro/prompts/`.
+ * Absolute paths are included: the loader accepts one that points inside the
+ * project, so it can name a file under `.maestro/prompts/`.
  */
 export function collectPromptFileRefs(subscriptions: Iterable<unknown>): Set<string> {
 	const refs = new Set<string>();
 	const add = (value: unknown) => {
 		if (typeof value !== 'string' || value.length === 0) return;
-		if (value.startsWith('/') || value.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(value)) return;
 		refs.add(value);
 	};
 	for (const sub of subscriptions) {
