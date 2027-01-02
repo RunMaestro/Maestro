@@ -225,6 +225,71 @@ describe('AntigravityOutputParser', () => {
 		});
 	});
 
+	describe('final answer', () => {
+		const say = (
+			parser: AntigravityOutputParser,
+			step_index: number,
+			text_delta: string,
+			conversation_id = 'conv-bg'
+		) =>
+			parser.parseJsonObject({
+				event: 'step_update',
+				step_update: {
+					conversation_id,
+					step_index,
+					state: 'DONE',
+					step_type: 'agent_response',
+					text_delta,
+				},
+			});
+		const finish = (parser: AntigravityOutputParser, response: string) =>
+			parser.parseJsonObject({
+				event: 'result',
+				result: { conversation_id: 'conv-bg', status: 'SUCCESS', response },
+			});
+
+		// Shape captured from agy 1.6.7 waiting on two background tasks in one turn.
+		it('drops the status notes agy joins ahead of the answer', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'Started ONE, waiting.\n');
+			say(parser, 7, 'ONE finished, TWO is running.\n');
+			say(parser, 9, 'FINAL ');
+			say(parser, 9, 'both done');
+			say(parser, 9, '\n');
+			const response = 'Started ONE, waiting.\nONE finished, TWO is running.\nFINAL both done\n';
+
+			expect(finish(parser, response)?.text).toBe('FINAL both done');
+			// The same result line can be parsed more than once.
+			expect(finish(parser, response)?.text).toBe('FINAL both done');
+		});
+
+		it('keeps the indentation an answer opens with', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'Waiting.\n');
+			say(parser, 5, '    const a = 1;\n');
+
+			expect(finish(parser, 'Waiting.\n    const a = 1;\n')?.text).toBe('    const a = 1;');
+		});
+
+		it('forgets old conversations instead of keeping every answer', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'Waiting.\n');
+			say(parser, 5, 'Done.\n');
+			for (let i = 0; i < 40; i += 1) say(parser, 1, 'Other.', `conv-${i}`);
+
+			expect(finish(parser, 'Waiting.\nDone.\n')?.text).toBe('Waiting.\nDone.\n');
+		});
+
+		it('keeps the whole response when it does not end with the last streamed step', () => {
+			const parser = new AntigravityOutputParser();
+			say(parser, 3, 'An answer from an earlier turn.');
+
+			expect(finish(parser, 'A reply that never streamed.')?.text).toBe(
+				'A reply that never streamed.'
+			);
+		});
+	});
+
 	it('counts a turn once: the steps sum to the result, and only the result reports it', () => {
 		const parser = new AntigravityOutputParser();
 		// Captured from a live `agy` 1.5.20 run (gemini-4-hydrogen-low): two

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { CueGraphSession, CueSubscription } from '../../../shared/cue/contracts';
 import {
+	compareNewestPipelineFirst,
 	graphInvolvement,
 	pipelineRunState,
 	resolvePipelineOwners,
@@ -121,6 +122,7 @@ describe('summarizePipelineSuspension', () => {
 				subscriptionCount: 1,
 				enabledCount: 0,
 				state: 'suspended',
+				firstSeenAt: null,
 			},
 			{
 				name: 'X',
@@ -131,7 +133,34 @@ describe('summarizePipelineSuspension', () => {
 				subscriptionCount: 2,
 				enabledCount: 1,
 				state: 'partial',
+				firstSeenAt: null,
 			},
+		]);
+	});
+
+	it('takes the first-seen date from any agent that reports one', () => {
+		const dated = [graph[0], { ...graph[1], pipelineFirstSeenAt: { F: 500 } }];
+		const byName = new Map(
+			summarizePipelineSuspension(dated, [], []).map((p) => [p.name, p.firstSeenAt])
+		);
+		expect(byName.get('F')).toBe(500);
+		expect(byName.get('X')).toBeNull();
+	});
+});
+
+describe('compareNewestPipelineFirst', () => {
+	it('puts undated pipelines first, then newest, and breaks a tie by name without its emoji', () => {
+		const list = [
+			{ name: '🚀 Zulu', firstSeenAt: 1_000 },
+			{ name: 'Alpha', firstSeenAt: 1_000 },
+			{ name: 'Recent', firstSeenAt: 2_000 },
+			{ name: 'Undated', firstSeenAt: null },
+		];
+		expect(list.sort(compareNewestPipelineFirst).map((p) => p.name)).toEqual([
+			'Undated',
+			'Recent',
+			'Alpha',
+			'🚀 Zulu',
 		]);
 	});
 });
@@ -150,6 +179,7 @@ describe('selectCuePipelines', () => {
 		subscriptionCount: 1,
 		enabledCount: 1,
 		state: 'active',
+		firstSeenAt: null,
 	});
 	const all = [
 		entry('Bench Lab', 'bench', 'sans'),

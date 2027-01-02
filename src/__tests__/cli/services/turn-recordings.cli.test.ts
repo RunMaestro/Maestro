@@ -238,13 +238,13 @@ const EXPECTED: Record<string, CliExpectation> = {
 	'captured-antigravity-normal': {
 		success: true,
 		outcome: 'completed',
-		response: 'The capital of France is Paris.\n',
+		response: 'The capital of France is Paris.',
 		agentSessionId: CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
 	},
 	'captured-antigravity-resumed': {
 		success: true,
 		outcome: 'completed',
-		response: 'Paris\n',
+		response: 'Paris',
 		agentSessionId: CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
 	},
 	'captured-antigravity-stopped-sigint': {
