@@ -994,7 +994,7 @@ html[data-studio] [data-studio-group-summary] {
 html[data-studio] [data-tour='session-list'] {
 	padding-block: 8px;
 
-	& :has(> .uppercase.tracking-wider),
+	& :has(> .uppercase.tracking-wider:not([data-station-header])),
 	& button.uppercase.tracking-wider {
 		min-height: 26px;
 		padding: 0 8px 0 calc(8px + var(--heading-margin));
@@ -1005,9 +1005,15 @@ html[data-studio] [data-tour='session-list'] {
 			order: 2;
 		}
 
-		& > :is(svg:not(:first-child), .text-sm) {
+		&:not([data-station-header]) > :is(svg:not(:first-child), .text-sm) {
 			display: none;
 		}
+	}
+
+	/* Keep the station icon before the name and the disclosure beside it.
+	   Only the connection dot should move to the far edge. */
+	& [data-station-header] > .ml-auto {
+		order: 3;
 	}
 
 	& [data-group-body] {
