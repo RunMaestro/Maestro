@@ -42,9 +42,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: node_modules/.cache
-          key: lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'tsconfig*.json', '.prettierrc*') }}-${{ github.sha }}
+          key: lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-${{ github.sha }}
           restore-keys: |
-            lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'tsconfig*.json', '.prettierrc*') }}-
+            lint-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'eslint.config.mjs', 'eslint.dashes.config.mjs', 'eslint-rules/**', 'tsconfig*.json', '.prettierrc*') }}-
             lint-cache-${{ runner.os }}-
       - name: Run Prettier, ESLint, TypeScript, and doc-refs in parallel
         run: |

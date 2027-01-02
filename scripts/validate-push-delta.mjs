@@ -41,8 +41,7 @@ function resolveMergeBase(targetSha) {
 		const base = git('merge-base', candidate, targetSha);
 		if (base && base !== targetSha) return base;
 	}
-	const parent = git('rev-parse', '--verify', '--quiet', `${targetSha}^`);
-	return parent || '';
+	return '';
 }
 
 function runNode(scriptPath, args, { env = process.env, label } = {}) {
@@ -57,6 +56,18 @@ function runNode(scriptPath, args, { env = process.env, label } = {}) {
 		child.stderr.on('data', (d) => (out += String(d)));
 		child.once('error', (err) => resolve({ label, code: 1, out: `${out}\n${err.message}` }));
 		child.once('close', (code) => resolve({ label, code: code ?? 1, out }));
+	});
+}
+
+function runNodeInherit(scriptPath, args, { env = process.env } = {}) {
+	return new Promise((resolve) => {
+		const child = spawn(process.execPath, [scriptPath, ...args], {
+			cwd: rootDir,
+			env,
+			stdio: 'inherit',
+		});
+		child.once('error', () => resolve(1));
+		child.once('close', (code) => resolve(code ?? 1));
 	});
 }
 
@@ -97,6 +108,18 @@ const allChanged = (changedResult.stdout || '').split('\0').filter((f) => f.leng
 if (allChanged.length === 0) {
 	console.log(`[pre-push:delta] No changed files vs ${base.slice(0, 10)}; nothing to validate.`);
 	process.exit(0);
+}
+
+const POLICY_FILES =
+	/^(?:\.prettierrc.*|\.prettierignore|eslint(?:\.[^/]+)?\.config\.[cm]?js|eslint-rules\/|tsconfig(?:\.[^/]+)?\.json)$/;
+if (allChanged.some((f) => POLICY_FILES.test(f))) {
+	console.log('[pre-push:delta] Lint/format/typecheck policy changed; running full validate:push.');
+	const fallback = spawnSync(isWin ? 'npm.cmd' : 'npm', ['run', 'validate:push'], {
+		cwd: rootDir,
+		stdio: 'inherit',
+		shell: isWin,
+	});
+	process.exit(fallback.status ?? 1);
 }
 
 const existingChanged = allChanged.filter((f) => fs.existsSync(path.join(rootDir, f)));
@@ -234,34 +257,39 @@ try {
 		);
 
 		if (needsCodeChecks) {
-			const native = spawnSync(
-				process.execPath,
-				[path.join(rootDir, 'scripts', 'ensure-native-runtime.mjs'), 'node'],
-				{ cwd: rootDir, env: childEnv, stdio: 'inherit' }
+			// Use async spawn (not spawnSync) so the event loop keeps serving heavy-lock TCP inquiries.
+			const nativeCode = await runNodeInherit(
+				path.join(rootDir, 'scripts', 'ensure-native-runtime.mjs'),
+				['node'],
+				{ env: childEnv }
 			);
-			if (native.status !== 0) {
-				process.exitCode = native.status ?? 1;
+			if (nativeCode !== 0) {
+				process.exitCode = nativeCode;
 			} else {
 				const testStart = Date.now();
-				const vitest = spawnSync(
-					process.execPath,
-					[
-						'--max-old-space-size=8192',
-						'--no-experimental-webstorage',
-						VITEST_BIN,
-						'run',
-						'--changed',
-						base,
-						'--passWithNoTests',
-					],
-					{
-						cwd: rootDir,
-						stdio: 'inherit',
-						env: childEnv,
-					}
-				);
-				if (vitest.status !== 0) {
-					process.exitCode = vitest.status ?? 1;
+				const vitestCode = await new Promise((resolve) => {
+					const child = spawn(
+						process.execPath,
+						[
+							'--max-old-space-size=8192',
+							'--no-experimental-webstorage',
+							VITEST_BIN,
+							'run',
+							'--changed',
+							base,
+							'--passWithNoTests',
+						],
+						{
+							cwd: rootDir,
+							stdio: 'inherit',
+							env: childEnv,
+						}
+					);
+					child.once('error', () => resolve(1));
+					child.once('close', (code) => resolve(code ?? 1));
+				});
+				if (vitestCode !== 0) {
+					process.exitCode = vitestCode;
 				} else {
 					console.log(
 						`[pre-push:delta] Affected tests passed in ${((Date.now() - testStart) / 1000).toFixed(1)}s (total ${((Date.now() - started) / 1000).toFixed(1)}s).`
