@@ -598,23 +598,25 @@ export function CrewModal({
 						]}
 					/>
 
-					<CrewPostureControls
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						posture={posture}
-						loading={postureLoading}
-						saving={postureSaving}
-						error={postureError}
-						variant="compact"
-						onUpdatePosture={setPosture}
-						onRetry={() => loadPosture()}
-						readOnly={Boolean(selectedPeerId)}
-						readOnlyReason={
-							selectedHostedPeer
-								? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
-								: undefined
-						}
-					/>
+					{isOpen && (
+						<CrewPostureControls
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							posture={posture}
+							loading={postureLoading}
+							saving={postureSaving}
+							error={postureError}
+							variant="compact"
+							onUpdatePosture={setPosture}
+							onRetry={() => loadPosture()}
+							readOnly={Boolean(selectedPeerId)}
+							readOnlyReason={
+								selectedHostedPeer
+									? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
+									: undefined
+							}
+						/>
+					)}
 
 					{setupBannerDismissed &&
 						((setupReadiness && !setupReadiness.ready) || Boolean(setupError)) && (

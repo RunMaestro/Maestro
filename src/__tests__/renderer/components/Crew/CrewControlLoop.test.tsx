@@ -517,7 +517,7 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 			useCrewStore.setState({ workspaceHash: hashA, postureLoading: false });
 		});
 
-		const view = render(
+		const view = renderWithLayerStack(
 			<CrewPostureControls
 				theme={mockTheme}
 				colorBlindMode={false}
@@ -995,7 +995,7 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 			useCrewStore.setState({ workspaceHash: 'ws-clamp', postureLoading: false });
 		});
 
-		const { container, rerender } = render(
+		const { container, rerender } = renderWithLayerStack(
 			<div style={{ overflow: 'hidden' }} data-testid="mock-card">
 				<CrewPostureControls
 					theme={mockTheme}

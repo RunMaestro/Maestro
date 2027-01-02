@@ -19,6 +19,9 @@ import type {
 	CrewRigorLevel,
 } from '../../../shared/crew/types';
 import type { CrewPostureSetRequest } from '../../../shared/crew/ipc';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useClickOutside } from '../../hooks/ui/useClickOutside';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useCrewStore } from '../../stores/crewStore';
 import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -146,6 +149,7 @@ export function CrewPostureControls({
 		maxWidth: number;
 	} | null>(null);
 	const containerRef = useRef<HTMLDivElement | null>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
 	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const storePostureLoading = useCrewStore((s) => s.postureLoading);
@@ -229,26 +233,24 @@ export function CrewPostureControls({
 		pendingRigorOffConfirm,
 	]);
 
-	useEffect(() => {
-		if (!menuOpen || variant !== 'compact') return;
-		const onMouseDown = (event: MouseEvent) => {
-			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-				setMenuOpen(false);
-			}
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') {
-				event.stopPropagation();
-				setMenuOpen(false);
-			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		document.addEventListener('keydown', onKeyDown, true);
-		return () => {
-			document.removeEventListener('mousedown', onMouseDown);
-			document.removeEventListener('keydown', onKeyDown, true);
-		};
-	}, [menuOpen, variant]);
+	const compactPopoverOpen = menuOpen && variant === 'compact' && !readOnly;
+	const closeMenu = useCallback(() => setMenuOpen(false), []);
+	useClickOutside(containerRef, closeMenu, compactPopoverOpen);
+	useModalLayer(
+		MODAL_PRIORITIES.CREW_POSTURE_POPOVER,
+		'Workspace Posture',
+		() => {
+			closeMenu();
+			triggerRef.current?.focus();
+		},
+		{
+			enabled: compactPopoverOpen,
+			focusTrap: 'none',
+			blocksLowerLayers: false,
+			capturesFocus: false,
+			blocksAppShortcuts: false,
+		}
+	);
 
 	useLayoutEffect(() => {
 		if (!menuOpen || readOnly || variant !== 'compact') {
@@ -502,6 +504,7 @@ export function CrewPostureControls({
 		return (
 			<div ref={containerRef} className="relative" data-testid="crew-posture-compact">
 				<button
+					ref={triggerRef}
 					type="button"
 					disabled={triggerDisabled}
 					onClick={() => {
