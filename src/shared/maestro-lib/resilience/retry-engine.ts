@@ -113,8 +113,11 @@ export interface RetryHost<Item extends RetryItem, Deps> {
 		shareAccount(sessionId: string, otherId: string): boolean;
 		/** Hear about every change to an agent. Undefined when the host cannot tell. */
 		onChange(listener: () => void): (() => void) | undefined;
-		/** Why nothing may be sent to the agent now: never again, or not for `waitMs`. */
-		resendHold(sessionId: string): 'closed' | { waitMs: number } | null;
+		/**
+		 * Why nothing may be sent to the agent now: never again, or not for `waitMs`. `byUser` is
+		 * the person's own Try Now, which a host may let through a hold on automatic retries.
+		 */
+		resendHold(sessionId: string, byUser: boolean): 'closed' | { waitMs: number } | null;
 	};
 	queue: {
 		read(sessionId: string): readonly Item[];
@@ -568,7 +571,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		const existing = getRetry(keyFor(sessionId, tabId));
 		if (existing) {
 			if (existing.status !== 'scheduled') return false;
-			retryNow(sessionId, tabId);
+			retryEarly(sessionId, tabId);
 			return true;
 		}
 		return armRetry(sessionId, tabId, error, 'availability', { delayMs: 0 });
@@ -716,20 +719,24 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		finishRetryEntry(entry, 'stopped');
 	}
 
-	/** Fire a scheduled retry now: mark in-flight and re-run the failed work. */
-	async function fireRetry(key: string): Promise<void> {
+	/**
+	 * Fire a scheduled retry now: mark in-flight and re-run the failed work. `byUser` is a click
+	 * on Try Now, kept through a hold so the later attempt is still the person's own.
+	 */
+	async function fireRetry(key: string, { byUser = false } = {}): Promise<void> {
 		const entry = getRetry(key);
 		if (!entry) {
 			removeEntry(key);
 			return;
 		}
-		const hold = host.agents.resendHold(entry.sessionId);
+		const fireAgain = () => void fireRetry(key, { byUser });
+		const hold = host.agents.resendHold(entry.sessionId, byUser);
 		if (hold === 'closed') {
 			finishRetryEntry(entry, 'stopped');
 			return;
 		}
 		if (hold) {
-			scheduleTimer(key, hold.waitMs);
+			scheduleTimer(key, hold.waitMs, fireAgain);
 			return;
 		}
 
@@ -749,6 +756,15 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 					? await removeRefusalBeforeReask(key, entry, entry.refusal.steps)
 					: await compactBeforeResend(key, entry);
 				if (!repaired) return;
+				// The host can start to hold sends while the repair runs.
+				const current = getRetry(key);
+				const holdNow = host.agents.resendHold(entry.sessionId, byUser);
+				if (current && holdNow && holdNow !== 'closed') {
+					settleTab(entry.sessionId, entry.tabId);
+					setRetry(key, { ...current, status: 'scheduled' });
+					scheduleTimer(key, holdNow.waitMs, fireAgain);
+					return;
+				}
 			}
 			const snapshot = snapshots.get(key);
 			if (!snapshot) {
@@ -1230,13 +1246,23 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		removeEntry(key);
 	}
 
-	/** Fire a `'scheduled'` retry immediately (ignores `'in-flight'` entries). */
-	function retryNow(sessionId: string, tabId: string): void {
+	/** Fire a `'scheduled'` retry ahead of its countdown (ignores `'in-flight'` entries). */
+	function fireScheduledRetry(sessionId: string, tabId: string, byUser: boolean): void {
 		const key = keyFor(sessionId, tabId);
 		const entry = getRetry(key);
 		if (!entry || entry.status !== 'scheduled') return;
 		clearTimer(key);
-		void fireRetry(key);
+		void fireRetry(key, { byUser });
+	}
+
+	/** The person's Try Now: fires even while the host holds automatic retries. */
+	function retryNow(sessionId: string, tabId: string): void {
+		fireScheduledRetry(sessionId, tabId, true);
+	}
+
+	/** An early retry of the host's own, once what the turn waited for is back. A hold stops it. */
+	function retryEarly(sessionId: string, tabId: string): void {
+		fireScheduledRetry(sessionId, tabId, false);
 	}
 
 	/**
@@ -1262,7 +1288,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		for (const entry of Object.values(retries)) {
 			if (entry.status !== 'scheduled' || outages[entry.outageId]?.cause !== cause) continue;
 			if (!matches(entry)) continue;
-			retryNow(entry.sessionId, entry.tabId);
+			retryEarly(entry.sessionId, entry.tabId);
 			fired += 1;
 		}
 		return fired;
@@ -1503,6 +1529,7 @@ export function createRetryEngine<Item extends RetryItem, Deps>(host: RetryHost<
 		noteOutageCutReply,
 		isAwaitingContextCompaction,
 		retryNow,
+		retryEarly,
 		retryConnectionOutagesNow,
 		retryStartupOutagesNow,
 		cancelRecoveryForTab,

@@ -200,10 +200,14 @@ export function useModalHandlers(
 	// Defer the quit: close the modal, release this quit attempt so the app keeps
 	// running, and arm the idle watcher (useQuitWhenIdle) to quit once everything
 	// finishes. With resumeAutoRuns on, Auto Runs do not hold the quit up: they
-	// are saved at quit time and continue on the next launch.
+	// are saved at quit time and continue on the next launch. With holdQueue on,
+	// queued messages wait for the next launch too.
 	const handleQuitWhenIdle = useCallback((options?: QuitConfirmOptions) => {
 		useModalStore.getState().closeModal('quitConfirm');
-		useQuitWhenIdleStore.getState().arm({ resumeAutoRuns: options?.resumeAutoRuns ?? false });
+		useQuitWhenIdleStore.getState().arm({
+			resumeAutoRuns: options?.resumeAutoRuns ?? false,
+			holdQueue: options?.holdQueue ?? false,
+		});
 		window.maestro.app.cancelQuit();
 	}, []);
 

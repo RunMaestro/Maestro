@@ -104,6 +104,21 @@ export interface GroomingSpawnConfig extends Pick<
 }
 
 /**
+ * The final reply inside an `agent-error` raised from a flagged `result` envelope,
+ * or undefined for any other error. Read from the envelope, not from the error's
+ * `message`: an error pattern that matches a word of the reply replaces the message.
+ */
+function flaggedReplyOf(error: unknown): string | undefined {
+	const envelope = (error as { parsedJson?: unknown } | null | undefined)?.parsedJson as
+		| { type?: unknown; result?: unknown }
+		| null
+		| undefined;
+	return envelope?.type === 'result' && typeof envelope.result === 'string'
+		? envelope.result
+		: undefined;
+}
+
+/**
  * Minimal process manager interface required for context grooming.
  * This is compatible with both ProcessManager and GenericProcessManager.
  */
@@ -261,6 +276,15 @@ export interface GroomContextOptions {
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/** Optional callback for progress updates during grooming */
 	onProgress?: (update: GroomProgressUpdate) => void;
+	/**
+	 * Decides whether the reply of a turn the provider flagged as FAILED is still a
+	 * complete answer. Claude Code can end a finished turn with `is_error: true` and
+	 * exit 1 (it refused a tool call along the way), and the whole answer is then in
+	 * the `result` string of the failed envelope. A provider failure arrives in the
+	 * same envelope with its message as `result`, so only a caller that can check the
+	 * answer's format may set this. Left undefined, a flagged turn always rejects.
+	 */
+	acceptFlaggedReply?: (reply: string) => boolean;
 	/**
 	 * The Maestro agent record this turn runs for, and the feature asking. Set whenever the turn
 	 * belongs to one agent: a hosted agent's turn runs on its host, and only a feature
@@ -462,6 +486,7 @@ async function groomContextOnce(
 		agentConfigValues,
 		claudeTokenSource,
 		onProgress,
+		acceptFlaggedReply,
 	} = options;
 
 	const startTime = Date.now();
@@ -809,7 +834,7 @@ async function groomContextOnce(
 		const activeSession = activeGroomingSessions.get(groomerSessionId);
 		if (activeSession) activeSession.startTime = startTime;
 
-		const finishWithResponse = (reason: string) => {
+		const finishWithResponse = (reason: string, response = responseBuffer) => {
 			if (resolved || cancelled) return;
 			resolved = true;
 			cleanup();
@@ -818,14 +843,14 @@ async function groomContextOnce(
 
 			logger.info('Grooming response collected', LOG_CONTEXT, {
 				groomerSessionId,
-				responseLength: responseBuffer.length,
+				responseLength: response.length,
 				chunkCount,
 				reason,
 				durationMs,
 			});
 
 			resolve({
-				response: responseBuffer,
+				response,
 				durationMs,
 				completionReason: reason,
 			});
@@ -900,6 +925,13 @@ async function groomContextOnce(
 		const onError = (...args: unknown[]) => {
 			const [eventSessionId, error] = args as [string, unknown];
 			if (eventSessionId !== groomerSessionId) return;
+
+			// The reply stands alone: anything buffered is narration from before it.
+			const flaggedReply = acceptFlaggedReply ? flaggedReplyOf(error) : undefined;
+			if (flaggedReply !== undefined && acceptFlaggedReply?.(flaggedReply)) {
+				finishWithResponse('complete reply in a turn flagged as an error', flaggedReply);
+				return;
+			}
 
 			cleanup();
 			if (!resolved) {

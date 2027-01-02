@@ -104,6 +104,20 @@ describe('resolveWebRequestAuth / isWebRequestAuthorized', () => {
 		expect(isWebRequestAuthorized(auth)).toBe(true);
 	});
 
+	it('keeps the user signed in when a page on another port plants a session cookie', () => {
+		const user = { id: 'u1', username: 'user', displayName: 'User' };
+		sessions.set('real', user);
+		for (const cookie of [
+			// Browsers send the cookie for `/` after the one for our own path.
+			'maestro_web_session=real; maestro_web_session=planted',
+			'maestro_web_session=real; maestro_web_session_tls=planted',
+		])
+			expect(resolveWebRequestAuth(req({ cookie }))).toMatchObject({
+				user,
+				sessionId: 'real',
+			});
+	});
+
 	it('reports no sessionId for a cookie that resolves to nobody', () => {
 		settings.set('encoreFeatures', { webLogin: true });
 		const auth = resolveWebRequestAuth(req({ cookie: 'maestro_web_session=stale' }));

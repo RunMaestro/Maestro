@@ -14,6 +14,7 @@ export interface MemoryProviderPreset {
 	mode: MemoryConfig['mode'];
 	cliProvider?: MemoryConfig['cliProvider'];
 	hostedProvider?: MemoryConfig['hostedProvider'];
+	endpoint: string;
 	model: string;
 	inputPrice: number;
 	outputPrice: number;
@@ -26,6 +27,7 @@ const cliPreset = (id: MemoryCliProvider, label: string): MemoryProviderPreset =
 	description: `Use your existing ${label} installation and account.`,
 	mode: 'cli',
 	cliProvider: id,
+	endpoint: '',
 	model: '',
 	inputPrice: 0,
 	outputPrice: 0,
@@ -52,6 +54,7 @@ export const MEMORY_PROVIDER_PRESETS: readonly MemoryProviderPreset[] = [
 		label: 'On this device (Ollama)',
 		description: 'Keep transcript processing on this device.',
 		mode: 'local',
+		endpoint: 'http://127.0.0.1:11434',
 		model: 'qwen3:8b',
 		inputPrice: 0,
 		outputPrice: 0,
@@ -64,6 +67,7 @@ export const MEMORY_PROVIDER_PRESETS: readonly MemoryProviderPreset[] = [
 		description: 'Send selected transcript excerpts to OpenAI for processing.',
 		mode: 'hosted',
 		hostedProvider: 'openai',
+		endpoint: 'https://api.openai.com',
 		model: 'gpt-5.4-mini',
 		inputPrice: 0.75,
 		outputPrice: 4.5,
@@ -75,22 +79,11 @@ export const MEMORY_PROVIDER_PRESETS: readonly MemoryProviderPreset[] = [
 		description: 'Send selected transcript excerpts to NaN for processing.',
 		mode: 'hosted',
 		hostedProvider: 'nan',
-		model: 'qwen3.6',
+		endpoint: 'https://api.nan.builders',
+		model: 'qwen4-35b-a3b',
 		inputPrice: 0,
 		outputPrice: 0,
 		credentialEnv: ['NAN_API_KEY', 'NAN_BUILDERS_API_KEY'],
-	},
-	{
-		id: 'openai-batch',
-		label: 'OpenAI Batch',
-		description:
-			'Process historical sources through OpenAI Batch; completion can take up to 24 hours.',
-		mode: 'batch',
-		hostedProvider: 'openai',
-		model: 'gpt-5.4-mini',
-		inputPrice: 0.75,
-		outputPrice: 4.5,
-		credentialEnv: ['OPENAI_API_KEY'],
 	},
 ];
 
@@ -107,7 +100,7 @@ export function memoryProviderId(
 ): MemoryProviderId {
 	if (config.mode === 'local') return 'local';
 	if (config.mode === 'cli') return config.cliProvider ?? 'claude-code';
-	if (config.mode === 'batch') return 'openai-batch';
+	if (config.mode === 'batch') return 'openai';
 	return config.hostedProvider ?? 'openai';
 }
 
@@ -117,23 +110,29 @@ export function withMemoryProvider(
 	id: MemoryProviderId,
 	cliProviders: MemoryCliProviderInfo[] = []
 ): MemoryConfig {
-	const preset = memoryProviderPreset(id);
+	const normalizedId = id === 'openai-batch' ? 'openai' : id;
+	const preset = memoryProviderPreset(normalizedId);
 	const cli = cliProviders.find((provider) => provider.id === preset.cliProvider);
 	const sameHostedProvider =
-		config.mode !== 'local' &&
-		config.mode !== 'cli' &&
+		config.mode === 'hosted' &&
+		preset.mode === 'hosted' &&
 		preset.hostedProvider !== undefined &&
 		(config.hostedProvider ?? 'openai') === preset.hostedProvider;
 	const sameCliProvider =
 		config.mode === 'cli' &&
 		preset.cliProvider !== undefined &&
 		config.cliProvider === preset.cliProvider;
+	const sameLocalProvider = config.mode === 'local' && preset.mode === 'local';
 	return {
 		...config,
 		mode: preset.mode,
 		cliProvider: preset.cliProvider ?? config.cliProvider,
 		cliPath: preset.mode === 'cli' ? cli?.path : config.cliPath,
 		hostedProvider: preset.hostedProvider ?? config.hostedProvider,
+		endpoint:
+			sameLocalProvider || sameHostedProvider
+				? config.endpoint || preset.endpoint
+				: preset.endpoint,
 		model: cli?.model ?? preset.model,
 		inputPrice: preset.inputPrice,
 		outputPrice: preset.outputPrice,

@@ -106,7 +106,7 @@ export function Reader({
 		}
 	};
 	return (
-		<section className="pnl-card mt-3" aria-label="Turn reader">
+		<section className="pnl-card" aria-label="Turn reader">
 			<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
 				<h3>Turn reader</h3>
 				<span className="pnl-pill pnl-pill-muted">
@@ -136,7 +136,6 @@ export function Reader({
 				</select>
 				{testReader && (
 					<PnlButton
-						kind="quiet"
 						disabled={!canConfigure || !reader.name || testing}
 						onClick={() => void runTest()}
 					>

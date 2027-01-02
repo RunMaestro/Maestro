@@ -48,6 +48,7 @@ import {
 	useRetryStore,
 } from '../../stores/retryStore';
 import { queueItemHeld, type QueueHoldContext } from '../../utils/queueHolds';
+import { isQueueHeldForQuit, useQuitWhenIdleStore } from '../../stores/quitWhenIdleStore';
 import { logger } from '../../utils/logger';
 import { onHostedTabLineChanged } from '../../utils/hostedTabLine';
 import { handWaitingItemsToHost } from '../../services/hostedQueuedTurn';
@@ -139,6 +140,7 @@ function drainQueueHoldContext(session: Session): QueueHoldContext {
 		retryHolds: queueRetryHolds(session.id),
 		isCoolingDown: (item) => spawnCollisionCooldownMs(item.id) > 0,
 		isTargetBusy: (item) => isQueuedItemTargetBusy(session, item),
+		heldForQuit: isQueueHeldForQuit(),
 	};
 }
 
@@ -171,6 +173,8 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// the moment one clears - cancelled, recovered, or superseded - so a held
 	// queue drains then instead of waiting for an unrelated session change.
 	const retries = useRetryStore((s) => s.retries);
+	// Canceling a deferred quit releases every queue: the drain runs again then.
+	const heldForQuit = useQuitWhenIdleStore((s) => s.queueHeld);
 
 	// --- Refs ---
 	const admissionInFlight = useRef(new Set<string>());
@@ -369,6 +373,9 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 			handWaitingItemsToHost(session.id);
 		}
 
+		// Held until the next launch. No poll: a cancel re-runs the effect below.
+		if (isQueueHeldForQuit()) return;
+
 		for (const session of useSessionStore.getState().sessions) {
 			if (session.state !== 'idle' || !nextQueueDrainItem(session.executionQueue ?? [])) continue;
 			// The come-home restore or enabling hosting wakes the drain without a poll.
@@ -465,12 +472,12 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	useEffect(() => {
 		if (!sessionsLoaded || !startupRecoveryComplete.current) return;
 		drainIdleQueues();
-		// Neither `idleQueuedSignature` nor `retries` is read in the body: both are
-		// re-run triggers. The signature changes when a session goes idle holding a
+		// `idleQueuedSignature`, `retries` and `heldForQuit` are not read in the body:
+		// they are re-run triggers. The signature changes when a session goes idle holding a
 		// runnable item, and `retries` fires when a queue held by
 		// `dispatchQueuedItem`'s resilience check gets a fresh look because the
 		// retry that held it went away - cancelled, recovered, or superseded.
-	}, [sessionsLoaded, idleQueuedSignature, retries, hostingOn, drainIdleQueues]);
+	}, [sessionsLoaded, idleQueuedSignature, retries, heldForQuit, hostingOn, drainIdleQueues]);
 
 	return {
 		processQueuedItem,

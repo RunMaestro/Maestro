@@ -161,6 +161,38 @@ export interface TurnEventMapperOptions {
 	resumedSessionId?: string;
 	/** Clock for an error built here. */
 	now?: () => number;
+	/**
+	 * Unique to this turn, for a caller that keeps the turn's tool rows: call ids a provider counts
+	 * from the start of each run are said under it (`turnScopedCallId()`).
+	 */
+	toolCallScope?: string;
+}
+
+/** A call id that is only a counter: Codex's `item_0`, which starts again in every run. */
+const COUNTER_CALL_ID = /^(?:[a-z]+[_-])?\d{1,6}$/i;
+
+/**
+ * A provider's call id as one turn says it. A counter repeats in the next turn, and a tool row is
+ * kept in the tab as `tool-<call id>`, so two turns would share a row id: a merge would hide the
+ * later row, and a delete would remove both. Any other id is unique already and stays as it is, so
+ * a call can still name a parent from an earlier turn.
+ */
+function turnScopedCallId(id: string, scope: string): string {
+	return COUNTER_CALL_ID.test(id) ? `${scope}:${id}` : id;
+}
+
+/** A tool event with its own and its parent's call id scoped alike, so subagent rows still nest. */
+function withToolCallScope(event: UnstampedTurnEvent, scope: string): UnstampedTurnEvent {
+	if (event.kind !== 'tool') return event;
+	const { id, parentId } = event.tool;
+	return {
+		...event,
+		tool: {
+			...event.tool,
+			...(id ? { id: turnScopedCallId(id, scope) } : {}),
+			...(parentId ? { parentId: turnScopedCallId(parentId, scope) } : {}),
+		},
+	};
 }
 
 export interface TurnEventMapper {
@@ -413,7 +445,8 @@ export function createTurnEventMapper(options: TurnEventMapperOptions): TurnEven
 			}
 
 			if (event.usage) out.push({ kind: 'usage', usage: parsedUsageToStats(event.usage) });
-			return out;
+			const scope = options.toolCallScope;
+			return scope ? out.map((said) => withToolCallScope(said, scope)) : out;
 		},
 	};
 }

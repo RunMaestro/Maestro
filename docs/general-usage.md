@@ -381,7 +381,9 @@ Where you drop decides what happens:
 | **Left bar**, or the **History / Auto Run** tabs | Nothing - those regions ignore dropped files                                                        |
 
 <Note>
-Importing into the tree copies from your local machine, so it is not available for agents running on an SSH remote. Attaching files to the chat still works on remotes.
+In desktop Maestro, dropping a document into the chat of an SSH-linked station offers **Attach temporarily** or **Copy to project**. Temporary files live in the station's system temporary directory and may be cleared by its normal cleanup. Project copies go into the agent's project root and preserve any existing file with the same name. Successful uploads add a reference to the original draft. Each drop accepts up to ten files of 25 MiB each.
+
+Dropping into the Files tab of an SSH-backed agent copies directly to the selected remote folder. Zero-SSH stations do not offer these uploads.
 </Note>
 
 ### Drag Files Out of Maestro

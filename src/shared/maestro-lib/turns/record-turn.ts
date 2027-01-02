@@ -19,8 +19,8 @@
  * and `summarize` then writes the entry once the tab is free. Without `summarize` the summary
  * comes from the answer (`summarizeAnswer`) and `fullResponse` is the answer itself.
  *
- * The transcript holds the user's message, the answer, and a failure, plus the turn's thinking and
- * tool cards when the tab's thinking mode keeps them past the turn's end ('sticky',
+ * The transcript holds the user's message, the answer, and a failure, plus the turn's tool cards,
+ * and its thinking cards when the tab's thinking mode keeps them past the turn's end ('sticky';
  * `logsKeptAtTurnEnd()`, the rule a local tab's exit cleanup applies). They stream live to the
  * client either way; the runtime folds them from the same events (`RecordedTurn.streamed`).
  *
@@ -113,14 +113,13 @@ export interface RecordedTurn {
 	autoDrive?: boolean;
 	/**
 	 * What the turn streamed, as `foldLiveTurn()` folded its events (the live tail a client drew).
-	 * Its thinking and tool entries are written before the answer when the tab keeps them past the
-	 * turn's end ('sticky'); the rest is recorded from `completed`.
+	 * Its tool entries, and a 'sticky' tab's thinking entries, are written before the answer; the
+	 * rest is recorded from `completed`.
 	 */
 	streamed?: readonly LogEntryRecord[];
 	/**
-	 * Whether the turn ran a tool, for a caller that folds `streamed` only for a tab that keeps its
-	 * cards (the runtime folds a 'sticky' tab's only). True wins over `streamed`, which may hold
-	 * some cards and not the tool's. Absent or false: `streamed` says whether a tool ran.
+	 * Whether the turn ran a tool, for a caller whose `streamed` may hold some cards and not the
+	 * tool's. True wins over `streamed`. Absent or false: `streamed` says whether a tool ran.
 	 */
 	ranTool?: boolean;
 	/**
@@ -225,8 +224,8 @@ export function buildUserTranscriptEntry(
 
 /**
  * The transcript entries of one turn: the message the person sent (unless the runtime already
- * wrote it), the thinking and tool cards a 'sticky' tab keeps (`showThinking`, the tab's mode when
- * the turn ends), then the answer, then a failure when it crashed. Pure; ids and times come from
+ * wrote it), the tool cards and a 'sticky' tab's thinking cards (`showThinking`, the tab's mode
+ * when the turn ends), then the answer, then a failure when it crashed. Pure; ids and times come from
  * the caller.
  */
 export function buildTurnTranscript(

@@ -325,7 +325,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 					>
 						{/* Wizard indicator row */}
 						<div
-							className="flex phone:flex-wrap items-center justify-between gap-2 px-3 py-2 border-b"
+							className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b"
 							style={{ borderColor: `${theme.colors.accent}30` }}
 						>
 							<WizardPill
@@ -353,7 +353,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							/>
 						</div>
 
-						<div className="flex justify-between items-center px-2 pb-2 pt-1">
+						<div className="flex flex-wrap justify-between items-center gap-x-2 gap-y-1 px-2 pb-2 pt-1">
 							<div className="flex gap-1 items-center">
 								{/* Prompt composer button */}
 								{!isTerminalMode && onOpenPromptComposer && (
@@ -404,7 +404,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 								/>
 							</div>
 
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
 								{/* Crew-compatible Auto Run Playbook toggle (hidden unless Crew Encore feature is enabled) */}
 								{crewEnabled && !isTerminalMode && onToggleCrewCompatible && (
 									<button
@@ -455,7 +455,7 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 				</div>
 
 				{/* Mode Toggle & Send Button - Right Side */}
-				<div className="flex flex-col gap-2">
+				<div className="flex shrink-0 flex-col gap-2 phone:[&>button]:grid phone:[&>button]:size-[44px] phone:[&>button]:place-items-center">
 					<button
 						type="button"
 						onClick={toggleInputMode}

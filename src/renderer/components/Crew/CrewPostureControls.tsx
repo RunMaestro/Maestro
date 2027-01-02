@@ -10,7 +10,7 @@
  * - Zero hardcoded hex colors and zero raw HTML injection.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
@@ -73,6 +73,48 @@ const AUTONOMY_OPTIONS: Array<{
 	{ value: 'autopilot', label: 'Autopilot', shortLabel: 'Auto' },
 ];
 
+const COMPACT_POPOVER_WIDTH_PX = 340;
+const COMPACT_POPOVER_EDGE_PAD_PX = 16;
+
+function findHorizontalBounds(element: HTMLElement): {
+	left: number;
+	right: number;
+	observedElements: HTMLElement[];
+} {
+	const viewportWidth =
+		typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 0;
+	let left = 0;
+	let right = viewportWidth;
+	const observedElements: HTMLElement[] = [];
+
+	let ancestor = element.parentElement;
+	while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+		const computed = window.getComputedStyle(ancestor);
+		const overflowX = computed.overflowX || computed.overflow;
+		if (
+			overflowX === 'hidden' ||
+			overflowX === 'clip' ||
+			overflowX === 'auto' ||
+			overflowX === 'scroll'
+		) {
+			const rect = ancestor.getBoundingClientRect();
+			if (rect.width > 0) {
+				if (right === 0) {
+					left = rect.left;
+					right = rect.right;
+				} else {
+					left = Math.max(left, rect.left);
+					right = Math.min(right, rect.right);
+				}
+				observedElements.push(ancestor);
+			}
+		}
+		ancestor = ancestor.parentElement;
+	}
+
+	return { left, right, observedElements };
+}
+
 export function CrewPostureControls({
 	theme,
 	colorBlindMode,
@@ -99,6 +141,10 @@ export function CrewPostureControls({
 		personaId: string | undefined;
 	} | null>(null);
 	const [savedFlash, setSavedFlash] = useState(false);
+	const [popoverPosition, setPopoverPosition] = useState<{
+		left: number;
+		maxWidth: number;
+	} | null>(null);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
@@ -203,6 +249,60 @@ export function CrewPostureControls({
 			document.removeEventListener('keydown', onKeyDown, true);
 		};
 	}, [menuOpen, variant]);
+
+	useLayoutEffect(() => {
+		if (!menuOpen || readOnly || variant !== 'compact') {
+			setPopoverPosition(null);
+			return;
+		}
+		const container = containerRef.current;
+		if (!container) return;
+
+		let observedElements: HTMLElement[] = [];
+		const updatePosition = () => {
+			const containerRect = container.getBoundingClientRect();
+			const bounds = findHorizontalBounds(container);
+			observedElements = bounds.observedElements;
+			const boundsWidth = bounds.right - bounds.left;
+			if (containerRect.width <= 0 || boundsWidth <= 0) return;
+
+			const pad =
+				boundsWidth >= COMPACT_POPOVER_WIDTH_PX + COMPACT_POPOVER_EDGE_PAD_PX * 2
+					? COMPACT_POPOVER_EDGE_PAD_PX
+					: Math.min(COMPACT_POPOVER_EDGE_PAD_PX, Math.max(8, Math.floor(boundsWidth * 0.04)));
+			const maxWidth = Math.max(0, boundsWidth - pad * 2);
+			const popoverWidth = Math.min(COMPACT_POPOVER_WIDTH_PX, maxWidth);
+			const minLeft = bounds.left + pad;
+			const maxLeft = Math.max(minLeft, bounds.right - pad - popoverWidth);
+			const preferredLeft = containerRect.right - popoverWidth;
+			const clampedLeft = Math.min(Math.max(preferredLeft, minLeft), maxLeft);
+			const nextLeft = Math.round(clampedLeft - containerRect.left);
+			const nextMaxWidth = Math.floor(maxWidth);
+
+			setPopoverPosition((prev) =>
+				prev && prev.left === nextLeft && prev.maxWidth === nextMaxWidth
+					? prev
+					: { left: nextLeft, maxWidth: nextMaxWidth }
+			);
+		};
+
+		updatePosition();
+		window.addEventListener('resize', updatePosition);
+		let resizeObserver: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			resizeObserver = new ResizeObserver(updatePosition);
+			resizeObserver.observe(container);
+			if (container.parentElement) resizeObserver.observe(container.parentElement);
+			for (const el of observedElements) {
+				resizeObserver.observe(el);
+			}
+		}
+
+		return () => {
+			window.removeEventListener('resize', updatePosition);
+			resizeObserver?.disconnect();
+		};
+	}, [menuOpen, readOnly, variant]);
 
 	const effectiveRigor: CrewRigorLevel =
 		postureReadyForTarget && posture
@@ -448,8 +548,11 @@ export function CrewPostureControls({
 
 				{menuOpen && !readOnly && (
 					<div
-						className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[90vw] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs"
+						className="absolute left-0 top-full mt-1.5 w-[340px] max-w-[calc(100vw-2rem)] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs"
 						style={{
+							...(popoverPosition
+								? { left: popoverPosition.left, maxWidth: popoverPosition.maxWidth }
+								: {}),
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
 						}}

@@ -12,6 +12,7 @@ import { requestCloseAiTab } from './tabSurfaceRequests';
 import { normalizeOpenSurfaceResult, type OpenSurfaceResult } from '../../../shared/uiSurfaces';
 import { normalizeStarTabResult, type StarTabResult } from '../../../shared/starTab';
 import { normalizeReorderTabResult, type ReorderTabResult } from '../../../shared/reorderTab';
+import { STATION_ATTACHMENT_TIMEOUT_MS } from '../../../shared/stationChatAttachments';
 import {
 	normalizeDraftCommandResult,
 	type DraftCommandRequest,
@@ -418,7 +419,7 @@ export function registerTabCallbacks(
 						},
 						unavailableFallback: { success: false, error: 'Maestro window is not available' },
 						parse: normalizeDraftCommandResult,
-						timeoutMs: 3000,
+						timeoutMs: request.action === 'attach' ? STATION_ATTACHMENT_TIMEOUT_MS : 3000,
 					}
 				);
 

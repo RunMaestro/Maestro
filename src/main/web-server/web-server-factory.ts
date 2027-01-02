@@ -14,6 +14,7 @@ import { createRemoteHostStatusProvider } from './remote-host-status';
 import { logger } from '../utils/logger';
 import { rememberedLivePort } from './live-mode';
 import { isWebContentsAvailable } from '../utils/safe-send';
+import type { AgentDetector } from '../agents';
 import type { ProcessManager } from '../process-manager';
 import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
 import type { DebugPackageDependencies } from '../debug-package';
@@ -99,6 +100,8 @@ export interface WebServerFactoryDependencies {
 	deliverCadenza?: (payload: CadenzaPayload) => boolean;
 	/** Function to get the process manager reference */
 	getProcessManager: () => ProcessManager | null;
+	/** The app's agent detector, which holds the user's custom binary paths. */
+	getAgentDetector: () => AgentDetector | null;
 	/** Live Cue engine accessor for settings, engine toggle, active runs, and pipeline rename parity. */
 	getCueEngine?: () => CueEngine | null;
 	/** Direct CUE subscription trigger - bypasses renderer IPC round-trip */

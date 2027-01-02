@@ -87,6 +87,7 @@ import { failedHostedTurnItem } from '../services/hostedLinkLoss';
 import { hostedTargetOf } from '../services/hostedTurns';
 import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
+import { isQueueHeldForQuit } from './quitWhenIdleStore';
 
 export {
 	CUT_REPLY_STOPPED_TEXT,
@@ -304,6 +305,18 @@ function surfaceTabError(sessionId: string, tabId: string, linkLost: boolean): v
 	}));
 }
 
+/** How long a retry held by a deferred quit waits before it looks again. */
+const QUIT_HOLD_RECHECK_MS = 1000;
+
+/**
+ * Whether "Quit after active agents finish" holds an automatic retry of `session`. The prompt then
+ * stays in the saved queue for the next launch, and a cancelled quit lets the retry go on. A hosted
+ * agent's turn runs on its host, where it outlives the quit, so its retry still goes.
+ */
+function isRetryHeldForQuit(session: Session | undefined): boolean {
+	return isQueueHeldForQuit() && !hostedTargetOf(session);
+}
+
 // Every import is read inside a call, never while this object is built: this module sits in import
 // cycles, and a value read early is still uninitialized and throws at boot.
 const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
@@ -324,10 +337,12 @@ const engine = createRetryEngine<QueuedItem, ProcessQueuedItemDeps>({
 			typeof useSessionStore.subscribe === 'function'
 				? useSessionStore.subscribe(listener)
 				: undefined,
-		resendHold: (sessionId) => {
-			if (isArchivedConversation(getSessionById(sessionId))) return 'closed';
+		resendHold: (sessionId, byUser) => {
+			const session = getSessionById(sessionId);
+			if (isArchivedConversation(session)) return 'closed';
 			// An in-flight account switch is still copying transcripts.
-			return isAccountSwitchInFlight(sessionId) ? { waitMs: ACCOUNT_SWITCH_HOLD_MS } : null;
+			if (isAccountSwitchInFlight(sessionId)) return { waitMs: ACCOUNT_SWITCH_HOLD_MS };
+			return !byUser && isRetryHeldForQuit(session) ? { waitMs: QUIT_HOLD_RECHECK_MS } : null;
 		},
 	},
 	queue: {
@@ -444,6 +459,7 @@ export const {
 	noteOutageCutReply,
 	isAwaitingContextCompaction,
 	retryNow,
+	retryEarly,
 	retryConnectionOutagesNow,
 	retryStartupOutagesNow,
 	cancelRecoveryForTab,

@@ -38,6 +38,12 @@ describe('queueItemHold', () => {
 		});
 	});
 
+	it('a deferred quit holds every tab, whatever else holds it', () => {
+		const ctx = { retryHolds: new Map([['tab-a', 'tab' as const]]), heldForQuit: true };
+		expect(queueItemHold(item('a1', 'tab-a'), ctx)).toEqual({ kind: 'quit', tabId: 'tab-a' });
+		expect(queueItemHold(item('b1', 'tab-b'), ctx)).toEqual({ kind: 'quit', tabId: 'tab-b' });
+	});
+
 	it('reads collision back-off and a busy target per item', () => {
 		const ctx = {
 			retryHolds: new Map(),

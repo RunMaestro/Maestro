@@ -27,6 +27,7 @@ import {
 	nextRunnableQueueItem,
 	takeNextRunnableQueueItem,
 } from '../../utils/executionQueue';
+import { isQueueHeldForQuit } from '../../stores/quitWhenIdleStore';
 import { estimateContextUsage } from '../../utils/contextUsage';
 import { usageStatsToTurnFields } from '../../../shared/turnUsageLedger';
 import {
@@ -545,7 +546,7 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 								const currentSession = sessionsRef.current.find((s) => s.id === sessionId);
 								// Skip paused items: only a runnable (non-held) item triggers dispatch.
 								const nextRunnable = currentSession
-									? nextRunnableQueueItem(currentSession.executionQueue)
+									? nextRunnableQueueItem(currentSession.executionQueue, isQueueHeldForQuit)
 									: undefined;
 								const hasQueuedItems = !!nextRunnable;
 								// This `-batch-` process exiting says nothing about the item's target
@@ -566,7 +567,8 @@ export function useAgentExecution(deps: UseAgentExecutionDeps): UseAgentExecutio
 										if (s.id !== sessionId) return s;
 
 										const { item: nextItem, remaining: remainingQueue } = takeNextRunnableQueueItem(
-											s.executionQueue
+											s.executionQueue,
+											isQueueHeldForQuit
 										);
 										if (nextItem && !isQueuedItemTargetBusy(s, nextItem)) {
 											const target = resolveQueuedItemTarget(s, nextItem);

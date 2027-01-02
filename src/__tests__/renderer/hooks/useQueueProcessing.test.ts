@@ -177,6 +177,7 @@ vi.mock('../../../renderer/utils/tabHelpers', () => {
 // Imports (after mocks)
 // ============================================================================
 
+import { useQuitWhenIdleStore } from '../../../renderer/stores/quitWhenIdleStore';
 import { useQueueProcessing } from '../../../renderer/hooks/agent/useQueueProcessing';
 import {
 	noteSpawnCollision,
@@ -459,6 +460,26 @@ describe('processQueuedItemRef', () => {
 // ============================================================================
 
 describe('startup recovery - skipping conditions', () => {
+	it('holds the queue for a deferred quit and drains it when the quit is canceled', () => {
+		vi.useFakeTimers();
+		mockSessionStoreState.sessionsLoaded = true;
+		mockSessionStoreState.sessions = [
+			createSession({ state: 'idle', executionQueue: [createQueuedItem()] }),
+		];
+		useQuitWhenIdleStore.getState().arm({ holdQueue: true });
+
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(10_000);
+		});
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+
+		act(() => {
+			useQuitWhenIdleStore.getState().cancel();
+		});
+		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
 	it('does not process queues when sessionsLoaded is false', () => {
 		vi.useFakeTimers();
 

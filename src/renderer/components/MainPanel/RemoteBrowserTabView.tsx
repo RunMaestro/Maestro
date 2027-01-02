@@ -41,6 +41,7 @@ import {
 	type DesignModeGuestAccess,
 	type DesignModeRect,
 } from '../../utils/designModePicker';
+import { createClickCounter } from '../../utils/clickCounter';
 import { createScrollBatcher } from '../../utils/scrollBatcher';
 import type { TouchPoint } from '../../utils/touch';
 import { createTouchPan } from '../../utils/touchPan';
@@ -53,7 +54,7 @@ const SHARP_FRAME_DELAY_MS = 250;
 const MAX_SCROLL_STEP = 10_000;
 const scrollStep = (delta: number) => Math.max(-MAX_SCROLL_STEP, Math.min(MAX_SCROLL_STEP, delta));
 
-interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
+export interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	tab: BrowserTab;
 	theme: Theme;
 	onUpdateTab: (tabId: string, updates: Partial<BrowserTab>) => void;
@@ -63,15 +64,22 @@ interface RemoteBrowserTabViewProps extends BrowserDesignModeProps {
 	onRetryTunnel?: () => void;
 	/** The user is looking at the tab, even with a dialog open over it (see BrowserTabView). */
 	isCurrent?: boolean;
+	/** The Live / Stream choice, for a tab that has one. */
+	viewSwitch?: React.ReactNode;
+	/** Why a site that could be live is streamed. */
+	notice?: React.ReactNode;
 }
 
-/** Pixels and input only. No iframe/webview on the client ever loads the workload URL. */
 /**
  * The last open of each tab, until the host has answered it. The host gives a tab to one view at a
  * time, so a view that replaces another waits for the one it replaces to be given back.
  */
 const openings = new Map<string, Promise<void>>();
 
+/**
+ * Pixels and input only: nothing here loads the workload URL. The one page a client
+ * does load is a dev site on the host, from an origin of its own (see LiveSiteView).
+ */
 export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrowserTabViewProps>(
 	function RemoteBrowserTabView(
 		{
@@ -83,6 +91,8 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 			onDesignPick,
 			onDesignQueue,
 			designTargets,
+			viewSwitch,
+			notice,
 			tunnel = null,
 			onRetryTunnel,
 		},
@@ -183,9 +193,22 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				),
 			[enqueue]
 		);
+		// A move has no distance to add up: the batcher keeps the newest. The last move must always
+		// arrive, or a pointer that stops on a menu never opens it. Not under a later lease, though.
+		const moves = useMemo(
+			() =>
+				createScrollBatcher<{ from: string | null; input: BrowserRelayInput }>(
+					async ({ from, input }) => {
+						if (from !== lease.current) return;
+						await enqueue((id) => window.maestro.browserSession.relayInput(id, input));
+					}
+				),
+			[enqueue]
+		);
 		const send = useCallback(
 			(input: BrowserRelayInput) => {
-				// A click or a key acts on the page as scrolled so far.
+				// A click or a key acts on the page as pointed at and scrolled so far.
+				moves.flush();
 				scroll.flush();
 				void enqueue(async (id) => {
 					const api = window.maestro.browserSession;
@@ -197,7 +220,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 					}
 				}).catch(() => {});
 			},
-			[enqueue, scroll]
+			[enqueue, moves, scroll]
 		);
 		const navigate = useCallback(
 			(url: string, onSettled?: () => void) => {
@@ -492,20 +515,27 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 				event.altKey ? 'alt' : '',
 				event.metaKey ? 'meta' : '',
 			].filter(Boolean);
+		const clicks = useMemo(() => createClickCounter(), []);
 		const pointer = (event: React.PointerEvent, type: 'mouseDown' | 'mouseUp' | 'mouseMove') => {
 			event.preventDefault();
 			event.stopPropagation();
+			// The side buttons of a mouse are not for the page.
+			if (event.button > 2) return;
 			if (type === 'mouseDown') {
 				keyboardInput.current?.focus();
 				event.currentTarget.setPointerCapture(event.pointerId);
 			}
+			const at = { ...point(event), buttons: event.buttons & 7, modifiers: modifiers(event) };
+			if (type === 'mouseMove') {
+				// No button: the host reads the held one from `buttons`.
+				moves.push({ from: lease.current, input: { type, ...at } }, 0, 0);
+				return;
+			}
 			send({
 				type,
-				...point(event),
+				...at,
 				button: event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left',
-				buttons: event.buttons,
-				clickCount: Math.min(3, Math.max(1, event.detail)),
-				modifiers: modifiers(event),
+				clickCount: type === 'mouseDown' ? clicks.press(event) : clicks.current(),
 			});
 		};
 		const touchPan = useMemo(() => createTouchPan(), []);
@@ -649,6 +679,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 						/>
 					</form>
+					{viewSwitch}
 					<button title="Find in page" onClick={() => setFindOpen(!findOpen)}>
 						Find
 					</button>
@@ -697,6 +728,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 						{clearArmed ? 'Confirm clear' : 'Clear'}
 					</button>
 				</div>
+				{notice}
 				{(navigationError || error) && (
 					<div role="alert" className="px-3 py-2 text-sm" style={{ color: theme.colors.error }}>
 						{navigationError || error}
@@ -774,7 +806,7 @@ export const RemoteBrowserTabView = forwardRef<BrowserTabViewHandle, RemoteBrows
 							}}
 							onPointerMove={(event) => {
 								if (event.pointerType === 'touch') touchPan.move(event, { onPan: panPage });
-								else if (queued.current < 2) pointer(event, 'mouseMove');
+								else pointer(event, 'mouseMove');
 							}}
 							onPointerCancel={touchPan.cancel}
 							onContextMenu={(event) => event.preventDefault()}

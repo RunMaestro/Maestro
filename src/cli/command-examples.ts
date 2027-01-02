@@ -1240,6 +1240,9 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'shell stop': ['maestro-cli shell stop <agent-id> <run-id>'],
 	'drafts list': ['maestro-cli drafts list --json'],
 	'drafts edit': ['maestro-cli drafts edit <tab-id> "Rerun the failing test" --agent <agent-id>'],
+	'drafts attach': [
+		'maestro-cli drafts attach <tab-id> ./screenshot.png --agent <agent-id> --placement temporary',
+	],
 	'drafts send': [
 		'maestro-cli drafts send <tab-id>',
 		'maestro-cli drafts send --all --agent <agent-id>',

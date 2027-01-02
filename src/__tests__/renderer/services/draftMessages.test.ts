@@ -19,6 +19,7 @@ const handQueuedItemToHost = vi.hoisted(() => vi.fn());
 vi.mock('../../../renderer/services/hostedQueuedTurn', () => ({ handQueuedItemToHost }));
 
 import {
+	attachStationFilesToDraft,
 	collectDraftMessages,
 	deleteDraftMessages,
 	editDraftMessage,
@@ -78,6 +79,29 @@ const liveTab = (sessionId: string, tabId: string) =>
 beforeEach(() => {
 	useComposerInputStore.setState({ aiValue: '', aiValueTabId: null, aiCommandMode: 'off' });
 	for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) clearLiveDraft(id);
+});
+
+it('leaves a draft unsent while a station attachment is uploading', async () => {
+	seed(agent('s1', [tab('a', { inputValue: 'Review' })]));
+	let finishUpload!: () => void;
+	vi.mocked(window.maestro.attachments.uploadToStation).mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				finishUpload = () => resolve({ paths: ['/station/report.pdf'], errors: [] });
+			})
+	);
+	const upload = attachStationFilesToDraft({
+		sessionId: 's1',
+		tabId: 'a',
+		files: ['/local/report.pdf'],
+		placement: 'temporary',
+	});
+	expect(sendDraftMessages(['a'], 's1')).toEqual({ drafts: [], missing: ['a'] });
+	expect(liveSession('s1').executionQueue).toEqual([]);
+	finishUpload();
+	await expect(upload).resolves.toMatchObject({ success: true });
+	expect(liveTab('s1', 'a').inputValue).toBe('Review @/station/report.pdf ');
+	expect(sendDraftMessages(['a'], 's1').drafts).toHaveLength(1);
 });
 
 describe('collectDraftMessages', () => {

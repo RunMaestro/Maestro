@@ -20,7 +20,7 @@ Exempt on purpose: the services and engines themselves, the lender (`pool-host.t
 
 Known debt, older than the router. Do not copy it, and remove its `ALLOWED` entry when it moves:
 
-- **Pianola memory** loads its own encoder (`memory-models.ts`) and calls Ollama directly (`memory-relevance.ts`).
+- **Pianola memory** calls Ollama directly when it is set to a local model (`memory-extractor.ts`).
 - **Crew** calls Ollama or LM Studio directly (`src/main/crew/local-inference.ts`).
 - **The plugin media tool** runs `whisper-cli` as a process (`src/main/plugins/plugin-media-tools.ts`). The rule does not check for processes.
 

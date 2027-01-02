@@ -220,216 +220,223 @@ export function MemorySetup({
 
 	return (
 		<form
-			className="pnl-form max-w-2xl"
+			className="pnl-form pnl-memory-setup"
 			onSubmit={(event) => {
 				event.preventDefault();
 				if (!missing && !busy) onStart();
 			}}
 		>
 			<div className="pnl-card pnl-memory-card">
-				<div className="mb-4">
+				<div className="mb-4 pb-3 border-b border-[var(--pnl-line)]">
 					<h3>Pianola Memory</h3>
 					<p className="pnl-meta mt-1">
-						Learns your coding habits and past decisions locally so Autopilot answers like you.
+						Distills your coding preferences and past decisions locally in one fast pass per chat,
+						skipping raw tool dumps and low-signal threads.
 						{state.progress.memories > 0 && ` ${state.progress.memories} facts already stored.`}
 					</p>
 				</div>
 
-				<section aria-labelledby="pnl-memory-history" className="pnl-memory-block">
-					<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-						<span id="pnl-memory-history" className="pnl-label !mb-0">
-							Chat sources
-						</span>
-						{found.length > 1 && (
-							<PnlButton
-								kind="quiet"
-								disabled={busy}
-								onClick={() => {
-									const targetSet = new Set(found.map((row) => row.index));
-									const nextOn = !allFoundSelected;
-									onChange({
-										...config,
-										roots: config.roots.map((root, idx) =>
-											targetSet.has(idx)
-												? {
-														...root,
-														enabled: nextOn,
-														authorship: nextOn
-															? root.enabled
-																? root.authorship
-																: 'human'
-															: 'unknown',
-														userId: nextOn ? config.userId : null,
-													}
-												: root
-										),
-									});
-								}}
-							>
-								{allFoundSelected ? 'Clear all' : `Select all found (${found.length})`}
-							</PnlButton>
-						)}
-					</div>
-					{found.length > 0 ? (
-						<div className="pnl-source-chips" role="group" aria-label="Detected chat sources">
-							{found.map(({ root, index, mine }) => (
-								<button
-									key={root.provider + root.path}
-									type="button"
-									className="pnl-source-chip"
-									aria-pressed={mine}
-									disabled={busy}
-									title={root.path}
-									onClick={() =>
-										updateRoot(
-											index,
-											{ enabled: !mine, authorship: !mine ? 'human' : 'unknown' },
-											!mine
-										)
-									}
-								>
-									<span className="pnl-source-check" aria-hidden="true">
-										{mine ? '✓' : '+'}
-									</span>
-									<span>{titles[index]}</span>
-								</button>
-							))}
-						</div>
-					) : (
-						<p className="pnl-meta">No local chat history detected on this device.</p>
-					)}
-				</section>
-
-				<section aria-labelledby="pnl-memory-reader" className="pnl-memory-block">
-					<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-						<span id="pnl-memory-reader" className="pnl-label !mb-0">
-							Fact extractor
-						</span>
-						{matchingPianolaCli &&
-							!(reader === 'cli' && config.cliProvider === matchingPianolaCli.id) && (
+				<div className="pnl-memory-setup-grid">
+					<section aria-labelledby="pnl-memory-history">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+							<span id="pnl-memory-history" className="pnl-label !mb-0">
+								Chat sources
+							</span>
+							{found.length > 1 && (
 								<PnlButton
 									kind="quiet"
 									disabled={busy}
-									onClick={() => choose(matchingPianolaCli.id)}
+									onClick={() => {
+										const targetSet = new Set(found.map((row) => row.index));
+										const nextOn = !allFoundSelected;
+										onChange({
+											...config,
+											roots: config.roots.map((root, idx) =>
+												targetSet.has(idx)
+													? {
+															...root,
+															enabled: nextOn,
+															authorship: nextOn
+																? root.enabled
+																	? root.authorship
+																	: 'human'
+																: 'unknown',
+															userId: nextOn ? config.userId : null,
+														}
+													: root
+											),
+										});
+									}}
 								>
-									Match Pianola's brain ({matchingPianolaCli.name})
+									{allFoundSelected ? 'Clear all' : `Select all found (${found.length})`}
 								</PnlButton>
 							)}
-					</div>
+						</div>
+						{found.length > 0 ? (
+							<div className="pnl-source-chips" role="group" aria-label="Detected chat sources">
+								{found.map(({ root, index, mine }) => (
+									<button
+										key={root.provider + root.path}
+										type="button"
+										className="pnl-source-chip"
+										aria-pressed={mine}
+										disabled={busy}
+										title={root.path}
+										onClick={() =>
+											updateRoot(
+												index,
+												{ enabled: !mine, authorship: !mine ? 'human' : 'unknown' },
+												!mine
+											)
+										}
+									>
+										<span className="pnl-source-check" aria-hidden="true">
+											{mine ? '✓' : '+'}
+										</span>
+										<span>{titles[index]}</span>
+									</button>
+								))}
+							</div>
+						) : (
+							<p className="pnl-meta">No local chat history detected on this device.</p>
+						)}
+						<p className="pnl-meta mt-3">
+							Only human preferences, corrections, and architecture decisions are distilled. Raw
+							tool logs and code blocks are stripped before any model call.
+						</p>
+					</section>
 
-					<div className="flex flex-wrap items-center gap-2">
-						<div className="pnl-mode-switch" role="group" aria-label="Fact extractor mode">
-							<button
-								type="button"
-								className="pnl-mode-btn"
-								aria-pressed={reader === 'device'}
-								disabled={busy}
-								onClick={() => {
-									if (reader !== 'device') choose('local');
-								}}
-							>
-								Local (Ollama)
-							</button>
-							<button
-								type="button"
-								className="pnl-mode-btn"
-								aria-pressed={reader === 'cli'}
-								disabled={busy || cliProviders.length === 0}
-								onClick={() => {
-									if (reader !== 'cli' && cliProviders.length > 0) choose(cliProviders[0].id);
-								}}
-							>
-								Signed-in CLI
-							</button>
-							<button
-								type="button"
-								className="pnl-mode-btn"
-								aria-pressed={reader === 'api'}
-								disabled={busy}
-								onClick={() => {
-									if (reader !== 'api') choose('openai');
-								}}
-							>
-								API key
-							</button>
+					<section aria-labelledby="pnl-memory-reader">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+							<span id="pnl-memory-reader" className="pnl-label !mb-0">
+								Fact extractor
+							</span>
+							{matchingPianolaCli &&
+								!(reader === 'cli' && config.cliProvider === matchingPianolaCli.id) && (
+									<PnlButton
+										kind="quiet"
+										disabled={busy}
+										onClick={() => choose(matchingPianolaCli.id)}
+									>
+										Match Pianola's brain ({matchingPianolaCli.name})
+									</PnlButton>
+								)}
 						</div>
 
-						{reader === 'cli' && (
-							<select
-								className="pnl-field pnl-pick"
-								aria-label="CLI that reads your history"
-								value={cliReady ? config.cliProvider : ''}
-								onChange={(event) => choose(event.target.value as MemoryProviderId)}
-							>
-								{!cliReady && <option value="">{preset.label} (not found)</option>}
-								{cliProviders.map((cli) => (
-									<option key={cli.id} value={cli.id}>
-										{cli.name}
-									</option>
-								))}
-							</select>
-						)}
+						<div className="flex flex-wrap items-center gap-2">
+							<div className="pnl-mode-switch" role="group" aria-label="Fact extractor mode">
+								<button
+									type="button"
+									className="pnl-mode-btn"
+									aria-pressed={reader === 'device'}
+									disabled={busy}
+									onClick={() => {
+										if (reader !== 'device') choose('local');
+									}}
+								>
+									Local (Ollama)
+								</button>
+								<button
+									type="button"
+									className="pnl-mode-btn"
+									aria-pressed={reader === 'cli'}
+									disabled={busy || cliProviders.length === 0}
+									onClick={() => {
+										if (reader !== 'cli' && cliProviders.length > 0) choose(cliProviders[0].id);
+									}}
+								>
+									Signed-in CLI
+								</button>
+								<button
+									type="button"
+									className="pnl-mode-btn"
+									aria-pressed={reader === 'api'}
+									disabled={busy}
+									onClick={() => {
+										if (reader !== 'api') choose('openai');
+									}}
+								>
+									API key
+								</button>
+							</div>
+
+							{reader === 'cli' && (
+								<select
+									className="pnl-field pnl-pick"
+									aria-label="CLI that reads your history"
+									value={cliReady ? config.cliProvider : ''}
+									onChange={(event) => choose(event.target.value as MemoryProviderId)}
+								>
+									{!cliReady && <option value="">{preset.label} (not found)</option>}
+									{cliProviders.map((cli) => (
+										<option key={cli.id} value={cli.id}>
+											{cli.name}
+										</option>
+									))}
+								</select>
+							)}
+
+							{reader === 'api' && (
+								<select
+									className="pnl-field pnl-pick"
+									aria-label="API that reads your history"
+									value={preset.id}
+									onChange={(event) => choose(event.target.value as MemoryProviderId)}
+								>
+									{MEMORY_PROVIDER_PRESETS.filter((entry) => entry.credentialEnv.length > 0).map(
+										(entry) => (
+											<option key={entry.id} value={entry.id}>
+												{entry.label}
+											</option>
+										)
+									)}
+								</select>
+							)}
+						</div>
+
+						<p className="pnl-meta mt-2">
+							{reader === 'device'
+								? 'Extracts facts on this device with Ollama. Nothing leaves your machine.'
+								: reader === 'cli'
+									? cliReady
+										? `Uses your signed-in ${preset.label}. Extracted facts are stored locally.`
+										: `${preset.label} not found on this device.`
+									: keyMissing
+										? `Set ${preset.credentialEnv.join(' or ')} in Maestro's environment to use ${preset.label}.`
+										: `Uses your ${preset.label} API key. Extracted facts are stored locally.`}
+						</p>
 
 						{reader === 'api' && (
-							<select
-								className="pnl-field pnl-pick"
-								aria-label="API that reads your history"
-								value={preset.id}
-								onChange={(event) => choose(event.target.value as MemoryProviderId)}
-							>
-								{MEMORY_PROVIDER_PRESETS.filter((entry) => entry.credentialEnv.length > 0).map(
-									(entry) => (
-										<option key={entry.id} value={entry.id}>
-											{entry.label}
-										</option>
-									)
-								)}
-							</select>
+							<label className="block mt-2 max-w-xs">
+								<span className="pnl-meta">Spend cap (USD)</span>
+								<input
+									type="number"
+									min="0"
+									step="1"
+									className="pnl-field mt-1"
+									value={config.dollarBudget}
+									onChange={(event) =>
+										onChange({ ...config, dollarBudget: Number(event.target.value) })
+									}
+								/>
+							</label>
 						)}
-					</div>
 
-					<p className="pnl-meta mt-2">
-						{reader === 'device'
-							? 'Extracts facts on this device with Ollama. Nothing leaves your machine.'
-							: reader === 'cli'
-								? cliReady
-									? `Uses your signed-in ${preset.label}. Extracted facts are stored locally.`
-									: `${preset.label} not found on this device.`
-								: keyMissing
-									? `Set ${preset.credentialEnv.join(' or ')} in Maestro's environment to use ${preset.label}.`
-									: `Uses your ${preset.label} API key. Extracted facts are stored locally.`}
-					</p>
-
-					{reader === 'api' && (
-						<label className="block mt-2 max-w-xs">
-							<span className="pnl-meta">Spend cap (USD)</span>
-							<input
-								type="number"
-								min="0"
-								step="1"
-								className="pnl-field mt-1"
-								value={config.dollarBudget}
-								onChange={(event) =>
-									onChange({ ...config, dollarBudget: Number(event.target.value) })
-								}
-							/>
-						</label>
-					)}
-
-					{reader !== 'device' && readerReady && (
-						<label className="pnl-check mt-2">
-							<Checkbox
-								theme={theme}
-								checked={config.hostedConsent}
-								onChange={(on) => onChange({ ...config, hostedConsent: on })}
-							/>
-							<span className="pnl-meta">
-								Allow sending filtered chat excerpts to {excerptRecipient(config)} for fact
-								extraction
-							</span>
-						</label>
-					)}
-				</section>
+						{reader !== 'device' && readerReady && (
+							<label className="pnl-check mt-2">
+								<Checkbox
+									theme={theme}
+									checked={config.hostedConsent}
+									onChange={(on) => onChange({ ...config, hostedConsent: on })}
+								/>
+								<span className="pnl-meta">
+									Allow sending filtered chat excerpts to {excerptRecipient(config)} for fact
+									extraction
+								</span>
+							</label>
+						)}
+					</section>
+				</div>
 
 				<div className="pnl-actions mt-4 pt-3 border-t border-[var(--pnl-line)]">
 					<PnlButton type="submit" kind="primary" disabled={busy || !!missing}>
