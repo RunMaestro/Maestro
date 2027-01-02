@@ -106,6 +106,8 @@ import { buildRightPanelCommands } from './commands/rightPanelCommands';
 import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { buildFilePreviewCommands } from './commands/filePreviewCommands';
 import { buildSearchCommands } from './commands/searchCommands';
+import { buildSettingCommands } from './commands/settingCommands';
+import { pluginPanelSettings } from '../Settings/searchableSettings';
 import {
 	buildSessionJumpCommands,
 	buildSessionManagementCommands,
@@ -311,6 +313,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const setActiveFocus = useUIStore((s) => s.setActiveFocus);
 	// Plugin command macros (empty when the plugins Encore flag is off).
 	const pluginContributions = usePluginContributions();
+	const encoreFeatures = useSettingsStore((s) => s.encoreFeatures);
 	// Sourced from the modal store directly to skip the 3-layer prop chain.
 	const openModal = useModalStore((s) => s.openModal);
 	const closeModal = useModalStore((s) => s.closeModal);
@@ -1718,16 +1721,35 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const actions =
 		mode === 'agents' ? agentActions : mode === 'main' ? mainActionsWithPlugins : groupActions;
 
+	const pluginSettings = useMemo(
+		() => pluginPanelSettings(pluginContributions.panels),
+		[pluginContributions.panels]
+	);
+	// Kept out of `actions` so they follow every command and agent that matched:
+	// a setting must never take the place of a row people already reach by typing.
+	const settingActions = useMemo(
+		() =>
+			mode === 'main'
+				? buildSettingCommands({
+						query: search,
+						encoreFeatures,
+						additionalSettings: pluginSettings,
+						studio,
+					})
+				: EMPTY_ACTIONS,
+		[mode, search, encoreFeatures, pluginSettings, studio]
+	);
+
 	const filtered = useMemo(
 		() =>
 			withSearchForQueryAction(
-				filterAndSortQuickActions(actions, search, mode, studio),
+				[...filterAndSortQuickActions(actions, search, mode, studio), ...settingActions],
 				search,
 				mode,
 				(query) => useModalStore.getState().openModal('recall', { query }),
 				studio
 			),
-		[actions, search, mode, studio]
+		[actions, settingActions, search, mode, studio]
 	);
 
 	// Use a ref for filtered actions so the onSelect callback stays stable

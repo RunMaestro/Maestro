@@ -25,6 +25,9 @@ import {
 import { NOTIFICATION_SETTINGS, AI_COMMANDS_SETTINGS } from './searchableSettingsNotifications';
 import { ENCORE_SETTINGS } from './searchableSettingsEncore';
 import type { EncoreFeatureFlags } from '../../types';
+import type { PanelContribution } from '../../../shared/plugins/contributions';
+import { pluginSettingsId } from '../../../shared/plugins/panel-host';
+import { wordFormsPattern } from '../../utils/wordForms';
 
 export interface SearchableSetting {
 	/** Unique id used as data-setting-id on the DOM element */
@@ -118,6 +121,20 @@ export function encoreTileForSetting(settingId: string): keyof EncoreFeatureFlag
 	return entry.encoreTile ?? entry.requiresEncore;
 }
 
+/** Search entries for the plugin panels that live in Settings, one per panel. */
+export function pluginPanelSettings(panels: readonly PanelContribution[]): SearchableSetting[] {
+	return panels
+		.filter((panel) => panel.placement === 'settings')
+		.map((panel) => ({
+			id: pluginSettingsId(panel.id),
+			tab: pluginSettingsId(panel.id),
+			tabLabel: 'Plugin settings',
+			label: panel.title,
+			description: `Settings from ${panel.pluginId}.`,
+			keywords: [panel.pluginId, panel.localId],
+		}));
+}
+
 /** The entry's `encoreKeywords` whose feature is on (all of them when no flags are given). */
 function activeEncoreKeywords(
 	setting: SearchableSetting,
@@ -184,6 +201,8 @@ function searchShortQuery(
  * Search settings by query string. Matches against label, description, tab label, and keywords.
  * Returns matching settings sorted by relevance (label match first, then description, then keywords).
  * A query under `MIN_SUBSTRING_QUERY_LENGTH` characters matches whole words only.
+ * A term also matches other forms of its word ("sleeping" finds "sleep"), ranked
+ * below the same field matching it as typed.
  */
 export function searchSettings(
 	query: string,
@@ -206,30 +225,28 @@ export function searchSettings(
 		return searchShortQuery(terms, candidates, encoreFeatures);
 	}
 
+	const matchers = terms.map((term) => ({ term, forms: wordFormsPattern(term) }));
+
 	return candidates
 		.map((setting) => {
-			const label = setting.label.toLowerCase();
-			const desc = (setting.description || '').toLowerCase();
-			const tabLabel = setting.tabLabel.toLowerCase();
 			const keywords = [
 				...(setting.keywords || []),
 				...activeEncoreKeywords(setting, encoreFeatures),
-			]
-				.join(' ')
-				.toLowerCase();
-			const all = `${label} ${desc} ${tabLabel} ${keywords}`;
+			].join(' ');
+			// Strongest field first: a term scores where it first appears.
+			const fields = [
+				{ text: setting.label.toLowerCase(), weight: 3 },
+				{ text: (setting.description || '').toLowerCase(), weight: 2 },
+				{ text: `${setting.tabLabel} ${keywords}`.toLowerCase(), weight: 1 },
+			];
 
-			// Every search term must appear somewhere
-			const allMatch = terms.every((term) => all.includes(term));
-			if (!allMatch) return null;
-
-			// Score: label match is strongest, then description, then keywords
 			let score = 0;
-			for (const term of terms) {
-				if (label.includes(term)) score += 3;
-				else if (desc.includes(term)) score += 2;
-				else if (tabLabel.includes(term)) score += 1;
-				else if (keywords.includes(term)) score += 1;
+			for (const { term, forms } of matchers) {
+				const exact = fields.find((field) => field.text.includes(term));
+				const match = exact ?? (forms && fields.find((field) => forms.test(field.text)));
+				// Every search term must appear somewhere
+				if (!match) return null;
+				score += exact ? match.weight : match.weight - 0.5;
 			}
 
 			return { setting, score };

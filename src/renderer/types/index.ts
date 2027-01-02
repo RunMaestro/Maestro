@@ -124,7 +124,9 @@ export type SettingsTab =
 	// Same story as Display: rendered and accepted by SettingsModal, missing
 	// here, so Director's Notes could not deep-link to its own settings.
 	| 'encore'
-	| 'prompts';
+	| 'prompts'
+	| 'ssh'
+	| 'about';
 // Note: ScratchPadMode was removed as part of the Scratchpad → Auto Run migration
 export type FocusArea = 'sidebar' | 'main' | 'right';
 

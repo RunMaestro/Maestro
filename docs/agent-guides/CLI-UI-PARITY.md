@@ -924,6 +924,11 @@ still missing. Grouped, highest value first:
     `auto-run --per-document` and the auto-resume flags set them, but
     `auto-run-status` reports the run's progress, not the options it started
     with. The run state on both hosts would need to carry them.
+12. **Open Settings at one setting** (a result in the Settings search, a
+    setting row in the command palette). `open settings --tab <tab>` reaches
+    the tab but cannot name the setting, and the value itself is readable and
+    writable through `settings get` / `settings set`. Closing it means carrying
+    a setting id through `open_modal` into the `settings` modal's `settingId`.
 
 ## Not mirrored by design
 

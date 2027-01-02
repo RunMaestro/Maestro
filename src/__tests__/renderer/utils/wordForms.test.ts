@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { wordFormsPattern } from '../../../renderer/utils/wordForms';
+
+const finds = (typed: string, text: string) => wordFormsPattern(typed)?.test(text) ?? false;
+
+describe('wordFormsPattern', () => {
+	it.each([
+		['sleeping', 'Prevent Sleep While Working'],
+		['sleeps', 'prevent sleep'],
+		['sleep', 'sleeping'],
+		['running', 'run'],
+		['run', 'running'],
+		['scrolling', 'scroll'],
+		['saving', 'save'],
+		['save', 'saving'],
+		['saves', 'saved'],
+		['retries', 'retry'],
+		['retrying', 'retried'],
+		['plays', 'playing'],
+		['played', 'play'],
+		['matches', 'match'],
+		['themes', 'theme'],
+		['notifications', 'notification'],
+	])('%s finds "%s"', (typed, text) => {
+		expect(finds(typed, text)).toBe(true);
+	});
+
+	it.each([
+		['themes', 'keep them'],
+		['tabs', 'a table'],
+		['plans', 'plane'],
+		['string', 'str'],
+		['sleeping', 'sleepless'],
+		['saving', 'savvy'],
+	])('%s does not find "%s"', (typed, text) => {
+		expect(finds(typed, text)).toBe(false);
+	});
+
+	it('has no forms for a short term or one that is not a plain word', () => {
+		for (const term of ['gh', 'shift+enter', 'h264', 'model-directory', '.*']) {
+			expect(wordFormsPattern(term), term).toBeNull();
+		}
+	});
+});

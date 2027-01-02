@@ -210,7 +210,8 @@ describe('searchableSettings', () => {
 				const all =
 					`${r.label} ${r.description || ''} ${r.tabLabel} ${(r.keywords || []).join(' ')}`.toLowerCase();
 				expect(all).toContain('tab');
-				expect(all).toContain('naming');
+				// "name" counts: a term matches the other forms of its word.
+				expect(all).toMatch(/\bnam(ing|e|es|ed)\b/);
 			}
 		});
 
@@ -333,6 +334,13 @@ describe('searchableSettings', () => {
 			];
 			for (const id of withBodies) expect(encoreTileForSetting(id), id).toBeDefined();
 		});
+
+		it.each(['prevent sleeping', 'prevent sleeps', 'prevent sleep', 'PREVENT SLEEPING'])(
+			'finds a setting by another form of its words: %s',
+			(query) => {
+				expect(searchSettings(query)[0]?.id).toBe('general-power');
+			}
+		);
 
 		it('should return no results for gibberish', () => {
 			expect(searchSettings('xyznonexistent123')).toEqual([]);
