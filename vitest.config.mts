@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import os from 'os';
 import path from 'path';
 
 // Directories excluded from the default unit-test run (have their own configs).
@@ -72,6 +73,17 @@ for (const name of MAESTRO_P_ENV_VARS) {
 	delete process.env[name];
 }
 
+// On CI (4-vCPU runners) keep 4 workers; locally scale with available CPU cores
+// (capped at 10 on Windows and 8 on macOS/Linux). Override via VITEST_MAX_WORKERS.
+const envWorkers = Number(process.env.VITEST_MAX_WORKERS);
+const localWorkerCap = process.platform === 'win32' ? 10 : 8;
+const maxWorkers =
+	Number.isFinite(envWorkers) && envWorkers > 0
+		? envWorkers
+		: process.env.CI
+			? 4
+			: Math.max(4, Math.min(localWorkerCap, Math.floor(os.cpus().length / 2)));
+
 export default defineConfig({
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	plugins: [react() as any],
@@ -81,7 +93,7 @@ export default defineConfig({
 		// under threads), and native addons loaded from multiple worker threads in
 		// one process can segfault the whole run.
 		pool: 'forks',
-		maxWorkers: 4,
+		maxWorkers,
 		testTimeout: 10000,
 		hookTimeout: 10000,
 		teardownTimeout: 5000,
