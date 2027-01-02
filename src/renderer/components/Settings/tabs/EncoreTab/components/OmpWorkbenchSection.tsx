@@ -63,7 +63,7 @@ export function OmpWorkbenchSection({ theme }: SettingsSectionProps) {
 						<ToggleSettingRow
 							theme={theme}
 							title="Live Workbench status indicators & quick controls"
-							description="In Studio, integrates warm status, active PR, cost/cache tooltip, and live job/worker indicators directly into the single header and composer row. In Classic, shows the compact top status strip."
+							description="In Studio, integrates warm status, active PR, cost/cache tooltip, and live job/worker indicators directly into the single header and composer row. In Classic, shows a small strip under the header, only while a native runtime has something to report."
 							checked={ompWorkbenchSettings.powerStatusBar}
 							onChange={(powerStatusBar) => update({ powerStatusBar })}
 							clickableRow

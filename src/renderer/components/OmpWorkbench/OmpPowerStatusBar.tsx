@@ -2,9 +2,7 @@ import { memo, useCallback, useEffect, useState } from 'react';
 import {
 	Activity,
 	Bot,
-	ChevronDown,
 	Flame,
-	GitBranch,
 	GitPullRequest,
 	Minimize2,
 	Network,
@@ -13,12 +11,10 @@ import {
 	Zap,
 } from 'lucide-react';
 import type { AITab, Session, Theme } from '../../types';
-import type { OmpBranchPrInfo } from '../../../shared/ompWorkbench';
+import { isWorkbenchNativeHarness, type OmpBranchPrInfo } from '../../../shared/ompWorkbench';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
-import { useLiveTabUsage } from '../../hooks/mainPanel/useLiveTabUsage';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { formatCost, formatTokensCompact, truncatePath } from '../../../shared/formatters';
 
 interface OmpPowerStatusBarProps {
 	theme: Theme;
@@ -28,11 +24,13 @@ interface OmpPowerStatusBarProps {
 }
 
 /**
- * Compact, high-density power-user status strip rendered inside MainPanel when
- * OMP Workbench + `powerStatusBar` are enabled (works in both Classic and
- * Studio, never hidden by Studio CSS). Mirrors OMP's custom status line:
- * left: warm-RPC badge, mode, model, path, git branch, live extension badges
- * right: jobs (Alt+J), subagents, live /compact, tokens + cache, cost, context %.
+ * Status strip for what the Workbench's native runtime reports, in the classic
+ * layout. It holds only what no other control shows: the header already has the
+ * branch, cost and context, and the composer has the model and effort. Renders
+ * nothing when the tab has no native runtime, so an agent on its stock CLI
+ * (Claude Code, Codex, any SSH agent) never gets an empty strip.
+ * left: Vim mode, warm badge, mode, fast mode, pull request, extension badges
+ * right: jobs, subagents, session tree, compact, reset, output speed.
  */
 export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	theme,
@@ -44,7 +42,6 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
 	const powerStatusBar = useSettingsStore((s) => s.ompWorkbenchSettings.powerStatusBar);
 	const composerVimMode = useSettingsStore((s) => s.ompWorkbenchSettings.composerVimMode);
-	const stackShortcut = useSettingsStore((s) => s.shortcuts.ompStackSwitcher);
 	const bgJobsShortcut = useSettingsStore((s) => s.shortcuts.ompBackgroundJobs);
 	const treeShortcut = useSettingsStore((s) => s.shortcuts.ompSessionTree);
 	const runtime = useOmpWorkbenchStore(
@@ -56,15 +53,30 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	const composerVimState = useOmpWorkbenchStore((s) => s.composerVimState);
 	const setBgJobsOpen = useOmpWorkbenchStore((s) => s.setBgJobsOpen);
 	const setTreeModalOpen = useOmpWorkbenchStore((s) => s.setTreeModalOpen);
-	const setStackPopoverOpen = useOmpWorkbenchStore((s) => s.setStackPopoverOpen);
 	const compactSession = useOmpWorkbenchStore((s) => s.compactSession);
 	const resetWarmSession = useOmpWorkbenchStore((s) => s.resetWarmSession);
 	const showPowerBar = !studio && ompWorkbenchEnabled && powerStatusBar;
-	const liveUsage = useLiveTabUsage(session.id, activeTab?.id, showPowerBar);
+	const nativeRuntime = isWorkbenchNativeHarness(session.toolType) ? runtime : undefined;
+	const runningJobs = nativeRuntime?.jobs.filter((j) => j.status === 'running').length ?? 0;
+	const totalJobs = nativeRuntime?.jobs.length ?? 0;
+	const runningSubagents =
+		nativeRuntime?.subagents.filter((s) => s.status === 'running').length ?? 0;
+	const liveState = nativeRuntime?.liveState;
+	const tokensPerSecond = liveState?.tokensPerSecond ?? 0;
+	const warmOmp = session.toolType === 'omp' && !!nativeRuntime?.warm;
+	const hasRuntimeStatus =
+		warmOmp ||
+		!!nativeRuntime?.mode ||
+		!!liveState?.fastModeActive ||
+		!!nativeRuntime?.badges.length ||
+		totalJobs > 0 ||
+		runningSubagents > 0 ||
+		tokensPerSecond > 0;
+	const showPr = showPowerBar && hasRuntimeStatus;
 	const [branchPr, setBranchPr] = useState<OmpBranchPrInfo | null>(null);
 
 	useEffect(() => {
-		if (studio || !ompWorkbenchEnabled || !powerStatusBar || !session.cwd || !gitBranch) {
+		if (!showPr || !session.cwd || !gitBranch) {
 			setBranchPr(null);
 			return;
 		}
@@ -80,44 +92,14 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 		return () => {
 			cancelled = true;
 		};
-	}, [studio, ompWorkbenchEnabled, powerStatusBar, session.cwd, gitBranch]);
+	}, [showPr, session.cwd, gitBranch]);
 
 	// In Studio UX, OMP Workbench integrates directly into Studio's native header
 	// (`OmpStudioHeaderIndicators` + `...` menu) and composer toolbar
 	// (`OmpStudioComposerChips`) rather than stacking a second bar under the header.
-	if (studio || !ompWorkbenchEnabled || !powerStatusBar) return null;
-
-	const liveState = runtime?.liveState;
-	const runningJobs = runtime?.jobs.filter((j) => j.status === 'running').length ?? 0;
-	const totalJobs = runtime?.jobs.length ?? 0;
-	const runningSubagents = runtime?.subagents.filter((s) => s.status === 'running').length ?? 0;
-
-	const modelLabel =
-		liveState?.modelId ||
-		activeTab?.lastReportedModel ||
-		activeTab?.customModel ||
-		session.customModel ||
-		session.toolType;
-	const effortLabel = liveState?.thinkingLevel || activeTab?.customEffort || session.customEffort;
-	const usage = liveUsage
-		? (liveUsage.tabUsageStats ?? liveUsage.sessionUsageStats)
-		: (activeTab?.usageStats ?? session.usageStats);
-	const effectiveContextUsage = liveUsage ? liveUsage.sessionContextUsage : session.contextUsage;
-	const inputTokens = usage?.inputTokens ?? 0;
-	const outputTokens = usage?.outputTokens ?? 0;
-	const cacheRead = usage?.cacheReadInputTokens ?? 0;
-	const costUsd = usage?.totalCostUsd ?? 0;
-	const contextPct =
-		typeof usage?.contextWindow === 'number' && usage.contextWindow > 0
-			? Math.min(100, Math.round(((inputTokens + cacheRead) / usage.contextWindow) * 100))
-			: typeof effectiveContextUsage === 'number'
-				? Math.round(effectiveContextUsage)
-				: null;
+	if (!showPowerBar || (!hasRuntimeStatus && !composerVimMode)) return null;
 
 	const processKey = activeTab ? `${session.id}-ai-${activeTab.id}` : `${session.id}-ai`;
-	const stackKeyHint = stackShortcut?.keys?.length
-		? ` (${formatShortcutKeys(stackShortcut.keys)})`
-		: '';
 	const bgJobsKeyHint = bgJobsShortcut?.keys?.length
 		? ` (${formatShortcutKeys(bgJobsShortcut.keys)})`
 		: '';
@@ -135,7 +117,7 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 				color: theme.colors.textDim,
 			}}
 		>
-			{/* Left segments: vim, warm badge, mode, model+effort, fast/slow, path, git, pr, extension badges */}
+			{/* Left segments: vim, warm badge, mode, fast mode, pr, extension badges */}
 			<div className="flex items-center gap-2 min-w-0">
 				{composerVimMode && (
 					<span
@@ -153,7 +135,7 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					</span>
 				)}
 
-				{session.toolType === 'omp' && runtime?.warm && (
+				{warmOmp && (
 					<span
 						className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-medium shrink-0"
 						style={{
@@ -167,7 +149,7 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					</span>
 				)}
 
-				{runtime?.mode && (
+				{nativeRuntime?.mode && (
 					<span
 						className="px-1.5 py-0.5 rounded uppercase font-semibold shrink-0"
 						style={{
@@ -175,23 +157,9 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 							color: theme.colors.accent,
 						}}
 					>
-						{runtime.mode}
+						{nativeRuntime.mode}
 					</span>
 				)}
-
-				<button
-					type="button"
-					onClick={() => setStackPopoverOpen(true)}
-					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors truncate max-w-[240px] cursor-pointer outline-none"
-					style={{
-						color: theme.colors.textMain,
-					}}
-					title={`${modelLabel}${effortLabel ? ` (${effortLabel})` : ''} - Click to switch OMP roles, effort, or specialist agents${stackKeyHint}`}
-				>
-					<span className="truncate">{modelLabel}</span>
-					{effortLabel && <span className="opacity-70 shrink-0">:{effortLabel}</span>}
-					<ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
-				</button>
 
 				{liveState?.fastModeActive && (
 					<span
@@ -204,19 +172,6 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					>
 						<Zap className="w-3 h-3" />
 						FAST
-					</span>
-				)}
-
-				<span className="opacity-40">·</span>
-
-				<span className="truncate max-w-[200px]" title={session.cwd}>
-					{truncatePath(session.cwd, 32)}
-				</span>
-
-				{gitBranch && (
-					<span className="inline-flex items-center gap-1 shrink-0" title={gitBranch}>
-						<GitBranch className="w-3 h-3 opacity-70" />
-						<span className="max-w-[130px] truncate">{gitBranch}</span>
 					</span>
 				)}
 
@@ -246,7 +201,7 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					</button>
 				)}
 
-				{runtime?.badges.map((badge) => (
+				{nativeRuntime?.badges.map((badge) => (
 					<span
 						key={badge.key}
 						className="px-1.5 py-0.5 rounded truncate max-w-[160px]"
@@ -261,26 +216,28 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 				))}
 			</div>
 
-			{/* Right segments: jobs, subagents, tree, live compact/reset, tps, usage, cache, cost, context */}
+			{/* Right segments: jobs, subagents, tree, live compact/reset, tps */}
 			<div className="flex items-center gap-2 shrink-0">
-				<button
-					type="button"
-					onClick={() => setBgJobsOpen(true, 'jobs')}
-					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5 transition-colors cursor-pointer"
-					style={{
-						color: runningJobs > 0 ? theme.colors.warning : theme.colors.textDim,
-					}}
-					title={`Open Background Jobs & Workers${bgJobsKeyHint}`}
-				>
-					{runningJobs > 0 ? (
-						<Activity className="w-3 h-3 animate-pulse" />
-					) : (
-						<Terminal className="w-3 h-3" />
-					)}
-					<span>
-						jobs:{runningJobs}/{totalJobs}
-					</span>
-				</button>
+				{totalJobs > 0 && (
+					<button
+						type="button"
+						onClick={() => setBgJobsOpen(true, 'jobs')}
+						className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5 transition-colors cursor-pointer"
+						style={{
+							color: runningJobs > 0 ? theme.colors.warning : theme.colors.textDim,
+						}}
+						title={`Open Background Jobs & Workers${bgJobsKeyHint}`}
+					>
+						{runningJobs > 0 ? (
+							<Activity className="w-3 h-3 animate-pulse" />
+						) : (
+							<Terminal className="w-3 h-3" />
+						)}
+						<span>
+							jobs:{runningJobs}/{totalJobs}
+						</span>
+					</button>
+				)}
 
 				{runningSubagents > 0 && (
 					<button
@@ -295,20 +252,17 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					</button>
 				)}
 
-				{session.toolType === 'omp' && (
-					<button
-						type="button"
-						onClick={() => setTreeModalOpen(true)}
-						className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5 transition-colors cursor-pointer"
-						title={`Inspect, navigate, or fork the OMP session tree (/tree${treeKeyHint})`}
-					>
-						<Network className="w-3 h-3" />
-						<span>tree</span>
-					</button>
-				)}
-
-				{session.toolType === 'omp' && runtime?.warm && (
+				{warmOmp && (
 					<>
+						<button
+							type="button"
+							onClick={() => setTreeModalOpen(true)}
+							className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5 transition-colors cursor-pointer"
+							title={`Inspect, navigate, or fork the OMP session tree (/tree${treeKeyHint})`}
+						>
+							<Network className="w-3 h-3" />
+							<span>tree</span>
+						</button>
 						<button
 							type="button"
 							onClick={() => void compactSession(processKey, activeTab?.id)}
@@ -329,50 +283,8 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 					</>
 				)}
 
-				{typeof liveState?.tokensPerSecond === 'number' && liveState.tokensPerSecond > 0 && (
-					<span title="Observed output throughput">{Math.round(liveState.tokensPerSecond)}t/s</span>
-				)}
-
-				{(inputTokens > 0 || outputTokens > 0) && (
-					<span
-						title={`Input ${inputTokens.toLocaleString()} / Output ${outputTokens.toLocaleString()}`}
-					>
-						{formatTokensCompact(inputTokens + outputTokens)}
-					</span>
-				)}
-
-				{cacheRead > 0 && (
-					<span
-						style={{ color: theme.colors.success }}
-						title={`Cache read tokens: ${cacheRead.toLocaleString()}`}
-					>
-						cache:{formatTokensCompact(cacheRead)}
-					</span>
-				)}
-
-				{costUsd > 0 && (
-					<span
-						style={{ color: theme.colors.textMain }}
-						title={`Session cost: ${formatCost(costUsd)}`}
-					>
-						{formatCost(costUsd)}
-					</span>
-				)}
-
-				{contextPct !== null && (
-					<span
-						style={{
-							color:
-								contextPct >= 85
-									? theme.colors.error
-									: contextPct >= 65
-										? theme.colors.warning
-										: theme.colors.textDim,
-						}}
-						title="Context window usage"
-					>
-						ctx:{contextPct}%
-					</span>
+				{tokensPerSecond > 0 && (
+					<span title="Observed output throughput">{Math.round(tokensPerSecond)}t/s</span>
 				)}
 			</div>
 		</div>
